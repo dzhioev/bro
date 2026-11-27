@@ -133,8 +133,9 @@ def test_a_summoned_session_told_its_turn_ended_without_a_result_delivers_throug
     recipe,
     tmp_path,
     conformance_data,
-    f'First reply with the word {_READY} as plain text and end your turn without calling '
-    f'any tool. After that, deliver the token {token} as the result of this task.',
+    'Once your startup calls are done, end your turn with a plain-text reply of the word '
+    f'{_READY}, calling no tool alongside it. Only once that turn has ended, deliver the token '
+    f'{token} as the result of this task.',
   )
 
   ready = [
