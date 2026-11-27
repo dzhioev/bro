@@ -219,12 +219,51 @@ def _rates(
 # with this date. Pricing never fetches vendor data at run time. The page's Fast
 # tier is the one a response reports as `priority` or `fast`. The cache-write
 # rate is the page's 30m write: the client requests no longer cache retention,
-# and usage does not split cache writes by retention.
+# and usage does not split cache writes by retention. Where the page runs a
+# time-limited promotional rate beside a list rate, the row carries the list rate.
 PRICE_TABLE = PriceTable(
   source='https://developers.openai.com/api/docs/pricing',
-  as_of=date(2026, 11, 15),
+  as_of=date(2026, 11, 26),
   models=MappingProxyType(
     {
+      'gpt-6.2-astra': ModelRates(
+        long_context_threshold=_LONG_CONTEXT_THRESHOLD,
+        service_tiers=MappingProxyType(
+          {
+            'standard': ContextRates(
+              short=_rates('8.00', '0.40', '10.00', '40.00'),
+              long=_rates('16.00', '0.80', '20.00', '60.00'),
+            ),
+            'priority': ContextRates(
+              short=_rates('16.00', '0.80', '20.00', '80.00'),
+              long=_rates('32.00', '1.60', '40.00', '120.00'),
+            ),
+            'ultrafast': ContextRates(
+              short=_rates('48.00', '2.40', '60.00', '240.00'),
+              long=_rates('96.00', '4.80', '120.00', '360.00'),
+            ),
+          }
+        ),
+      ),
+      'gpt-6.2-sol': ModelRates(
+        long_context_threshold=_LONG_CONTEXT_THRESHOLD,
+        service_tiers=MappingProxyType(
+          {
+            'standard': ContextRates(
+              short=_rates('2.00', '0.10', '2.50', '10.00'),
+              long=_rates('4.00', '0.20', '5.00', '15.00'),
+            ),
+            'priority': ContextRates(
+              short=_rates('4.00', '0.20', '5.00', '20.00'),
+              long=_rates('8.00', '0.40', '10.00', '30.00'),
+            ),
+            'ultrafast': ContextRates(
+              short=_rates('12.00', '0.60', '15.00', '60.00'),
+              long=_rates('24.00', '1.20', '30.00', '90.00'),
+            ),
+          }
+        ),
+      ),
       'gpt-6-astra': ModelRates(
         long_context_threshold=_LONG_CONTEXT_THRESHOLD,
         service_tiers=MappingProxyType(
@@ -816,10 +855,19 @@ class Recipe(llm_llm.Recipe):
 
   TYPE: ClassVar[str] = 'openai'
   WIRE: ClassVar[str] = 'responses'
-  # OpenAI model pages, images guide and file-inputs guide, read 2026-11-15.
+  # OpenAI model pages, images guide and file-inputs guide, read 2026-11-26.
   # https://developers.openai.com/api/docs/guides/file-inputs
   MODEL_INPUTS: ClassVar[Mapping[str, frozenset[str]]] = dict.fromkeys(
-    ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-terra', 'gpt-5.6-luna'],
+    [
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-sol',
+      'gpt-6.1-terra',
+      'gpt-6-luna',
+      'gpt-6-astra',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+    ],
     frozenset(
       [
         'application/csv',
