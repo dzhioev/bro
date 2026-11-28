@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 from types import MappingProxyType
 
@@ -55,7 +56,9 @@ def test_connection_and_timeout_errors_are_transient_and_application_errors_are_
 
 def test_price_uses_cache_partition_and_output_including_reasoning():
   table = price_table_from_content(
-    'https://fixture', '2026-10-29', {'model': {'cache_hit': '1', 'cache_miss': '2', 'output': '3'}}
+    'https://fixture',
+    date.today().isoformat(),
+    {'model': {'cache_hit': '1', 'cache_miss': '2', 'output': '3'}},
   )
   usage = {
     'prompt_tokens': 100,
