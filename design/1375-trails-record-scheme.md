@@ -1465,6 +1465,7 @@ and its rollback by export back to DynamoDB (§12.4).
 ## 21. Details this file fixes beyond the proposal
 
 Each follows from a decision above.
+The owner approved them with the written file on 2026-11-29.
 
 - Ids: 1 to 64 characters of `[0-9A-Za-z-]`, a `lulid` for a start (§3.2).
 - The members of `run` the store types, `harness` alone being required, and `location`, `git` and `recipe` checked as objects only (§3.2).
