@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from bro import watch_handlers, watches
 from bro.base import log, spawn
 from bro.broker.client import Client
 from bro.broker.environment import BROKER_CHANNEL
@@ -182,6 +183,14 @@ def _mission_parts(now: float) -> list[str]:
     return []
 
 
+def _handler_parts() -> list[str]:
+  try:
+    store = watches.Store.at(watches.watch_dir())
+    return [f'{_YELLOW}{status}{_RESET}' for status in watch_handlers.statuses(store)]
+  except (OSError, watches.WatchError, watch_handlers.WatchHandlerError):
+    return []
+
+
 def render_statusline(now: Optional[float] = None) -> str:
   parts = []
   if os.environ.get('RIDE_WORKSPACE') is not None and os.environ.get('RIDE_REPO') is None:
@@ -190,6 +199,7 @@ def render_statusline(now: Optional[float] = None) -> str:
   if problem is not None:
     parts.append(f'{_RED}⚠ session recording {problem}{_RESET}')
   parts.extend(_mission_parts(time.time() if now is None else now))
+  parts.extend(_handler_parts())
   return ' · '.join(parts)
 
 

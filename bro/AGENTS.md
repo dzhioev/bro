@@ -65,6 +65,10 @@ A subpackage with a map of its own is pointed at, not described here.
   the `bro.watch_handlers` handler contract (`OfferedEvent`, `Verdict`, `WatchLine`),
   adding and removing installed handlers on the stack the watch store keeps,
   and the producer-side `Stack` that `mission watch` offers each event to, taking a failing handler off
+- `proxy/` — the proxy queue:
+  `state.py` holds the children a proxying session tracks and their unresolved items, in queue order, with the queue's rules, in one locked file under the `proxy` handler's state directory;
+  `handler.py` is the `proxy` session watch handler, applying tracked children's chat and ends to the queue and waking the session only when the open item changes or gains a reply;
+  `tools.py` is the `proxy::` tools over it
 - `turn_end.py` — `LineSink` and `TurnEnd`, the two harness ports for watch delivery and one-shot settlement,
   the shared verdict over missions, watches, undelivered waking lines, harness background work, and live session traffic,
   and the `SilenceClock` that times background work's silence notices.
@@ -158,6 +162,7 @@ A subpackage with a map of its own is pointed at, not described here.
   `spell::ask` — the summon UX:
   phrasing → target + self-contained prompt, least-authority talk rights, client pick (the `summon` and `quest` CLIs vs the `summon` and `quest_*` service tools), foreground-vs-background, the question/reply/check loop, and failure relay;
   protocol and enforcement live in `bro/summon.py`, `bro/mission.py`, `bro/quest.py`, `ride/ride/launch_control.py`, and `ride/ride/bro_worker.py`, not in the spell
+  — `spell::proxy` — standing in for the session's principal toward many children through the `proxy::` queue (`proxy/`), and passing every decision between them
   — and `spell::watch` — keeping an admitted command's lines in view through `bro::watch`, ending turns while idle, and stopping it through `bro::unwatch`.
   Development personas ship from `bro-dev`;
   `dev/AGENTS.md` maps them.
@@ -229,6 +234,10 @@ the spell tools and `cast` render spell bodies under that hold and the call's ch
 - `summon` and the quest verbs (`quest_check`, `quest_history`, `quest_memo`, `quest_notice`, `quest_reply`, `quest_ask`, `quest_share`, `quest_list`, `quest_cancel`)
   when the process has broker intent (`BROKER_CHANNEL`, or `BROKER_UPSTREAM` left by a failed proxy launch),
   forwarding to `bro.summon` and `bro.quest` off-loop.
+- `quest_watch` when the session also has summon targets:
+  the session watch's wake-on-quiet setting and its handler stack (`bro/reference/ride.md`, "Session watches").
+
+Where `quest_watch` mounts, the assembly also appends the `proxy` server of `proxy/tools.py` beside the service server.
 
 The quest tools have one shape on every harness and return at once:
 `summon` on host acceptance,

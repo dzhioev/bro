@@ -141,6 +141,23 @@ class TestRenderedStatusline:
     monkeypatch.delenv('RIDE_REPO', raising=False)
     assert 'no repository attached' in statusline.render_statusline()
 
+  def test_the_stacked_watch_handlers_show_the_statuses_they_keep(self, monkeypatch, tmp_path):
+    from bro import watch_handlers, watches
+    from bro.monitor import SESSION_DIR_ENV
+
+    monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path / 'session'))
+    store = watches.Store.at(watches.watch_dir())
+    store.change_handler_stack(lambda current: ('queue', 'silent'))
+    (store.handler_state_root() / 'queue').mkdir(parents=True)
+    (store.handler_state_root() / 'queue' / watch_handlers.STATUS_FILENAME).write_text(
+      'proxy: 2 queued'
+    )
+
+    output = _render(monkeypatch, tmp_path)
+
+    assert 'proxy: 2 queued' in output
+    assert ' · ' not in output
+
   def test_sections_join_on_one_line(self, monkeypatch, tmp_path):
     quest = _quest('R1', 'started', trail_id='T1')
     output = _render(monkeypatch, tmp_path, recording='error', quests=[quest])

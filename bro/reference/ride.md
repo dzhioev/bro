@@ -243,6 +243,7 @@ and the producer publishes journal heads whatever the handlers emit, so settleme
 The stack lives in the watch store:
 it survives a producer restart, and the store's clear at session start leaves the default handler alone.
 Each handler keeps its state under the store's `handlers/<name>/`, where code of its own distribution, such as its tools, reads and writes it too.
+A handler may keep a one-line `status` there, which a harness that draws a status line for its human shows.
 A handler that raises leaves the stack:
 the session hears a waking `watch handler <name> failed: …; removed` line, and the event goes on down.
 A restarted producer may offer an event its predecessor already offered, so a handler applies each mission and journal sequence once.
@@ -1044,7 +1045,8 @@ underneath it are two client surfaces over the same request, each split into the
   Contract details in `bro/summon.py`, `bro/mission.py`, and `bro/quest.py`.
 - Every harness mounts the same service tools:
   `bro::summon`, then `bro::quest_check` / `quest_history` / `quest_memo` / `quest_notice` / `quest_reply` / `quest_ask` / `quest_share` / `quest_list` / `quest_cancel` on the `quest_id` it returns,
-  and `bro::quest_watch(wake_on_quiet, add, remove)` where the session may summon, setting its runtime-owned session watch to wake on its quiet lines or not and changing its handler stack ("Session watches").
+  and `bro::quest_watch(wake_on_quiet, add, remove)` where the session may summon, setting its runtime-owned session watch to wake on its quiet lines or not and changing its handler stack ("Session watches"),
+  beside the `proxy::` tools over the queue the `proxy` handler keeps (`bro/proxy/`).
   The summon tool's `passes` list is the CLI's repeatable `--pass` field.
   `summon` returns the accepted state after host acceptance;
   answers, questions, replies, refusals, and terminal states arrive through the session watch.

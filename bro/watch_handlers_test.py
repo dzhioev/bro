@@ -201,3 +201,38 @@ def test_a_malformed_stack_file_fails_its_read(store):
 def test_a_watch_line_is_one_line():
   with pytest.raises(ValueError, match='single line'):
     WatchLine('first\nsecond', wakes=True)
+
+
+def test_the_stacked_handlers_statuses_skip_an_empty_or_missing_one(store):
+  store.change_handler_stack(lambda current: ('queue', 'idle', 'unstarted'))
+  for name, status in (('queue', 'proxy: 3 queued\n'), ('idle', '')):
+    directory = store.handler_state_root() / name
+    directory.mkdir(parents=True)
+    (directory / watch_handlers.STATUS_FILENAME).write_text(status)
+
+  assert watch_handlers.statuses(store) == ['proxy: 3 queued']
+
+
+def test_a_status_of_more_than_one_line_fails_its_read(store):
+  store.change_handler_stack(lambda current: ('queue',))
+  directory = store.handler_state_root() / 'queue'
+  directory.mkdir(parents=True)
+  (directory / watch_handlers.STATUS_FILENAME).write_text('one\ntwo')
+  with pytest.raises(WatchHandlerError, match='more than one line'):
+    watch_handlers.statuses(store)
+
+
+def test_a_managed_sessions_handler_state_lives_in_its_watch_store_and_clears_at_start(
+  monkeypatch, tmp_path
+):
+  """pins the documented layout, `<session dir>/watch/handlers/<name>/`, that a
+  handler's own tools reach its state at."""
+  from bro.monitor import SESSION_DIR_ENV
+
+  monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
+  with watches.Owner.for_session() as owner:
+    directory = watch_handlers.state_directory(owner.store, 'queue')
+    assert directory == tmp_path / 'watch' / 'handlers' / 'queue'
+    (directory / 'queue.json').write_text('{}')
+  with watches.Owner.for_session():
+    assert not directory.exists()

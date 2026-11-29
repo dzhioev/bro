@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 ENTRY_POINT_GROUP = 'bro.watch_handlers'
 DEFAULT_HANDLER = 'default'
+# the one-line status a handler may keep in its state directory
+STATUS_FILENAME = 'status'
 
 
 class WatchHandlerError(Exception):
@@ -106,6 +108,21 @@ def state_directory(store: 'Store', name: str) -> Path:
 def stack(store: 'Store') -> tuple[str, ...]:
   """The handler stack in force, top first, ending with the default handler."""
   return (*store.handler_stack(), DEFAULT_HANDLER)
+
+
+def statuses(store: 'Store') -> list[str]:
+  """The non-empty one-line statuses the stacked handlers keep, top first."""
+  found = []
+  for name in store.handler_stack():
+    try:
+      status = (store.handler_state_root() / name / STATUS_FILENAME).read_text().strip()
+    except FileNotFoundError:
+      continue
+    if '\n' in status:
+      raise WatchHandlerError(f'watch handler {name!r} keeps a status of more than one line')
+    if len(status) > 0:
+      found.append(status)
+  return found
 
 
 def add(store: 'Store', name: str) -> tuple[str, ...]:
