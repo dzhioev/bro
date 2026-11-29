@@ -9,42 +9,49 @@ import bro.llm.mcp as llm_mcp
 from bro import watch_handlers, watches
 from bro.base.offload import off_loop
 from bro.proxy import HANDLER_NAME
-from bro.proxy.state import ProxyError, QueueFile
+from bro.proxy.state import Item, ProxyError, Queue, QueueFile, SideQuestion
 
 NAMESPACE = 'proxy'
 
 _TRACK_DESCRIPTION = (
-  'track a child quest this session summoned and return its number, which every other proxy '
-  'tool addresses it by. from then on the session watch holds the child’s questions, notices, '
-  'replies and end as items in the proxy queue instead of delivering them, and wakes this session '
-  'only when the open item, the first in the queue, changes or gains a reply. what the child sent '
-  'before tracking joins the queue too, but for questions already answered. `label` is the short '
-  'name the child is shown under, `url` an optional link for it.'
+  'track a child quest this session summoned and return its child number. from then on the '
+  'session watch holds the child’s questions, notices, replies and end in the proxy queue '
+  'and wakes this session only when the open item changes or gains a reply. what the child '
+  'sent before tracking joins the queue too, but for questions already answered. `label` is '
+  'the short name the child is shown under, `url` an optional link for it.'
 )
 _STATUS_DESCRIPTION = (
-  'return the open item, the first in the proxy queue, with its child’s number, label and link, '
-  'its kind (question, notice, reply or end), the child’s full text, and the side questions asked '
-  'about it with their replies, the one an answer goes to marked, plus the queue size. changes '
-  'nothing.'
+  'return the open item (the first ready item) and the queue size, including parked items. '
+  'each item has an `item_id`, child, kind, full text, side questions with their replies, and '
+  '`answer_question_id` when its current answer target is a question. pass `item_id` to '
+  'also read that item even when parked, as `item` (null if no longer unresolved). when an '
+  'end report replaced that item, `replaced_item` holds its last view. changes nothing.'
 )
+_TARGET_DESCRIPTION = (
+  'use `item_id` and the displayed `answer_question_id` as `question_id` to select the exact '
+  'question shown (omit `question_id` for an item that was not a question). without `item_id`, '
+  'act on the open item or `child`’s first queued item and use its current answer target.'
+)
+_RESOLVED_DESCRIPTION = 'if a removed item had side questions, `resolved_item` holds its last view.'
 _ANSWER_DESCRIPTION = (
-  'send the principal’s answer to the open item, or to child `child`’s first queued item, and '
-  'return the new status. while a side question’s reply is a counter-question still unanswered, '
-  'the answer replies to the latest-arrived such counter-question and the item stays; otherwise a '
-  'question gets the answer as its reply, a notice or reply gets it as a notice, and the item '
-  'leaves the queue. an answer the host refuses, as it does for a child that has ended, leaves '
-  'the item where it is, and an end item is refused too: `dismiss` resolves it.'
+  'send the principal’s answer. ' + _TARGET_DESCRIPTION + ' reply to a question or '
+  'counter-question, or send a notice about a notice or reply. the item leaves the queue '
+  'unless an original question or counter-question still needs an answer. a refused answer '
+  'leaves the queue unchanged. dismiss an end item instead of answering it. return the new '
+  'status; ' + _RESOLVED_DESCRIPTION
 )
 _ASK_DESCRIPTION = (
-  'ask the child behind the open item, or behind child `child`’s first queued item, a side '
-  'question about it. the item stays in the queue, and the reply joins it while it is unresolved, '
-  'waking this session when it is the open item; a reply to a resolved item queues as an item of '
-  'its own. a question the host refuses leaves the item as it was.'
+  'ask a side question. ' + _TARGET_DESCRIPTION + ' asking about a question refers to it '
+  'without answering it. on a confirmed send, park the item and return its `item_id`, the '
+  'side question id (`asked`), and the new status. a reply or counter-question brings the '
+  'item to the front and wakes the session. if the item has left the queue, the reply becomes '
+  'a separate item instead. a refused or unconfirmed send leaves the queue unchanged.'
 )
 _DISMISS_DESCRIPTION = (
-  'resolve the open item, or child `child`’s first queued item, without sending anything, and '
-  'return the new status. refused for a question, and for an item with a counter-question still '
-  'unanswered, which the child waits on: answer it or cancel the child.'
+  'resolve the open item without sending anything, or select the first queued item for '
+  '`child` or a specific `item_id`. return the new status. refused for a question, and for '
+  'an item with a counter-question still unanswered: answer it or cancel the child. '
+  + _RESOLVED_DESCRIPTION
 )
 _DEFER_DESCRIPTION = (
   'move every queued item of child `child` behind all the other queued items and return the new '
@@ -108,57 +115,96 @@ def server(store: Callable[[], watches.Store]) -> llm_mcp.InProcessMCPServer:
   async def track(quest_id: str, label: str, url: Optional[str] = None) -> dict[str, Any]:
     return await off_loop(_track, quest_id, label, url)
 
-  def status() -> dict[str, Any]:
-    return queue_file().read().status_view()
+  def status(item_id: Optional[int] = None) -> dict[str, Any]:
+    queue = queue_file().read()
+    view = queue.status_view()
+    if item_id is not None:
+      item = queue.item_by_id(item_id)
+      view['item'] = None if item is None else queue.item_view(item)
+      if item is None and (replaced := queue.replaced_item_by_id(item_id)) is not None:
+        view['replaced_item'] = queue.item_view(replaced)
+    return view
 
-  def _answer(text: str, child: Optional[int]) -> dict[str, Any]:
+  def target(
+    queue: Queue, child: Optional[int], item_id: Optional[int], question_id: Optional[str]
+  ) -> tuple[Item, Optional[SideQuestion]]:
+    if question_id is not None and item_id is None:
+      raise ProxyError('question_id requires item_id')
+    item = queue.item_for(child, item_id=item_id)
+    return item, item.counter_for(question_id, bound=item_id is not None)
+
+  def resolve_item(queue: Queue, item: Item) -> dict[str, Any]:
+    queue.resolve(item.id)
+    view = queue.status_view()
+    if item.side_questions:
+      view['resolved_item'] = queue.item_view(item)
+    return view
+
+  def _answer(
+    text: str, child: Optional[int], item_id: Optional[int], question_id: Optional[str]
+  ) -> dict[str, Any]:
     with queue_file().changing() as queue:
-      item = queue.item_for(child)
+      item, counter = target(queue, child, item_id, question_id)
       quest_id = queue.child(item.child).quest_id
       if item.kind == 'end':
         raise ProxyError(f'child ({item.child}) has ended: dismiss its report')
-      counter = item.open_counter_question()
       if counter is not None:
         counter_id = counter.counter_question_id
         assert counter_id is not None
         delivered(item.child, lambda: quest.reply(quest_id, counter_id, text))
         counter.counter_answered = True
       elif item.kind == 'question':
-        question_id = item.question_id
-        assert question_id is not None
-        delivered(item.child, lambda: quest.reply(quest_id, question_id, text))
-        queue.resolve(item.id)
+        original_id = item.question_id
+        assert original_id is not None
+        delivered(item.child, lambda: quest.reply(quest_id, original_id, text))
+        item.original_answered = True
       else:
         delivered(item.child, lambda: quest.say(quest_id, 'notice', text))
-        queue.resolve(item.id)
+        item.original_answered = True
+      if item.original_answered and item.open_counter_question() is None:
+        return resolve_item(queue, item)
       return queue.status_view()
 
-  async def answer(text: str, child: Optional[int] = None) -> dict[str, Any]:
-    return await off_loop(_answer, text, child)
+  async def answer(
+    text: str,
+    child: Optional[int] = None,
+    item_id: Optional[int] = None,
+    question_id: Optional[str] = None,
+  ) -> dict[str, Any]:
+    return await off_loop(_answer, text, child, item_id, question_id)
 
-  def _ask(text: str, child: Optional[int]) -> dict[str, Any]:
+  def _ask(
+    text: str, child: Optional[int], item_id: Optional[int], question_id: Optional[str]
+  ) -> dict[str, Any]:
     # the lock spans the send, so the reply cannot reach the handler before the
     # side question it answers is recorded
     with queue_file().changing() as queue:
-      item = queue.item_for(child)
+      item, counter = target(queue, child, item_id, question_id)
       quest_id = queue.child(item.child).quest_id
+      about = item.question_id if counter is None else counter.counter_question_id
       asked: list[str] = []
-      delivered(item.child, lambda: asked.append(quest.ask(quest_id, text).question_id))
+      delivered(
+        item.child, lambda: asked.append(quest.ask(quest_id, text, about=about).question_id)
+      )
       queue.record_side_question(item.id, asked[0], text)
-      return {'asked': asked[0], **queue.status_view()}
+      return {'asked': asked[0], 'item_id': item.id, **queue.status_view()}
 
-  async def ask(text: str, child: Optional[int] = None) -> dict[str, Any]:
-    return await off_loop(_ask, text, child)
+  async def ask(
+    text: str,
+    child: Optional[int] = None,
+    item_id: Optional[int] = None,
+    question_id: Optional[str] = None,
+  ) -> dict[str, Any]:
+    return await off_loop(_ask, text, child, item_id, question_id)
 
-  def dismiss(child: Optional[int] = None) -> dict[str, Any]:
+  def dismiss(child: Optional[int] = None, item_id: Optional[int] = None) -> dict[str, Any]:
     with queue_file().changing() as queue:
-      item = queue.item_for(child)
+      item = queue.item_for(child, item_id=item_id)
       if item.kind == 'question' or item.open_counter_question() is not None:
         raise ProxyError(
           f'child ({item.child}) waits on an answer here: answer it or cancel the child'
         )
-      queue.resolve(item.id)
-      return queue.status_view()
+      return resolve_item(queue, item)
 
   def defer(child: int) -> dict[str, Any]:
     with queue_file().changing() as queue:

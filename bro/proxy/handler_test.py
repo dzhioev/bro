@@ -42,14 +42,19 @@ def test_the_first_arrival_opens_and_wakes_the_session_and_the_next_queues_silen
   assert handler.handle(_offered(_message(2, 'Q2', 'notice', 'pr opened'))) == Verdict(stop=True)
 
 
-def test_a_reply_to_the_open_items_side_question_wakes_the_session(handler, tmp_path):
+def test_arrivals_open_with_all_existing_items_parked_and_replies_wake_ahead_of_them(
+  handler, tmp_path
+):
   handler.handle(_offered(_message(1, 'Q1', 'question', 'go?', id='A1')))
   with QueueFile(tmp_path).changing() as queue:
     queue.record_side_question(queue.item_for(None).id, 'S1', 'why?')
 
-  verdict = handler.handle(_offered(_message(2, 'Q1', 'reply', 'tests pass', reply_to='S1')))
-
-  assert verdict == Verdict((WatchLine('proxy: (1) has a reply', wakes=True),), stop=True)
+  assert handler.handle(_offered(_message(2, 'Q2', 'notice', 'pr opened'))) == Verdict(
+    (WatchLine('proxy: (2) is open', wakes=True),), stop=True
+  )
+  assert handler.handle(
+    _offered(_message(3, 'Q1', 'reply', 'tests pass', reply_to='S1'))
+  ) == Verdict((WatchLine('proxy: (1) has a reply', wakes=True),), stop=True)
 
 
 @pytest.mark.parametrize(
