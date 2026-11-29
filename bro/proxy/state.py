@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+from bro.quest import read_chat_payload
 from bro.watch_handlers import STATUS_FILENAME
 
 ItemKind = Literal['question', 'notice', 'reply', 'end']
@@ -51,7 +52,9 @@ class Item:
   question_id: Optional[str] = None
   side_questions: list[SideQuestion] = field(default_factory=list)
   # an end item's record of the unresolved items it replaced
-  replaced: list[dict[str, str]] = field(default_factory=list)
+  replaced: list['Item'] = field(default_factory=list)
+  parked: bool = False
+  original_answered: bool = False
 
   def open_counter_question(self) -> Optional[SideQuestion]:
     """the latest-arrived counter-question still waiting for an answer, which
@@ -63,8 +66,17 @@ class Item:
     ]
     return max(waiting, key=lambda side: side.counter_seq or 0, default=None)
 
-  def answered_side_questions(self) -> int:
-    return sum(1 for side in self.side_questions if side.reply is not None)
+  def counter_for(self, question_id: Optional[str], *, bound: bool) -> Optional[SideQuestion]:
+    if not bound:
+      return self.open_counter_question()
+    if question_id is None or question_id == self.question_id:
+      if self.original_answered:
+        raise ProxyError(f'item {self.id} has already been answered')
+      return None
+    for side in self.side_questions:
+      if side.counter_question_id == question_id and not side.counter_answered:
+        return side
+    raise ProxyError(f'item {self.id} has no unanswered counter-question {question_id}')
 
 
 @dataclass
@@ -84,7 +96,7 @@ class Child:
 @dataclass
 class Queue:
   children: list[Child] = field(default_factory=list)
-  # the unresolved items, in queue order: the first is the open item
+  # the unresolved items, in queue order: the first unparked item is open
   items: list[Item] = field(default_factory=list)
   next_item_id: int = 1
   # `<mission>:<journal sequence>` of every event already applied
@@ -105,14 +117,20 @@ class Queue:
     return None
 
   def open_item(self) -> Optional[Item]:
-    return self.items[0] if len(self.items) > 0 else None
+    return next((item for item in self.items if not item.parked), None)
 
-  def item_for(self, child: Optional[int]) -> Item:
-    """the open item, or the given child's first unresolved one (R4)."""
+  def item_for(self, child: Optional[int], *, item_id: Optional[int] = None) -> Item:
+    if item_id is not None:
+      if child is not None:
+        raise ProxyError('select an item by item_id or child, not both')
+      item = self.item_by_id(item_id)
+      if item is None:
+        raise ProxyError(f'item {item_id} is no longer in the queue')
+      return item
     if child is None:
       item = self.open_item()
       if item is None:
-        raise ProxyError('the queue is empty')
+        raise ProxyError('there is no open item' if self.items else 'the queue is empty')
       return item
     self.child(child)
     for item in self.items:
@@ -126,11 +144,19 @@ class Queue:
         return item
     return None
 
-  def _side_question(self, question_id: str) -> Optional[SideQuestion]:
+  def replaced_item_by_id(self, item_id: int) -> Optional[Item]:
+    return next(
+      (replaced for item in self.items for replaced in item.replaced if replaced.id == item_id),
+      None,
+    )
+
+  def _side_question(self, child: Child, question_id: str) -> Optional[tuple[Item, SideQuestion]]:
     for item in self.items:
+      if item.child != child.number:
+        continue
       for side in item.side_questions:
         if side.question_id == question_id:
-          return side
+          return item, side
     return None
 
   # --- changes -----------------------------------------------------------------
@@ -167,8 +193,8 @@ class Queue:
     outcome_of: Optional[OutcomeReader] = None,
   ) -> Optional[Wake]:
     """Apply one journal event of a tracked child (R1), once (R6), and return the
-    wake it causes (R2): `open` when another item became the open one, `reply`
-    when the open item gained a reply."""
+    wake it causes: `reply` when a side question's reply joins and opens its
+    item, `open` when another item becomes open."""
     mission = event['mission']
     child = self.child_of_quest(mission)
     if child is None:
@@ -180,73 +206,83 @@ class Queue:
       return None
     self.applied.append(key)
     before = self.open_item()
-    before_replies = None if before is None else before.answered_side_questions()
+    joined_reply = False
     if event['transition'] == 'ended':
       if outcome_of is None:
         raise ProxyError('an end event needs the quest outcome reader')
       child.outcome, text = outcome_of(event)
       self._apply_end(child, text)
     else:
-      self._apply_message(child, event)
+      joined_reply = self._apply_message(child, event)
     if import_only:
       return None
-    after = self.open_item()
-    if after is None:
-      return None
-    if before is None or after.id != before.id:
-      return 'open'
-    if after.answered_side_questions() != before_replies:
+    if joined_reply:
       return 'reply'
+    if self.open_item() is not before:
+      return 'open'
     return None
 
-  def _apply_message(self, child: Child, event: dict[str, Any]) -> None:
+  def _apply_message(self, child: Child, event: dict[str, Any]) -> bool:
     role = event.get('role')
-    text = _text(event)
+    text, _ = read_chat_payload(event.get('head'))
     if role == 'memo':
       child.latest_memo = text
-      return
-    reply_to = event.get('reply_to')
-    asked = None if reply_to is None else self._side_question(reply_to)
-    if role == 'question':
-      question_id = event.get('id')
-      if not isinstance(question_id, str):
-        raise ProxyError('a question event carried no id')
-      if asked is not None:
-        asked.reply = text
-        asked.counter_question_id = question_id
-        asked.counter_seq = event['seq']
-        return
-      self._enqueue(child, 'question', text, question_id=question_id)
-    elif role == 'reply':
-      if asked is not None:
-        asked.reply = text
-        return
-      self._enqueue(child, 'reply', text)
-    elif role == 'notice':
+      return False
+    if role == 'notice':
       self._enqueue(child, 'notice', text)
-    else:
+      return False
+    if role not in ('question', 'reply'):
       raise ProxyError(f'a chat event carried an unknown role {role!r}')
+
+    question_id = event.get('id') if role == 'question' else None
+    if role == 'question' and not isinstance(question_id, str):
+      raise ProxyError('a question event carried no id')
+    reply_to = event.get('reply_to')
+    asked = None if reply_to is None else self._side_question(child, reply_to)
+    if asked is None:
+      self._enqueue(child, role, text, question_id=question_id)
+      return False
+
+    item, side = asked
+    side.reply = text
+    if question_id is not None:
+      side.counter_question_id = question_id
+      side.counter_seq = event['seq']
+    item.parked = False
+    self.items.remove(item)
+    self.items.insert(0, item)
+    return True
 
   def _apply_end(self, child: Child, text: str) -> None:
     positions = [index for index, item in enumerate(self.items) if item.child == child.number]
-    replaced = [
-      {'kind': self.items[index].kind, 'text': self.items[index].text} for index in positions
-    ]
-    end = Item(self.next_item_id, child.number, 'end', text, replaced=replaced)
+    replaced = [self.items[index] for index in positions]
+    end = Item(
+      self.next_item_id,
+      child.number,
+      'end',
+      text,
+      replaced=replaced,
+    )
     self.next_item_id += 1
     self.items = [item for item in self.items if item.child != child.number]
-    self.items.insert(positions[0] if len(positions) > 0 else len(self.items), end)
+    # Surface an end that strands an outstanding side question even with another item open.
+    if any(side.reply is None for item in replaced for side in item.side_questions):
+      position = 0
+    else:
+      position = positions[0] if positions else len(self.items)
+    self.items.insert(position, end)
 
   def record_side_question(self, item_id: int, question_id: str, text: str) -> None:
-    item = self.item_by_id(item_id)
-    if item is not None:
-      item.side_questions.append(SideQuestion(question_id, text))
+    item = self.item_for(None, item_id=item_id)
+    item.side_questions.append(SideQuestion(question_id, text))
+    item.parked = True
 
   # --- views -------------------------------------------------------------------
 
   def item_view(self, item: Item) -> dict[str, Any]:
     child = self.child(item.child)
     view: dict[str, Any] = {
+      'item_id': item.id,
       'child': child.number,
       'label': child.label,
       'kind': item.kind,
@@ -254,13 +290,18 @@ class Queue:
     }
     if child.url is not None:
       view['url'] = child.url
+    if item.parked:
+      view['parked'] = True
+    target = item.open_counter_question()
+    answer_question_id = item.question_id if target is None else target.counter_question_id
+    if answer_question_id is not None:
+      view['answer_question_id'] = answer_question_id
     if len(item.side_questions) > 0:
-      target = item.open_counter_question()
       view['side_questions'] = [
         _side_view(side, receives_the_answer=side is target) for side in item.side_questions
       ]
     if len(item.replaced) > 0:
-      view['replaced'] = item.replaced
+      view['replaced'] = [{'kind': prior.kind, 'text': prior.text} for prior in item.replaced]
     return view
 
   def status_view(self) -> dict[str, Any]:
@@ -279,33 +320,31 @@ def caught(event: dict[str, Any]) -> bool:
 
 
 def _side_view(side: SideQuestion, *, receives_the_answer: bool) -> dict[str, Any]:
-  view: dict[str, Any] = {'question': side.text}
+  view: dict[str, Any] = {'question_id': side.question_id, 'question': side.text}
   if side.reply is not None:
     view['reply'] = side.reply
   if side.counter_question_id is not None:
-    view['reply_is_a_question'] = True
+    view['counter_question_id'] = side.counter_question_id
     view['answered'] = side.counter_answered
   if receives_the_answer:
     view['receives_the_answer'] = True
   return view
 
 
-def _text(event: dict[str, Any]) -> str:
-  head = event.get('head')
-  if not isinstance(head, dict) or set(head) != {'text'} or not isinstance(head['text'], str):
-    raise ProxyError(f'chat event {event.get("seq")} carried no text payload')
-  return head['text']
+def _decoded_item(raw: dict[str, Any]) -> Item:
+  return Item(
+    **{
+      **raw,
+      'side_questions': [SideQuestion(**side) for side in raw['side_questions']],
+      'replaced': [_decoded_item(item) for item in raw['replaced']],
+    }
+  )
 
 
 def _decoded(raw: dict[str, Any]) -> Queue:
-  items = []
-  for item in raw['items']:
-    item = dict(item)
-    item['side_questions'] = [SideQuestion(**side) for side in item['side_questions']]
-    items.append(Item(**item))
   return Queue(
     children=[Child(**child) for child in raw['children']],
-    items=items,
+    items=[_decoded_item(item) for item in raw['items']],
     next_item_id=raw['next_item_id'],
     applied=raw['applied'],
   )

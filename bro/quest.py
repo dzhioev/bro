@@ -118,14 +118,21 @@ def _require_live(quest: dict[str, Any]) -> None:
     raise QuestError(f'quest {quest.get("id")!r} already ended successfully')
 
 
-def _text_from_payload(payload: Any) -> str:
+def read_chat_payload(payload: Any) -> tuple[str, Optional[str]]:
   if (
     not isinstance(payload, dict)
-    or set(payload) != {'text'}
+    or set(payload) not in ({'text'}, {'text', 'about'})
     or not isinstance(payload['text'], str)
   ):
     raise QuestError(f'quest chat carried a malformed text payload: {payload!r}')
-  return payload['text']
+  about = payload.get('about')
+  if 'about' in payload and (not isinstance(about, str) or not about):
+    raise QuestError(f'quest chat carried a malformed question reference: {about!r}')
+  return payload['text'], about
+
+
+def _text_from_payload(payload: Any) -> str:
+  return read_chat_payload(payload)[0]
 
 
 def _text_from_entry(entry: dict[str, Any]) -> str:
@@ -139,13 +146,14 @@ def _refused_text(entry: dict[str, Any]) -> Optional[str]:
   return _text_from_payload(head)
 
 
-def chat_payload(text: str) -> dict[str, Any]:
-  """The chat payload carrying `text`, refused over the message bound."""
+def chat_payload(text: str, *, about: Optional[str] = None) -> dict[str, Any]:
+  """The bounded text chat payload with an optional question reference."""
   from bro.broker.journal import oversized_message
 
   if not isinstance(text, str) or not text:
     raise ValueError('quest chat text must be a non-empty string')
-  payload = {'text': text}
+  payload = {'text': text} if about is None else {'text': text, 'about': about}
+  read_chat_payload(payload)
   reason = oversized_message(payload)
   if reason is not None:
     raise QuestError(f'{reason}; mint an artifact and send the ref')
@@ -423,15 +431,19 @@ def ask(
   text: str,
   *,
   reply_to: Optional[str] = None,
+  about: Optional[str] = None,
   wait: Optional[float] = None,
   client: Optional['Client'] = None,
 ) -> Asked:
   """Ask a question on a quest — a counter-question with `reply_to` — and return
-  its id. `wait` (seconds, infinite allowed) blocks for the reply, returning the
+  its id. A question `about` another question names it without answering it.
+  `wait` (seconds, infinite allowed) blocks for the reply, returning the
   id alone at the bound; the host keeps the question live either way."""
   if wait is not None and (wait <= 0 or math.isnan(wait)):
     raise ValueError('wait must be a positive number of seconds')
-  payload = chat_payload(text)
+  if reply_to is not None and about is not None:
+    raise ValueError('a question can answer or refer to another question, not both')
+  payload = chat_payload(text, about=about)
   with connection(client) as connected:
     resolved, sent = _send(connected, quest_id, 'question', payload, reply_to=reply_to)
     question_id = sent.id

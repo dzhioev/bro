@@ -42,8 +42,13 @@ def test_the_worked_example_wakes_only_when_the_open_item_changes_or_gains_a_rep
   assert queue.apply(_message('Q3', 'notice', 'pr opened')) is None
   assert _queued(queue) == [(2, 'question', 'ship it?'), (3, 'notice', 'pr opened')]
 
-  queue.record_side_question(queue.item_for(None).id, 'S1', 'what does it cost?')
+  item = queue.item_for(None)
+  queue.record_side_question(item.id, 'S1', 'what does it cost?')
+  assert queue.item_for(None).child == 3
+
   assert queue.apply(_message('Q2', 'reply', 'nothing', reply_to='S1')) == 'reply'
+  assert queue.item_for(None) is item
+  assert item.side_questions[0].reply == 'nothing'
 
   queue.resolve(queue.item_for(None).id)
   assert queue.apply(_ended('Q1'), outcome_of=_outcome('done')) is None
@@ -56,7 +61,7 @@ def test_the_worked_example_wakes_only_when_the_open_item_changes_or_gains_a_rep
   assert queue.apply(_ended('Q3'), outcome_of=_outcome('crashed', 'failed')) == 'open'
   (end,) = queue.items
   assert (end.child, end.kind, end.text) == (3, 'end', 'crashed')
-  assert end.replaced == [{'kind': 'notice', 'text': 'pr opened'}]
+  assert queue.item_view(end)['replaced'] == [{'kind': 'notice', 'text': 'pr opened'}]
   assert queue.child(3).outcome == 'failed'
 
 
@@ -68,7 +73,20 @@ def test_an_end_takes_the_place_of_the_earliest_item_it_replaces(queue):
   queue.apply(_ended('Q1'), outcome_of=_outcome('finished'))
 
   assert _queued(queue) == [(1, 'end', 'finished'), (2, 'question', 'two?')]
-  assert [entry['text'] for entry in queue.items[0].replaced] == ['one', 'three']
+  assert [item.text for item in queue.items[0].replaced] == ['one', 'three']
+
+
+def test_an_end_surfaces_when_it_cuts_off_an_outstanding_side_question(queue):
+  queue.apply(_message('Q1', 'question', 'ship?', id='A1'))
+  queue.apply(_message('Q2', 'notice', 'pr opened'))
+  queue.record_side_question(queue.item_for(2).id, 'S2', 'which pr?')
+
+  assert queue.apply(_ended('Q2'), outcome_of=_outcome('finished')) == 'open'
+  assert queue.item_for(None).kind == 'end'
+  assert queue.item_view(queue.item_for(None))['replaced'] == [
+    {'kind': 'notice', 'text': 'pr opened'}
+  ]
+  assert queue.item_for(1).text == 'ship?'
 
 
 def test_a_memo_records_the_childs_latest_progress_and_queues_nothing(queue):
@@ -91,6 +109,7 @@ def test_a_counter_question_to_a_side_question_joins_its_item_and_waits_for_an_a
 
   assert queue.apply(_message('Q1', 'question', 'main or dev?', id='C1', reply_to='S1')) == 'reply'
 
+  assert queue.item_for(None) is item
   assert len(queue.items) == 1
   counter = item.open_counter_question()
   assert counter is not None and counter.counter_question_id == 'C1'
@@ -181,16 +200,17 @@ def test_the_queue_file_keeps_the_queue_and_its_status_line(tmp_path):
     queue.record_side_question(item_id, 'S1', 'why?')
 
   reread = queue_file.read()
-  assert reread.status_view() == {
-    'open': {
-      'child': 1,
-      'label': 'first',
-      'url': 'https://x',
-      'kind': 'question',
-      'text': 'go?',
-      'side_questions': [{'question': 'why?'}],
-    },
-    'queue_size': 1,
+  assert reread.status_view() == {'open': None, 'queue_size': 1}
+  assert reread.item_view(reread.item_for(1)) == {
+    'item_id': item_id,
+    'child': 1,
+    'label': 'first',
+    'url': 'https://x',
+    'kind': 'question',
+    'answer_question_id': 'A1',
+    'text': 'go?',
+    'parked': True,
+    'side_questions': [{'question_id': 'S1', 'question': 'why?'}],
   }
   assert queue_file.status_file.read_text() == 'proxy: 1 queued'
 
