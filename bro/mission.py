@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 import bro.base.args as base_args
-from bro import watches
+from bro import watch_handlers, watches
 from bro.base import log
 
 if TYPE_CHECKING:
@@ -1151,13 +1151,18 @@ def _quiet(event: dict[str, Any]) -> bool:
 def watch(
   worker_type: Optional[str] = None, wait_seconds: float = READ_WAIT_SECONDS
 ) -> Generator[str]:
-  """Yield retained pending chat, then ordered lifecycle and chat events;
-  a child's service marks and either end's memos are quiet lines."""
+  """Yield retained pending chat, then ordered lifecycle and chat events.
+
+  In the session watch's producer, each mission event goes down its handler
+  stack (`bro.watch_handlers`) before the default rendering, where a child's
+  service marks and either end's memos are quiet lines; gaps, resumes and
+  operator overrides bypass the stack."""
   if worker_type == '':
     raise ValueError('mission type must be non-empty')
   if wait_seconds <= 0:
     raise MissionError('events wait must be positive')
   own = own_mission()
+  stack = watch_handlers.Stack(watches.session_watch_store())
   for item in watch_stream(worker_type, wait_seconds):
     if isinstance(item, WatchGap):
       yield _single_line(f'mission watch gap: {item.reason}; re-armed at {item.head}')
@@ -1176,17 +1181,28 @@ def watch(
         if contract:
           yield contract
       continue
-    if event.get('transition') == 'share':
-      line = _share_line(event)
-    elif (chat_line := _chat_event_line(event, own)) is not None:
-      line = chat_line
-    elif event.get('transition') in ('message', 'refused') or event.get('mission') == own:
-      continue
-    else:
-      line = _event_line(event, own)
-    if item.replayed:
-      line = _single_line(f'before the watch: {line}')
-    yield watches.quiet(line) if _quiet(event) else line
+    default = _default_lines(event, own, item.replayed)
+    for line in stack.offer(event, own=own, replayed=item.replayed, default=default):
+      text = _single_line(line.text)
+      yield text if line.wakes else watches.quiet(text)
+
+
+def _default_lines(
+  event: dict[str, Any], own: str, replayed: bool
+) -> tuple[watch_handlers.WatchLine, ...]:
+  """The default handler's rendering of one mission event: a line for every
+  event but this session's own chat, quiet for service marks and memos."""
+  if event.get('transition') == 'share':
+    line = _share_line(event)
+  elif (chat_line := _chat_event_line(event, own)) is not None:
+    line = chat_line
+  elif event.get('transition') in ('message', 'refused') or event.get('mission') == own:
+    return ()
+  else:
+    line = _event_line(event, own)
+  if replayed:
+    line = _single_line(f'before the watch: {line}')
+  return (watch_handlers.WatchLine(line, wakes=not _quiet(event)),)
 
 
 # --- CLI ------------------------------------------------------------------------

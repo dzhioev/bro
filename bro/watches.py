@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Optional, Self
@@ -56,6 +56,8 @@ _BEAT_SUFFIX = '.beat'
 _DIAGNOSTICS_SUFFIX = '.diagnostics'
 _STALL_REPORTED_SUFFIX = '.beat-reported'
 _NOTIFIED_FILENAME = '.notified'
+_HANDLER_STACK_FILENAME = '.handlers'
+_HANDLER_STATE_DIRNAME = 'handlers'
 _LOCK_FILENAME = '.lock'
 _OWNER_FILENAME = '.owner'
 _TERM_GRACE_SECONDS = 5.0
@@ -566,6 +568,47 @@ class Store:
       else:
         watch.wake_on_quiet_file.unlink(missing_ok=True)
 
+  def wakes_on_quiet(self, command: str) -> bool:
+    watch = self._watch(command)
+    with self._locked():
+      if not watch.command_file.exists():
+        raise WatchError(f'no watch runs `{watch.command}` in this session')
+      return watch.wakes_on_quiet()
+
+  def _handler_stack_locked(self) -> tuple[str, ...]:
+    path = self.directory / _HANDLER_STACK_FILENAME
+    try:
+      raw = path.read_text()
+    except FileNotFoundError:
+      return ()
+    names = tuple(raw.splitlines())
+    if raw != ''.join(f'{name}\n' for name in names) or any(
+      re.fullmatch(r'\S+', name) is None for name in names
+    ):
+      raise WatchError(f'{path} carries a malformed handler stack')
+    return names
+
+  def handler_stack(self) -> tuple[str, ...]:
+    """The session watch's handlers above its default rendering, top first."""
+    with self._locked():
+      return self._handler_stack_locked()
+
+  def change_handler_stack(
+    self, change: Callable[[tuple[str, ...]], tuple[str, ...]]
+  ) -> tuple[str, ...]:
+    """Replace the handler stack with `change` of it, as one step under the store's lock."""
+    with self._locked():
+      changed = change(self._handler_stack_locked())
+      path = self.directory / _HANDLER_STACK_FILENAME
+      staging = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+      staging.write_text(''.join(f'{name}\n' for name in changed))
+      os.replace(staging, path)
+      return changed
+
+  def handler_state_root(self) -> Path:
+    """Where the stacked handlers keep their state, one directory each."""
+    return self.directory / _HANDLER_STATE_DIRNAME
+
   def next_beat_deadline(self) -> Optional[float]:
     """The earliest epoch time a live beating producer stalls at, over those whose
     stall is not yet reported, or None."""
@@ -995,6 +1038,21 @@ def resumed_journal_head() -> Optional[int]:
   ):
     return None
   return Watch(command, Path(directory), slug_value).journal_head()
+
+
+def session_watch_store() -> Optional[Store]:
+  """The store of the session watch this process produces, or None outside the
+  session watch's producer."""
+  directory = os.environ.get(PRODUCER_DIRECTORY_ENV)
+  owner = os.environ.get(PRODUCER_OWNER_PATH_ENV)
+  if (
+    os.environ.get(PRODUCER_ENV) != '1'
+    or os.environ.get(PRODUCER_COMMAND_ENV) != SESSION_WATCH_COMMAND
+    or directory is None
+    or owner is None
+  ):
+    return None
+  return Store(Path(directory), Path(owner))
 
 
 def beat(within_seconds: float) -> None:

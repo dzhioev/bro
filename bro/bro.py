@@ -10,7 +10,7 @@ from pydantic import WithJsonSchema
 
 import bro.llm.mcp as llm_mcp
 import bro.mcp as mcp
-from bro import brash_policy, results, spells as spell_store, summon, watches
+from bro import brash_policy, results, spells as spell_store, summon, watch_handlers, watches
 from bro.base import credentials, log
 from bro.base.condition import (
   Condition,
@@ -295,9 +295,12 @@ _QUEST_CANCEL_DESCRIPTION = (
 
 
 _QUEST_WATCH_DESCRIPTION = (
-  'set whether the session watch wakes this session on its quiet lines, the service marks and '
-  'memos, or holds them until the next line that does wake it, which is the default. use it to '
-  'follow a child live; returns the setting now in force.'
+  'set how the session watch delivers mission events. `wake_on_quiet` sets whether it wakes this '
+  'session on its quiet lines, the service marks and memos, or holds them until the next line '
+  'that does wake it, which is the default; use it to follow a child live. `add` puts an '
+  'installed watch handler on top of its handler stack, which sees each mission event before the '
+  'default rendering and may stop it there, and `remove` takes one off. returns the wake setting '
+  'and the handler stack now in force, top first.'
 )
 
 
@@ -561,10 +564,22 @@ def _quest_list_tool(variables: Variables) -> llm_mcp.Tool:
 
 
 def _quest_watch_tool(live_run: Optional[WatchRun], variables: Variables) -> llm_mcp.Tool:
-  def quest_watch(wake_on_quiet: bool) -> dict[str, Any]:
+  def quest_watch(
+    wake_on_quiet: Optional[bool] = None,
+    add: Optional[str] = None,
+    remove: Optional[str] = None,
+  ) -> dict[str, Any]:
     store = watches.session_store() if live_run is None else live_run.watch_store
-    store.set_wake_on_quiet(watches.SESSION_WATCH_COMMAND, wake_on_quiet)
-    return {'wake_on_quiet': wake_on_quiet}
+    if wake_on_quiet is not None:
+      store.set_wake_on_quiet(watches.SESSION_WATCH_COMMAND, wake_on_quiet)
+    if remove is not None:
+      watch_handlers.remove(store, remove)
+    if add is not None:
+      watch_handlers.add(store, add)
+    return {
+      'wake_on_quiet': store.wakes_on_quiet(watches.SESSION_WATCH_COMMAND),
+      'handlers': list(watch_handlers.stack(store)),
+    }
 
   return llm_mcp.FunctionTool(
     quest_watch, name='quest_watch', description=_QUEST_WATCH_DESCRIPTION, variables=variables

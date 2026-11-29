@@ -12,6 +12,7 @@ A distribution contributes through these `[project.entry-points]` groups of its 
 - `bro.bros.<home>` — personas belonging to `<home>`, `<name> = "<module>:<ClassName>"` ("Registering a bro" below)
 - `bro.settings` — home settings, `<home> = "<package>"`, read as that package's `bro-settings.toml` resource ("Home settings" below)
 - `bro.toolsets` — standalone MCP toolsets, each entry named after its namespace and targeting its module's `toolset` object ("Adding a toolset" below)
+- `bro.watch_handlers` — session watch handlers, `<name> = "<module>:<factory>"` ("Adding a watch handler" below)
 - `bro.mcp.targets` — assembled target prefixes;
   each resolver accepts the value after `<prefix>:` and returns live MCP servers
 - `bro.credentials` — credential-registry entries
@@ -388,6 +389,42 @@ The remote consumer opens only paths below refs it fetched in that view.
 The host enforces reach and confines tree mints, but the consumer must still open only its fetched file.
 A persona without a shell gets refs for its own files through the explicitly mounted `artifact::mint` tool;
 that grant makes its whole tree available to tools that send files outward ([ride](ride.md#sharing-artifacts-between-peers)).
+
+## Adding a watch handler
+
+A watch handler changes how the session watch renders and wakes on mission events ([ride](ride.md#session-watches)).
+It registers under `bro.watch_handlers` as a factory, which the session watch's producer calls once with the handler's state directory:
+
+```python
+from pathlib import Path
+
+from bro.watch_handlers import OfferedEvent, Verdict
+
+
+class _MemoSilencer:
+  def __init__(self, state: Path):
+    self._state = state
+
+  def handle(self, offered: OfferedEvent) -> Verdict:
+    if offered.event.get('role') == 'memo':
+      return Verdict(stop=True)
+    return Verdict()
+
+
+def handler(state: Path) -> _MemoSilencer:
+  return _MemoSilencer(state)
+```
+
+- `handle` receives a `bro.watch_handlers.OfferedEvent`:
+  the journal `event`, the session's `own` mission, whether the event was `replayed` from retained chat, and the `default` handler's lines for it.
+- It returns a `Verdict`: the `WatchLine`s to emit in order, each one line that wakes or stays quiet, and whether the event `stop`s there;
+  `Verdict()` passes the event on untouched, and a stopped event reaches neither the handlers below nor the default rendering.
+- `default` is the bottom handler's reserved name.
+- The handler runs in the session watch's producer, not in the session's MCP server.
+  State it shares with its own tools lives in its state directory, which the tool side reaches as `bro.watch_handlers.state_directory(store, name)`;
+  guarding concurrent access is the handler's.
+- `handle` runs between the producer's journal reads, so it stays quick.
+- A session puts the handler on its stack with `bro::quest_watch(add='<name>')`.
 
 ## Adding a file type
 

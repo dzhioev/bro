@@ -46,7 +46,8 @@ A subpackage with a map of its own is pointed at, not described here.
   common admission lives in `ride/ride/launch_control.py`, and bro lowering in `ride/ride/bro_worker.py`
 - `mission.py` (`mission`) — the universal typed outcome and conversation reads, memo, notice, reply, ask, live artifact sharing, caller-scoped listing, cancellation surfaces, and the ordered journal stream for every worker mission.
   `mission watch` renders it for the session watch:
-  the missions the session launched, its own mission's owner chat, overrides and artifact shares, and quiet lines for a child's service marks and either end's memos.
+  the missions the session launched, its own mission's owner chat, overrides and artifact shares, and quiet lines for a child's service marks and either end's memos,
+  each mission event offered first to the session watch's handler stack (`watch_handlers.py`).
   The stream arms at the journal head, replays retained chat, follows events, and re-arms across a gap without repeating an entry it already yielded.
   A timed-out read reconnects from the stream's cursor, and a restarted producer resumes from the journal head its predecessor published.
 - `quest.py` (`quest`) — the bro-only view over the mission surface, preserving the summon-shaped answers, text chat, verbs, functions, and service tools
@@ -60,6 +61,10 @@ A subpackage with a map of its own is pointed at, not described here.
   `watch-run` executes each command line under `job_supervisor`, in brash under the policy its starter names or else in bash, detached from its starter but held by an owner-liveness handle.
   `Store.kept_alive` restarts a dead producer from its retained log.
   Managed sessions are owned by `do-ride`, while an in-process native `Runner` owns a temporary store.
+- `watch_handlers.py` — the session watch's handler stack:
+  the `bro.watch_handlers` handler contract (`OfferedEvent`, `Verdict`, `WatchLine`),
+  adding and removing installed handlers on the stack the watch store keeps,
+  and the producer-side `Stack` that `mission watch` offers each event to, taking a failing handler off
 - `turn_end.py` — `LineSink` and `TurnEnd`, the two harness ports for watch delivery and one-shot settlement,
   the shared verdict over missions, watches, undelivered waking lines, harness background work, and live session traffic,
   and the `SilenceClock` that times background work's silence notices.

@@ -232,6 +232,21 @@ A read that times out reconnects from the stream's cursor, finishing any replay 
 Each joined party member has its own session directory and therefore its own store.
 The session watch reaches the model through the selected harness's delivery port without adding commands to the persona's tool reach.
 
+The session watch offers each mission event to its handler stack before rendering it (`bro/watch_handlers.py`).
+A handler is an installed `bro.watch_handlers` entry ([extending](extending.md#adding-a-watch-handler));
+given the event, the session's own mission, whether the event was replayed, and its default rendering,
+it returns the lines to emit, each waking or quiet, and whether the event stops there.
+An event no handler stops reaches the default handler, the rendering above, which is always at the bottom of the stack.
+Gap, resume and operator-override lines bypass the stack,
+and the producer publishes journal heads whatever the handlers emit, so settlement and liveness never depend on them.
+`bro::quest_watch(add=…)` puts an installed handler on top of the stack, keeping one already stacked in place, and `remove=…` takes one off.
+The stack lives in the watch store:
+it survives a producer restart, and the store's clear at session start leaves the default handler alone.
+Each handler keeps its state under the store's `handlers/<name>/`, where code of its own distribution, such as its tools, reads and writes it too.
+A handler that raises leaves the stack:
+the session hears a waking `watch handler <name> failed: …; removed` line, and the event goes on down.
+A restarted producer may offer an event its predecessor already offered, so a handler applies each mission and journal sequence once.
+
 A healthy wait costs no turn:
 only failed work gets a turn-end notice, and background work earns one when it stays silent.
 Background work is silent while it prints nothing and the model does not read it;
@@ -1029,7 +1044,7 @@ underneath it are two client surfaces over the same request, each split into the
   Contract details in `bro/summon.py`, `bro/mission.py`, and `bro/quest.py`.
 - Every harness mounts the same service tools:
   `bro::summon`, then `bro::quest_check` / `quest_history` / `quest_memo` / `quest_notice` / `quest_reply` / `quest_ask` / `quest_share` / `quest_list` / `quest_cancel` on the `quest_id` it returns,
-  and `bro::quest_watch(wake_on_quiet)` where the session may summon, setting its runtime-owned session watch to wake on its quiet lines or not.
+  and `bro::quest_watch(wake_on_quiet, add, remove)` where the session may summon, setting its runtime-owned session watch to wake on its quiet lines or not and changing its handler stack ("Session watches").
   The summon tool's `passes` list is the CLI's repeatable `--pass` field.
   `summon` returns the accepted state after host acceptance;
   answers, questions, replies, refusals, and terminal states arrive through the session watch.

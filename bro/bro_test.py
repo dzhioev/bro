@@ -2031,10 +2031,48 @@ class TestWatchServiceTools:
       server = _service_server(EchoBro(), run=run)
       with contextlib.closing(server):
         tools = {tool.name: tool for tool in await server.list_tools()}
-        assert await tools['quest_watch'].call({'wake_on_quiet': True}) == {'wake_on_quiet': True}
+        assert await tools['quest_watch'].call({'wake_on_quiet': True}) == {
+          'wake_on_quiet': True,
+          'handlers': ['default'],
+        }
         assert owner.store.has_waking_lines()
-        assert await tools['quest_watch'].call({'wake_on_quiet': False}) == {'wake_on_quiet': False}
+        assert await tools['quest_watch'].call({'wake_on_quiet': False}) == {
+          'wake_on_quiet': False,
+          'handlers': ['default'],
+        }
         assert not owner.store.has_waking_lines()
+
+  @pytest.mark.asyncio
+  async def test_quest_watch_stacks_installed_handlers_over_the_default(self, monkeypatch):
+    from bro import watch_handlers
+
+    class Entry:
+      name = 'queue'
+
+    monkeypatch.setattr(watch_handlers, '_entry_points', lambda: (Entry,))
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    publish(monkeypatch, targets=('reviewer',))
+    with watches.Owner.temporary() as owner:
+      session_watch = watches.Watch(
+        watches.SESSION_WATCH_COMMAND,
+        owner.store.directory,
+        watches.slug(watches.SESSION_WATCH_COMMAND),
+      )
+      session_watch.command_file.write_text(f'{watches.SESSION_WATCH_COMMAND}\n')
+      run = StubRun()
+      run.watch_store = owner.store
+      server = _service_server(EchoBro(), run=run)
+      with contextlib.closing(server):
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        assert await tools['quest_watch'].call({'add': 'queue'}) == {
+          'wake_on_quiet': False,
+          'handlers': ['queue', 'default'],
+        }
+        assert owner.store.handler_stack() == ('queue',)
+        assert await tools['quest_watch'].call({'remove': 'queue'}) == {
+          'wake_on_quiet': False,
+          'handlers': ['default'],
+        }
 
 
 def test_selected_claude_composition_imports_no_other_harness():
