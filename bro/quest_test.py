@@ -12,6 +12,7 @@ from bro.broker.journal import MAX_MESSAGE_BYTES
 from bro.broker.journal_test_helper import text_at_the_message_bound
 from bro.quest_test_helper import (
   entry,
+  next_chat,
   next_message,
   quest_record,
   reply,
@@ -67,7 +68,7 @@ async def test_say_to_a_child_checks_talk_then_sends_under_its_role(monkeypatch,
       outcome='ok',
       value={'mission': quest_record('REQ-1', 'started', talk=['owner.say', 'worker.say'])},
     )
-    _, message = await next_message(server)
+    message = await next_chat(server)
     assert message.type == brotocol.Tag.MESSAGE
     assert message.role == role
     assert message.request_id == 'REQ-1'
@@ -93,7 +94,7 @@ async def test_say_on_self_uses_the_session_quest_and_published_talk(monkeypatch
       outcome='ok',
       value={'mission': quest_record('OWN-QUEST', 'started', talk=['worker.say'])},
     )
-    _, message = await next_message(server)
+    message = await next_chat(server)
     assert message.request_id == 'OWN-QUEST'
     assert message.role == 'notice'
     assert message.payload == {'text': 'ready at https://x'}
@@ -111,7 +112,7 @@ async def test_reply_on_self_answers_the_question_it_names(monkeypatch):
     channel, query = await next_message(server)
     live = quest_record('OWN-QUEST', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, message = await next_message(server)
+    message = await next_chat(server)
     assert (message.role, message.reply_to, message.payload) == ('reply', 'Q1', {'text': 'master'})
     assert await task == 0
 
@@ -123,7 +124,7 @@ async def test_ask_prints_the_question_id_without_waiting(monkeypatch, capsys):
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
 
     assert question.id is not None
     assert await task == 0
@@ -139,7 +140,7 @@ async def test_ask_wait_prints_the_reply(monkeypatch, capsys):
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     asked = entry(1, 'owner', 'ready?', id=question.id, pending=True)
     channel, query = await next_message(server)
@@ -175,7 +176,7 @@ async def test_ask_wait_reports_a_counter_question_and_its_id(monkeypatch, capsy
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.question'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     asked = entry(1, 'owner', 'ready?', id=question.id, pending=True)
     channel, query = await next_message(server)
@@ -218,7 +219,7 @@ async def test_ask_wait_timeout_returns_its_recoverable_id(monkeypatch, capsys):
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     channel, query = await next_message(server)
     asked = entry(1, 'owner', 'ready?', id=question.id, pending=True)
@@ -265,24 +266,8 @@ async def test_waiting_question_fails_on_its_correlated_host_refusal(monkeypatch
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server, refused='host refused the move')
     assert question.id is not None
-    refused = entry(
-      1,
-      'owner',
-      'ready?',
-      id=question.id,
-      transition='refused',
-      reason='host refused the move',
-    )
-    channel, query = await next_message(server)
-    await reply(
-      server,
-      channel,
-      query,
-      outcome='ok',
-      value={'mission': {**live, 'messages': [refused], 'chat_seq': 1}},
-    )
 
     assert await task == 1
     assert 'host refused the move' in caplog.text
@@ -297,7 +282,7 @@ async def test_waiting_question_fails_when_the_quest_ends_without_a_reply(monkey
     channel, query = await next_message(server)
     live = quest_record('REQ-1', 'started', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     channel, query = await next_message(server)
     await reply(
@@ -421,7 +406,7 @@ async def test_say_sends_text_at_the_message_bound_whole(monkeypatch):
       outcome='ok',
       value={'mission': quest_record('REQ-1', 'started', talk=['owner.say', 'worker.say'])},
     )
-    _, message = await next_message(server)
+    message = await next_chat(server)
     assert message.payload == {'text': text}
     assert await task == 0
 

@@ -11,6 +11,7 @@ from bro.broker.client import Client
 from bro.broker.environment import BROKER_MISSION
 from bro.broker.journal import MAX_EVENT_BATCH
 from bro.quest_test_helper import (
+  next_chat,
   next_message,
   quest_record,
   reply,
@@ -97,11 +98,52 @@ async def test_say_sends_the_json_object_it_is_given_under_its_role(monkeypatch,
         )
       },
     )
-    _, message = await next_message(server)
+    message = await next_chat(server)
 
     assert message.role == role
     assert message.payload == {'tool': 'snapshot', 'arguments': {}}
     assert await task == 0
+
+
+async def _say_against(server, receipt) -> Exception:
+  """the error a notice raises when the host answers its chat request with `receipt`."""
+  sending = asyncio.create_task(asyncio.to_thread(mission.say, 'WEB-1', 'notice', {'step': 1}))
+  channel, query = await next_message(server)
+  await reply(
+    server,
+    channel,
+    query,
+    outcome='ok',
+    value={'mission': quest_record('WEB-1', 'started', type='webview', talk=['owner.say'])},
+  )
+  channel, request = await next_message(server)
+  if receipt is not None:
+    await reply(server, channel, request, **receipt)
+  with pytest.raises(mission.MissionError) as raised:
+    await sending
+  return raised.value
+
+
+@pytest.mark.asyncio
+async def test_a_refused_chat_move_raises_the_hosts_reason(monkeypatch):
+  async with running_server(monkeypatch) as server:
+    error = await _say_against(server, {'outcome': 'denied', 'error': 'no live mission'})
+  assert not isinstance(error, mission.MessageUnconfirmed)
+  assert str(error) == 'no live mission'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+  'receipt',
+  [None, {'outcome': 'ok', 'value': {}}, {'outcome': 'ok'}],
+  ids=['no-receipt', 'no-sequence', 'no-value'],
+)
+async def test_a_chat_move_without_a_usable_receipt_is_unconfirmed(monkeypatch, receipt):
+  # the bound the send waits for its receipt within, shortened so the unanswered case ends
+  monkeypatch.setattr(mission, 'ACCEPT_TIMEOUT', 0.2)
+  async with running_server(monkeypatch) as server:
+    error = await _say_against(server, receipt)
+  assert isinstance(error, mission.MessageUnconfirmed)
 
 
 @pytest.mark.asyncio
@@ -113,7 +155,7 @@ async def test_reply_answers_the_question_it_names(monkeypatch):
     channel, query = await next_message(server)
     live = quest_record('WEB-1', 'started', type='webview', talk=['worker.question'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, message = await next_message(server)
+    message = await next_chat(server)
 
     assert (message.role, message.reply_to, message.payload) == ('reply', 'Q1', {'step': 1})
     assert await task == 0
@@ -155,7 +197,7 @@ async def test_ask_wait_prints_a_typed_reply(monkeypatch, capsys):
     channel, query = await next_message(server)
     live = quest_record('WEB-1', 'started', type='webview', talk=['owner.question', 'worker.say'])
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     channel, query = await next_message(server)
     asked = _typed_entry(1, 'owner', {'tool': 'snapshot'}, question_id=question.id, pending=True)
@@ -195,7 +237,7 @@ async def test_ask_wait_reports_a_typed_counter_question_and_its_id(monkeypatch,
       'WEB-1', 'started', type='webview', talk=['owner.question', 'worker.question']
     )
     await reply(server, channel, query, outcome='ok', value={'mission': live})
-    _, question = await next_message(server)
+    question = await next_chat(server)
     assert question.id is not None
     asked = _typed_entry(1, 'owner', {'tool': 'snapshot'}, question_id=question.id, pending=True)
     channel, query = await next_message(server)

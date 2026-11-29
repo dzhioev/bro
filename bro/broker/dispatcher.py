@@ -8,7 +8,7 @@ import json
 import signal
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from bro.base import log
 from bro.base.lulid import lulid
@@ -50,6 +50,7 @@ PING = 'ping'
 QUERY = 'query'
 EVENTS = 'events'
 CANCEL = 'cancel'
+CHAT = 'chat'
 
 RequestHandler = Callable[['Dispatcher', Peer, Message], None]
 Lifetime = Callable[['Dispatcher'], contextlib.AbstractAsyncContextManager[None]]
@@ -418,10 +419,16 @@ class Dispatcher:
     self.invoke(peer, message)
 
   def _on_chat_message(self, peer: Peer, message: Message) -> None:
+    self._route_chat(peer, message)
+
+  def _route_chat(self, peer: Peer, message: Message) -> tuple[Optional[int], Optional[str]]:
+    """journal and deliver one chat message from either end of its live mission;
+    the sequence it is journaled at, or the reason it is refused."""
     record = self.live.get(message.request_id)
     if record is None:
-      self._refuse(peer, message, 'no live mission')
-      return
+      reason = 'no live mission'
+      self._refuse(peer, message, reason)
+      return None, reason
     sender: Optional[End]
     if peer == record.owner:
       sender = 'owner'
@@ -430,16 +437,17 @@ class Dispatcher:
     else:
       sender = None
     if sender is None:
-      self._refuse(peer, message, 'peer is not an end of the mission')
-      return
-    reason = oversized_message(message.payload)
-    if reason is None and not brotocol.message_allowed(record.talk, sender, message):
-      reason = f'{sender} lacks the talk right for this message'
-    if reason is not None:
+      reason = 'peer is not an end of the mission'
       self._refuse(peer, message, reason)
-      self.journal.refused(record, sender, message, reason)
-      return
-    self.journal.message(record, sender, message)
+      return None, reason
+    refusal = oversized_message(message.payload)
+    if refusal is None and not brotocol.message_allowed(record.talk, sender, message):
+      refusal = f'{sender} lacks the talk right for this message'
+    if refusal is not None:
+      self._refuse(peer, message, refusal)
+      self.journal.refused(record, sender, message, refusal)
+      return None, refusal
+    sequence = self.journal.message(record, sender, message)
     receiver = record.worker if sender == 'owner' else record.owner
     if receiver is None:
       log.warning(
@@ -447,8 +455,23 @@ class Dispatcher:
         message.type,
         record.mission_id,
       )
-      return
+      return sequence, None
     self.deliver(receiver, message)
+    return sequence, None
+
+  def chat(self, peer: Peer, message: Message) -> None:
+    """route the chat message a `chat` request carries, and answer with the
+    sequence it is journaled at or the reason it is refused."""
+    try:
+      carried = _carried_chat(message.args)
+    except brotocol.ProtocolError as error:
+      self.reply(peer, {'outcome': 'denied', 'error': str(error)})
+      return
+    sequence, refusal = self._route_chat(peer, carried)
+    if refusal is not None:
+      self.reply(peer, {'outcome': 'denied', 'error': refusal})
+      return
+    self.reply(peer, {'outcome': 'ok', 'value': {'seq': sequence}})
 
   def _on_worker_answer(
     self, record: Record, peer: Peer, message: Message, *, from_supervisor: bool
@@ -830,6 +853,7 @@ class Broker:
     self._dispatcher.on(QUERY, query_handler)
     self._dispatcher.on(EVENTS, events_handler)
     self._dispatcher.on(CANCEL, cancel_handler)
+    self._dispatcher.on(CHAT, chat_handler)
 
   @property
   def journal(self) -> Journal:
@@ -909,6 +933,29 @@ def events_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
 
 def cancel_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
   context.cancel(peer, message)
+
+
+def chat_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
+  context.chat(peer, message)
+
+
+def _carried_chat(args: dict[str, Any]) -> Message:
+  """the chat envelope a `chat` request's args describe: its `mission`, `role`
+  and `payload`, and the `id` and `reply_to` its role carries."""
+  mission_id = args.get('mission')
+  role = args.get('role')
+  payload = args.get('payload')
+  if not isinstance(mission_id, str) or not isinstance(role, str) or not isinstance(payload, dict):
+    raise brotocol.ProtocolError('a chat request names its mission, role and payload')
+  if set(args) - {'mission', 'role', 'payload', 'id', 'reply_to'}:
+    raise brotocol.ProtocolError(f'a chat request carries unknown fields: {sorted(args)}')
+  return brotocol.message(
+    mission_id,
+    cast(brotocol.Role, role),
+    payload,
+    id=args.get('id'),
+    reply_to=args.get('reply_to'),
+  )
 
 
 def spawn_test_handler(

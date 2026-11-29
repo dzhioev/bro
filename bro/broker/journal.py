@@ -301,8 +301,9 @@ class Journal:
     self._append(record, 'listening', {})
     return True
 
-  def message(self, record: Record, sender: End, message: Message) -> None:
-    self._record_chat(record, sender, message, transition='message')
+  def message(self, record: Record, sender: End, message: Message) -> int:
+    """journal a routed chat message and return the sequence it is journaled at."""
+    return self._record_chat(record, sender, message, transition='message')
 
   def refused(self, record: Record, sender: End, message: Message, reason: str) -> None:
     bounded_reason, reason_truncated = _bounded_journal_text(reason)
@@ -319,7 +320,7 @@ class Journal:
     *,
     transition: str,
     details: Optional[dict[str, Any]] = None,
-  ) -> None:
+  ) -> int:
     self._require_live(record)
     if message.type != Tag.MESSAGE:
       raise TypeError(f'chat transition needs a message envelope, got {message.type!r}')
@@ -352,6 +353,7 @@ class Journal:
         record.pending.append(entry)
         del record.pending[:-MAX_PENDING_QUESTIONS]
     self._append(record, transition, payload, at=at)
+    return sequence
 
   def end(
     self,

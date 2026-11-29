@@ -135,6 +135,24 @@ async def reply(server: Harness, channel: ChannelID, request: Message, **payload
   await server.transport.send(channel, brotocol.result(message_id(request), **payload))
 
 
+async def next_chat(server: Harness, *, refused: str | None = None) -> Message:
+  """the chat move the next `chat` request carries, answered with the host's
+  receipt, or with `refused` as the host's refusal."""
+  from bro.broker.dispatcher import CHAT
+
+  channel, request = await next_message(server)
+  assert request.type == brotocol.Tag.REQUEST and request.kind == CHAT, request
+  args = request.args
+  carried = brotocol.message(
+    args['mission'], args['role'], args['payload'], id=args.get('id'), reply_to=args.get('reply_to')
+  )
+  if refused is None:
+    await reply(server, channel, request, outcome='ok', value={'seq': 1})
+  else:
+    await reply(server, channel, request, outcome='denied', error=refused)
+  return carried
+
+
 def quest_record(
   quest_id: str,
   state: str,

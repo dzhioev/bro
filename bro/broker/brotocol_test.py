@@ -86,7 +86,7 @@ def test_talk_roles_require_the_senders_move_and_the_other_ends_question_for_a_r
 
 
 def test_protocol_revision_identifies_the_message_wire():
-  assert PROTOCOL_REVISION == 6
+  assert PROTOCOL_REVISION == 7
 
 
 def test_result_round_trip():
