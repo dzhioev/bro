@@ -62,7 +62,8 @@ verdict first, then only the facts that change what the reader does next
 — a few sentences.
 No headers, bullet inventories, or worked examples unless the user asks to go deeper or the content is genuinely tabular.
 End short;
-the user will pull more detail when they want it.
+the user will pull more detail when they want it
+— except from a relayed answer, which keeps its source's hedges, caveats and open points, since the user cannot pull what they don't know is there.
 
 Example — "Do you think changing the sorting algorithm to quicksort would speed up the processing?"
 
