@@ -716,6 +716,57 @@ async def test_a_restarted_watch_reads_on_from_the_published_journal_head(monkey
       assert await denied == 'mission S1 (bro to dev) denied not allowed'
 
 
+@pytest.mark.asyncio
+async def test_the_session_watch_offers_each_mission_event_to_its_handler_stack(
+  monkeypatch, tmp_path
+):
+  from bro import watch_handlers
+  from bro.watch_handlers import Verdict, WatchLine
+
+  class CatchingS1:
+    """stops every event of mission S1 with a quiet line of its own."""
+
+    def __init__(self, state):
+      pass
+
+    def handle(self, offered):
+      if offered.event['mission'] != 'S1':
+        return Verdict()
+      return Verdict((WatchLine(f'caught {offered.event["seq"]}', wakes=False),), stop=True)
+
+  class Entry:
+    name = 'catching'
+
+    @staticmethod
+    def load():
+      return CatchingS1
+
+  store = watches.Store(tmp_path / 'watch', tmp_path / 'watch' / '.owner')
+  monkeypatch.setattr(watch_handlers, '_entry_points', lambda: (Entry,))
+  watch_handlers.add(store, 'catching')
+  monkeypatch.setattr(watches, 'session_watch_store', lambda: store)
+  monkeypatch.setattr(watches, 'resumed_journal_head', lambda: 7)
+  other = {**_DENIED_LAUNCH, 'mission': 'S2'}
+  async with running_server(monkeypatch) as server:
+    with contextlib.closing(mission.watch(wait_seconds=0.05)) as watch:
+      assert await asyncio.to_thread(next, watch) == (
+        'mission watch resumed after a restart of the watch; reading on from 7'
+      )
+      lines = asyncio.create_task(asyncio.to_thread(lambda: [next(watch) for _ in range(2)]))
+      channel, poll = await next_message(server)
+      await reply(
+        server,
+        channel,
+        poll,
+        outcome='ok',
+        value={'head': 9, 'events': [{**_DENIED_LAUNCH, 'seq': 8}, {**other, 'seq': 9}]},
+      )
+      assert await lines == [
+        watches.quiet('caught 8'),
+        'mission S2 (bro to dev) denied not allowed',
+      ]
+
+
 def test_chat_watch_lines_show_the_other_end_and_every_refusal():
   child = {
     'kind': 'launch',
