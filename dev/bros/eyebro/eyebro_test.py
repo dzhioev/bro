@@ -12,6 +12,7 @@ async def test_reviewer_serves_review_spells_but_no_author_procedures():
   server = next(server for server in servers if server.namespace == 'spell')
   assert {tool.name for tool in await server.list_tools()} == {
     'ask',
+    'proxy',
     'watch',
     'review-diff',
     'review',

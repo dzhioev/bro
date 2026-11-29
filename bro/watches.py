@@ -528,6 +528,11 @@ class Store:
     self.directory = directory
     self.owner_path = owner_path
 
+  @classmethod
+  def at(cls, directory: Path) -> Self:
+    """the store at `directory`, its owner handle where its owner keeps it."""
+    return cls(directory, directory / _OWNER_FILENAME)
+
   @contextlib.contextmanager
   def _locked(self) -> Generator[None]:
     self.directory.mkdir(parents=True, exist_ok=True)
@@ -950,15 +955,13 @@ class Owner:
     state = session_dir()
     if state is None:
       raise WatchError(f'{SESSION_DIR_ENV} is unset: a session watch needs a session state dir')
-    directory = state / WATCH_DIRNAME
-    return cls(Store(directory, directory / _OWNER_FILENAME))
+    return cls(Store.at(state / WATCH_DIRNAME))
 
   @classmethod
   def temporary(cls, *, publish_environment: bool = True) -> Self:
     temporary_directory = tempfile.TemporaryDirectory(prefix='bro-watches-')
-    directory = Path(temporary_directory.name) / WATCH_DIRNAME
     return cls(
-      Store(directory, directory / _OWNER_FILENAME),
+      Store.at(Path(temporary_directory.name) / WATCH_DIRNAME),
       temporary_directory,
       publish_environment=publish_environment,
     )

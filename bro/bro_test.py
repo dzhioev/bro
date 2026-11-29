@@ -2013,6 +2013,21 @@ class TestWatchServiceTools:
     publish(monkeypatch, targets=('reviewer',))
     assert 'quest_watch' in await _collect_tool_names([_service_server(EchoBro())])
 
+  def test_the_proxy_tools_mount_only_where_the_session_may_summon(self, monkeypatch):
+    from bro.proxy.tools import NAMESPACE
+
+    def namespaces() -> list[str]:
+      servers = EchoBro().assemble(harness='bro', hold='attended')
+      for server in servers:
+        server.close()
+      return [server.namespace for server in servers]
+
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    assert NAMESPACE not in namespaces()
+
+    publish(monkeypatch, targets=('reviewer',))
+    assert NAMESPACE in namespaces()
+
   @pytest.mark.asyncio
   async def test_quest_watch_sets_the_session_watch_to_wake_on_quiet_lines(self, monkeypatch):
     monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')

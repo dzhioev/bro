@@ -149,7 +149,8 @@ a Claude Code bump reruns it.
 
 The statusLine is ride's, not the operated project's.
 The runner starts one session-local projector process from its frozen runtime;
-it queries the journal, reads recording health, renders the clock-relative line at the statusLine refresh cadence, and atomically writes it under `session/claude/`.
+it queries the journal, reads recording health and the statuses the session watch's stacked handlers keep,
+renders the clock-relative line at the statusLine refresh cadence, and atomically writes it under `session/claude/`.
 Claude's settings command only checks that projector's pid and cats the projection file, so each event-driven or interval render starts no Python process and performs no broker call.
 The projector holds a session-state lock and exits immediately when its parent-owned liveness pipe reaches EOF.
 A resumed runner waits for that lock before clearing the prior files and starting its writer, so abrupt host-parent death cannot leave two projectors racing one workspace.

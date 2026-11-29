@@ -423,6 +423,7 @@ def handler(state: Path) -> _MemoSilencer:
 - The handler runs in the session watch's producer, not in the session's MCP server.
   State it shares with its own tools lives in its state directory, which the tool side reaches as `bro.watch_handlers.state_directory(store, name)`;
   guarding concurrent access is the handler's.
+  A one-line `status` file there (`bro.watch_handlers.STATUS_FILENAME`) is what a harness's status line shows for the handler, an empty one nothing.
 - `handle` runs between the producer's journal reads, so it stays quick.
 - A session puts the handler on its stack with `bro::quest_watch(add='<name>')`.
 

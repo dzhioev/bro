@@ -708,7 +708,7 @@ def _build_service_server(
   has_raise = hold == UNATTENDED and session_harness.can_end_session()
   has_broker = channel_intended()
   has_answer = has_broker and summoned() and session_harness.can_end_session()
-  has_quest_watch = has_broker and len(summon.effective_may_summon()) > 0
+  has_quest_watch = _may_summon()
   brash = bro.reach().brash
   harness_tools = session_harness.own_tools(bro, live_run)
   harness_tool_names = tuple(tool.name for tool in harness_tools)
@@ -789,6 +789,11 @@ def _build_service_server(
   server = llm_mcp.InProcessMCPServer('bro', tools)
   server.tool_universe = tool_universe
   return server
+
+
+def _may_summon() -> bool:
+  """whether this session has a broker channel and summon targets."""
+  return channel_intended() and len(summon.effective_may_summon()) > 0
 
 
 def _result_store(live_run: Optional[LiveRun]) -> results.StoreSource:
@@ -1499,6 +1504,15 @@ class BaseBro(ABC):
         self, hold=hold, harness=harness, result_store=result_store, live_run=live_run
       )
     )
+    if _may_summon():
+      from bro.proxy import tools as proxy_tools
+
+      watch_run = cast(Optional[WatchRun], live_run)
+      servers.append(
+        proxy_tools.server(
+          lambda: watches.session_store() if watch_run is None else watch_run.watch_store
+        )
+      )
     return results.kept(
       self._servers_with_spell_tools(servers, harness=harness, hold=hold), result_store
     )
