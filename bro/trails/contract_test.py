@@ -917,6 +917,7 @@ class TestNamedStarts:
           except TrailCollision:
             outcomes.append(None)
     assert sum(result is not None for result in outcomes) == (1 if different else 2)
+    assert sum(result['created'] for result in outcomes if result is not None) == 1
     assert len(list(trails_store.iter_trails())) == 1
     assert len(list(trails_store.iter_steps(request.id))) == 1
 
