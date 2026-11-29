@@ -156,7 +156,8 @@ Subscriber = Callable[[Event, Record], None]
 
 
 class Journal:
-  def __init__(self):
+  def __init__(self, *, before_accept: Callable[[str], None] | None = None):
+    self._before_accept = before_accept
     self.records: OrderedDict[str, Record] = OrderedDict()
     self.lineage: dict[str, Lineage] = {}
     self._events: deque[Event] = deque(maxlen=MAX_EVENTS)
@@ -194,6 +195,9 @@ class Journal:
   ) -> Record:
     if mission_id in self.lineage:
       raise ValueError(f'mission id {mission_id!r} already exists')
+    record_args = bounded_args(args)
+    if self._before_accept is not None:
+      self._before_accept(mission_id)
     now = utc_now()
     record = Record(
       mission_id=mission_id,
@@ -201,7 +205,7 @@ class Journal:
       type=type,
       parent=parent,
       owner=owner,
-      args=bounded_args(args),
+      args=record_args,
       talk=talk,
       accepted_at=now,
       order=self._next_order(),

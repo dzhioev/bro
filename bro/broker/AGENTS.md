@@ -63,6 +63,7 @@ The module imports only the standard library, so launch paths may import it befo
   `ExpectedSupervisor` treats attach as start and EOF as death because no host child handle exists.
   The shared `Supervisor` base owns wait-task teardown and the two-phase deadline.
 - `journal.py` owns one mutable record per worker-backed mission, the ordered event ring, and permanent lineage.
+  A required `before_accept` callback, when configured, runs before the journal adds a record or emits its acceptance.
   Every projection subscribes to its one append funnel;
   a raising subscriber is logged without breaking later subscribers.
 - `dispatcher.py` routes over journal records, binds one supervisor per worker-backed mission, synthesizes failure from supervisor death, and serves `query`, `events`, `cancel`, and `chat`.

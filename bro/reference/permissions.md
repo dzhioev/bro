@@ -301,8 +301,8 @@ Only concrete `@<bro>` names and bare credential kinds are accepted by `--grant`
 No other authority or option can change mid-run through this CLI.
 The operator can change any running bro in the tree, not only the root.
 The root must remain alive; a detached manual child has no host.
-The command re-executes into that root's runtime and refuses roots without its operator control record.
-The operator channel's token/runtime file is mode 0600 under `<runtime-root>/control/` and is never mounted in containers.
+The command resolves the mission and re-executes into the owning runtime before contacting its broker,
+using the [operator control records](ride.md#operator-channel).
 Mission channels cannot issue operator requests.
 Like unboxed scoping, this is not a boundary against processes running as the host user.
 

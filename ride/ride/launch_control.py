@@ -22,6 +22,7 @@ from bro.worker_types import (
   LaunchDenied,
   LaunchRequest,
   PeerDescription,
+  Run,
   Spawn,
   UnattributablePeer,
   WorkerType,
@@ -31,6 +32,7 @@ from bro.workspace.paths import is_workspace_name
 from ride import pending_launch
 from ride.authority_launch import mission_view, request as authority_request
 from ride.authority_reading import Reading, SummonAllowance
+from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
 from ride.worker_container import WorkerContainerLaunch
 
@@ -143,6 +145,19 @@ class LaunchControl:
     facts.expected = isinstance(run, Expect)
     self._audit_passes[request.id] = request.passes
     self._owners[request.id] = self._peers.attribution_for_mission(context.journal, owner.mission)
+    try:
+      self._start(context, peer, request, run, talk)
+    except MissionIndexUnavailable as error:
+      self._deny(context, peer, str(error), request.type, request.id)
+
+  def _start(
+    self,
+    context: Dispatcher,
+    peer: Peer,
+    request: LaunchRequest,
+    run: Run,
+    talk: Talk,
+  ) -> None:
     if isinstance(run, Spawn):
       context.spawn(
         run.launch,
