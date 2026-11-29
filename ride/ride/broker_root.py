@@ -6,6 +6,7 @@ import contextlib
 import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any, cast
@@ -14,6 +15,7 @@ from bro.artifact import EXPORT, FETCH, LIST, LOCATE, MINT, SHARE
 from bro.authority.rules import Mission
 from bro.base import log
 from bro.broker.dispatcher import PING, Broker, ping_handler
+from bro.broker.journal import Journal
 from bro.broker.spawn import LaunchSpec, Spawner
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
 from bro.quest import BRO, LAUNCH
@@ -23,7 +25,13 @@ from ride.artifacts import ArtifactControl, ArtifactStore, JobArtifacts
 from ride.authority_reading import Reading
 from ride.bro_worker import BroFacts, Placement, SummonSpawner
 from ride.launch_control import LaunchControl
-from ride.operator import ARTIFACT_FETCH, ARTIFACT_LIST, ARTIFACT_SHARE, OperatorControl
+from ride.operator import (
+  ARTIFACT_FETCH,
+  ARTIFACT_LIST,
+  ARTIFACT_SHARE,
+  OperatorControl,
+  publish_mission,
+)
 from ride.peer_facts import PeerFacts, WorkerFacts
 from ride.runtime_bundle import RuntimeBundle
 from ride.worker_container import WorkerContainerSpawner
@@ -135,6 +143,7 @@ def run_root_via_broker(
   facade = Broker(
     TcpServerTransport(broker_bind_hosts()),
     job_output=JobArtifacts(artifacts, facts),
+    journal=Journal(before_accept=partial(publish_mission, workspace.name)),
   )
   operator = OperatorControl(
     facade, root=workspace.name, runtime=runtime_bundle.reference, peers=facts

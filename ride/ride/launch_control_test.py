@@ -35,6 +35,7 @@ from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT
 from ride import pending_launch
 from ride.authority_test_helper import mission, reading
 from ride.launch_control import LaunchControl
+from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
 
 ROOT = 'ROOT'
@@ -278,6 +279,22 @@ def test_spawn_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
   assert facts.type == 'test'
   assert facts.record is not None
   assert not facts.expected
+
+
+def test_mission_index_failure_refuses_a_prepared_launch(tmp_path, owner, monkeypatch):
+  control, _, _, _ = _control(tmp_path, owner, Expect({}))
+  context = Context()
+
+  def cannot_register(*args, **kwargs):
+    raise MissionIndexUnavailable('index write denied')
+
+  monkeypatch.setattr(context, 'expect', cannot_register)
+  control.handle(cast(Any, context), ROOT, _message(manual=True))
+
+  [(peer, error, worker_type)] = context.denied
+  assert peer == ROOT
+  assert worker_type == 'test'
+  assert 'index write denied' in error
 
 
 def test_type_key_is_required_before_type_owned_checks(tmp_path, owner):

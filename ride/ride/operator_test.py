@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -6,6 +7,7 @@ import stat
 import subprocess
 import sys
 import textwrap
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +15,7 @@ import pytest
 
 from bro.broker import brotocol
 from bro.broker.dispatcher import Broker, Dispatcher
+from bro.broker.journal import Journal
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
 from bro.workspace.paths import runtime_base
@@ -38,11 +41,13 @@ def test_control_is_private_and_removed_on_normal_and_exceptional_exit():
     with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
       with operator.publish_control('root', _record()):
         assert stat.S_IMODE(_path().stat().st_mode) == 0o600
+        assert stat.S_IMODE(_path().with_suffix('.missions').stat().st_mode) == 0o700
         assert operator.read_control('root') == _record()
         assert operator.clean_controls() == (0, 1)
         if fails:
           raise RuntimeError('root failed')
     assert not _path().exists()
+    assert not _path().with_suffix('.missions').exists()
 
 
 def test_live_control_cannot_be_replaced():
@@ -57,16 +62,26 @@ def test_clean_sweeps_a_hard_killed_roots_record():
   script = textwrap.dedent("""
     import os
     import signal
-    from ride.operator import ControlRecord, publish_control
+    from ride.operator import ControlRecord, publish_control, publish_mission
     with publish_control('killed', ControlRecord('tcp://token@127.0.0.1:1234', 'runtime')):
+      publish_mission('killed', 'mission-1')
       os.kill(os.getpid(), signal.SIGKILL)
   """)
   process = subprocess.run([sys.executable, '-c', script], env=os.environ, check=False)
   assert process.returncode == -signal.SIGKILL
+  with _path('killed').open() as reader:
+    fcntl.flock(reader, fcntl.LOCK_SH)
+    with pytest.raises(ValueError, match=r"0 roots listed .*root 'killed': .* stale"):
+      operator.find_root('mission-1')
+  with operator.publish_control('live', _record()):
+    operator.publish_mission('live', 'mission-1')
+    assert operator.find_root('mission-1') == 'live'
   assert operator.clean_controls(dry_run=True) == (1, 0)
   assert _path('killed').exists()
+  assert _path('killed').with_suffix('.missions').is_dir()
   assert operator.clean_controls() == (1, 0)
   assert not _path('killed').exists()
+  assert not _path('killed').with_suffix('.missions').exists()
 
 
 @pytest.mark.parametrize('root', ['missing', 'before-switch'])
@@ -99,9 +114,10 @@ def test_root_provisions_operator_channel_before_spawning_and_removes_it(
     import sys
     from bro.broker.client import Client
     from bro.broker.transport import connect
-    from ride.operator import MISSIONS, read_control
+    from ride.operator import MISSIONS, find_root, read_control
     with Client(connect(os.environ['BROKER_UPSTREAM'])) as mission:
       refused = mission.call(MISSIONS, {}, timeout=5).payload
+    assert find_root(os.environ['BROKER_MISSION']) == 'root'
     with Client(connect(read_control('root').address)) as operator:
       listed = operator.call(MISSIONS, {}, timeout=5).payload
     with open(sys.argv[1], 'w') as stream:
@@ -282,10 +298,156 @@ def test_override_rejects_a_fixed_name_before_runtime_reexec(monkeypatch, capsys
   assert 'override check' in error and 'bro.placement=join' in error
 
 
-def test_mission_id_resolves_through_the_operator_listing(monkeypatch):
+@pytest.mark.asyncio
+async def test_mission_index_reports_duplicates_and_unindexed_roots(tmp_path, monkeypatch):
+  runtime = MagicMock()
+  runtime.provision = AsyncMock(return_value=Provisioned('operator', Endpoint(1234, 'secret')))
+  runtime.close = AsyncMock()
+  dispatcher = Dispatcher()
+  dispatcher.bind(runtime)
+  peers = PeerFacts(WorkerFacts('bro', 'root'), root_tree=tmp_path, root_path=tmp_path)
+  mission_id = '../mission/with\na newline'
+
+  def unexpected_connect(address):
+    pytest.fail('mission lookup contacted a broker')
+
+  monkeypatch.setattr('bro.broker.transport.connect', unexpected_connect)
+  async with contextlib.AsyncExitStack() as stack:
+    stack.enter_context(operator.publish_control('legacy', _record()))
+    _path('legacy').with_suffix('.missions').rmdir()
+    for root in ('first', 'second'):
+      broker = Broker(
+        MagicMock(), journal=Journal(before_accept=partial(operator.publish_mission, root))
+      )
+      control = operator.OperatorControl(broker, root=root, runtime=_record().runtime, peers=peers)
+      await stack.enter_async_context(control.lifetime(dispatcher))
+      with pytest.raises(ValueError, match=r"0 roots listed mission .*skipped root 'legacy'"):
+        operator.find_root('unknown')
+      broker.journal.open(mission_id, 'launch', None, None, {}, type='bro')
+      if root == 'first':
+        assert operator.find_root(mission_id) == 'first'
+
+    with pytest.raises(ValueError, match=r"2 roots listed mission .*: 'first', 'second'; skipped"):
+      operator.find_root(mission_id)
+
+
+def test_failed_index_write_cannot_accept_a_mission(monkeypatch):
+  touch = Path.touch
+  mission_id = 'mission-1'
+  journal = Journal(before_accept=partial(operator.publish_mission, 'root'))
+
+  def refused(marker, *args, **kwargs):
+    raise PermissionError('index write denied')
+
   with operator.publish_control('root', _record()):
-    monkeypatch.setattr(operator, 'mission_rows', lambda root: [{'id': 'mission-1'}])
-    assert operator.find_root('mission-1') == 'root'
+    monkeypatch.setattr(Path, 'touch', refused)
+    with pytest.raises(operator.MissionIndexUnavailable, match='index write denied'):
+      journal.open(mission_id, 'launch', None, None, {}, type='bro')
+    assert not journal.knows(mission_id)
+    assert journal.head == 0
+    with pytest.raises(ValueError, match='0 roots listed'):
+      operator.find_root(mission_id)
+
+    monkeypatch.setattr(Path, 'touch', touch)
+    journal.open(mission_id, 'launch', None, None, {}, type='bro')
+    assert operator.find_root(mission_id) == 'root'
+
+
+def test_unreadable_control_directory_is_not_an_empty_scan(monkeypatch):
+  directory = _path().parent
+  iterdir = Path.iterdir
+
+  def refused(path):
+    if path == directory:
+      raise PermissionError('directory read denied')
+    return iterdir(path)
+
+  monkeypatch.setattr(Path, 'iterdir', refused)
+  with pytest.raises(
+    operator.OperatorUnavailable, match='control directory .*: directory read denied'
+  ):
+    operator.find_root('mission-1')
+
+
+def test_unreadable_marker_names_its_root_and_cause(monkeypatch):
+  stat_path = Path.stat
+  index = _path().with_suffix('.missions')
+
+  def refused(path, *args, **kwargs):
+    if path.parent == index:
+      raise PermissionError('marker read denied')
+    return stat_path(path, *args, **kwargs)
+
+  with operator.publish_control('root', _record()):
+    monkeypatch.setattr(Path, 'stat', refused)
+    with pytest.raises(ValueError, match=r"0 roots listed .*root 'root': marker read denied"):
+      operator.find_root('mission-1')
+
+
+@pytest.mark.parametrize(
+  ('arguments', 'kind'),
+  [
+    (['override', 'mission-1', '--grant', '@bro'], 'operator.override'),
+    (['artifact', 'share', 'mission-1', 'report.txt'], operator.ARTIFACT_SHARE),
+  ],
+)
+@pytest.mark.parametrize(
+  'error',
+  [
+    ConnectionRefusedError('connection refused'),
+    TimeoutError('no reply within the timeout'),
+    ConnectionError('broker protocol revision mismatch: local 4, remote 3'),
+  ],
+)
+def test_mission_command_switches_before_contacting_its_root(
+  monkeypatch, capsys, arguments, kind, error
+):
+  from bro.broker.client import Client
+
+  argv = ['ride', *arguments]
+  switched = False
+
+  def reexec(reference, command):
+    nonlocal switched
+    assert reference == _record().runtime
+    assert command == argv
+    switched = True
+
+  def connect(address):
+    assert switched
+    assert address == _record().address
+    return MagicMock()
+
+  def call(self, actual_kind, args, timeout):
+    assert switched
+    assert actual_kind == kind
+    assert args['id'] == 'mission-1'
+    if fails:
+      raise error
+    return MagicMock(payload={'outcome': 'ok', 'value': {'ref': 'shared'}})
+
+  monkeypatch.setattr(cli, 'reexec_from_runtime', reexec)
+  monkeypatch.setattr('bro.broker.transport.connect', connect)
+  monkeypatch.setattr(Client, 'call', call)
+  with (
+    operator.publish_control(
+      'unrelated', operator.ControlRecord('tcp://other@127.0.0.1:1', '/old')
+    ),
+    operator.publish_control('target', _record()),
+  ):
+    operator.publish_mission('target', 'mission-1')
+    fails = False
+    assert cli.main(argv) == 0
+    assert 'shared' in capsys.readouterr().out
+
+    fails = True
+    switched = False
+    with pytest.raises(SystemExit):
+      cli.main(argv)
+    message = capsys.readouterr().err
+    assert "root 'target' operator channel is unavailable" in message
+    assert str(error) in message
+    assert 'private-token' not in message
 
 
 def test_live_override_replays_before_watch_arm_and_changes_authority(tmp_path, monkeypatch):

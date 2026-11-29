@@ -847,8 +847,9 @@ class Broker:
     transport: ServerTransport,
     *,
     job_output: Optional[JobOutput] = None,
+    journal: Journal | None = None,
   ):
-    self._dispatcher = Dispatcher(job_output=job_output)
+    self._dispatcher = Dispatcher(job_output=job_output, journal=journal)
     self._dispatcher.bind(Runtime(transport))
     self._dispatcher.on(QUERY, query_handler)
     self._dispatcher.on(EVENTS, events_handler)

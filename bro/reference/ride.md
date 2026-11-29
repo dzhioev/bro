@@ -180,8 +180,14 @@ A root with no operator control file is refused by name.
 
 A brokered root provisions a separate operator channel before starting its session.
 Its address, including its secret token, and runtime reference live in a 0600 file under `<runtime-root>/control/`, outside every container mount.
-The root removes the file when it ends;
-`ride clean` sweeps files whose root was hard-killed, leaving live roots' files alone.
+The root publishes an index of accepted mission ids beside that file, outside the mounts as well.
+`ride override` and `ride artifact share` use those indexes to find the owning root without a broker query, then re-execute into its runtime before attaching.
+Only roots still holding their control-file lock count as matches.
+An unknown or ambiguous id reports how many roots listed it and why any roots were skipped;
+restart roots launched by a version that did not publish an index.
+If the owner is found but its channel is unavailable, the error names that root and the transport failure.
+The root removes its control file and index when it ends;
+`ride clean` sweeps records whose root was hard-killed, leaving live roots' records alone.
 Operator requests are refused on every mission channel.
 Like unboxed credential scoping, this is no security boundary against an unboxed session running as the operator's own user.
 
