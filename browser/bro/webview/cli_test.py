@@ -6,8 +6,7 @@ import pytest
 from bro import mission
 from bro.authority.rules import Request, Rules
 from bro.broker import brotocol
-from bro.broker.brotocol import Tag
-from bro.quest_test_helper import next_message, quest_record, reply, running_server
+from bro.quest_test_helper import next_chat, next_message, quest_record, reply, running_server
 from bro.webview import cli
 from bro.webview.worker import WebviewType
 
@@ -43,8 +42,7 @@ async def _complete_close(server, *, start_ready: bool = True) -> None:
     await reply(server, channel, readiness, outcome='ok', value={'mission': _live_webview()})
   channel, validation = await next_message(server)
   await reply(server, channel, validation, outcome='ok', value={'mission': _live_webview()})
-  _, question = await next_message(server)
-  assert question.type == Tag.MESSAGE
+  question = await next_chat(server)
   assert question.request_id == MISSION
   assert question.payload == {'webview': 'close'}
   assert question.id is not None

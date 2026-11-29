@@ -231,7 +231,9 @@ the spell tools and `cast` render spell bodies under that hold and the call's ch
   forwarding to `bro.summon` and `bro.quest` off-loop.
 
 The quest tools have one shape on every harness and return at once:
-`summon` on host acceptance, `quest_ask` with a minted question id, `quest_check` and `quest_history` after one journal read, `quest_share` when the host accepts the ref, and `quest_cancel` when the host accepts.
+`summon` on host acceptance,
+`quest_memo`, `quest_notice`, `quest_reply` and `quest_ask` once the host has journaled the message (`quest_ask` with its minted question id),
+`quest_check` and `quest_history` after one journal read, `quest_share` when the host accepts the ref, and `quest_cancel` when the host accepts.
 Later transitions arrive through the runtime-owned session watch.
 
 ### Credential manifest

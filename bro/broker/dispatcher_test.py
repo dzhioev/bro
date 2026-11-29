@@ -11,12 +11,14 @@ from bro.broker import brotocol
 from bro.broker.brotocol import Message, Tag
 from bro.broker.dispatcher import (
   CANCEL,
+  CHAT,
   EVENTS,
   PING,
   QUERY,
   TERMINATED_EXIT_CODE,
   Dispatcher,
   cancel_handler,
+  chat_handler,
   events_handler,
   ping_handler,
   query_handler,
@@ -700,6 +702,72 @@ def test_message_on_a_non_live_mission_is_dropped(caplog):
   dispatcher.on_message('requester', brotocol.message('ended', 'memo', {'text': 'late'}))
   assert runtime.sent == []
   assert 'no live mission' in caplog.text
+
+
+def test_a_chat_request_routes_its_message_and_answers_with_the_journaled_sequence():
+  dispatcher, runtime = _dispatcher()
+  dispatcher.on(CHAT, chat_handler)
+  record = _live_chat(dispatcher, talk={'owner.question', 'worker.question'})
+
+  dispatcher.on_message(
+    'requester',
+    _request(
+      CHAT,
+      {'mission': record.mission_id, 'role': 'reply', 'payload': {'text': 'yes'}, 'reply_to': 'Q1'},
+      'chat-1',
+    ),
+  )
+
+  (delivered, receipt) = runtime.sent
+  assert delivered == (
+    'child-worker',
+    brotocol.message(record.mission_id, 'reply', {'text': 'yes'}, reply_to='Q1'),
+  )
+  assert receipt[0] == 'requester'
+  assert receipt[1].request_id == 'chat-1'
+  assert receipt[1].payload == {'outcome': 'ok', 'value': {'seq': record.messages[-1]['seq']}}
+  assert record.messages[-1]['from'] == 'owner'
+
+
+@pytest.mark.parametrize(
+  'peer,mission,role,talk,refusal',
+  [
+    ('requester', 'ended', 'notice', {'owner.say'}, 'no live mission'),
+    ('stranger', 'child', 'notice', {'owner.say'}, 'not an end of the mission'),
+    ('requester', 'child', 'notice', {'worker.say'}, 'owner lacks the talk right'),
+  ],
+  ids=['ended-mission', 'stranger', 'talk'],
+)
+def test_a_chat_request_the_host_refuses_answers_with_the_refusal(
+  peer, mission, role, talk, refusal
+):
+  dispatcher, runtime = _dispatcher()
+  dispatcher.on(CHAT, chat_handler)
+  _live_chat(dispatcher, talk=talk)
+
+  dispatcher.on_message(
+    peer, _request(CHAT, {'mission': mission, 'role': role, 'payload': {'text': 'go'}}, 'chat-1')
+  )
+
+  ((answered, receipt),) = runtime.sent
+  assert answered == peer
+  assert receipt.payload['outcome'] == 'denied'
+  assert refusal in receipt.payload['error']
+
+
+def test_a_malformed_chat_request_is_denied_before_routing():
+  dispatcher, runtime = _dispatcher()
+  dispatcher.on(CHAT, chat_handler)
+  record = _live_chat(dispatcher, talk={'owner.say'})
+
+  dispatcher.on_message(
+    'requester',
+    _request(CHAT, {'mission': record.mission_id, 'role': 'notice', 'payload': {}, 'id': 'X'}, 'c'),
+  )
+
+  ((_peer, receipt),) = runtime.sent
+  assert receipt.payload['outcome'] == 'denied'
+  assert record.messages == []
 
 
 def test_spawn_and_expect_require_explicit_talk():

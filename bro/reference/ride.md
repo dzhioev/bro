@@ -1048,7 +1048,8 @@ underneath it are two client surfaces over the same request, each split into the
   The summon tool's `passes` list is the CLI's repeatable `--pass` field.
   `summon` returns the accepted state after host acceptance;
   answers, questions, replies, refusals, and terminal states arrive through the session watch.
-  `quest_memo`, `quest_notice` and `quest_reply` send and return, `quest_ask` mints a question id whose reply arrives through the watch, and `quest_share` hands an owner-reachable ref to a live child.
+  `quest_memo`, `quest_notice` and `quest_reply` return once the host has journaled the message, failing with the host's refusal, or as unconfirmed when its receipt does not come back;
+  `quest_ask` does the same and returns a minted question id whose reply arrives through the watch, and `quest_share` hands an owner-reachable ref to a live child.
   `quest_check` and `quest_history` are one non-blocking journal read each;
   `quest_cancel` returns once the host accepts the cancellation, with the terminal following on the watch;
   and `quest_list` is the paginated journal listing.

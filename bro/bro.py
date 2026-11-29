@@ -245,13 +245,21 @@ _MESSAGE_BOUND = (
   'text over the message bound is refused with its size; mint an artifact and send the ref instead.'
 )
 
+_JOURNALED = (
+  'returns once the host has journaled the message, and fails with the host’s refusal, as for a '
+  'quest that has ended, or as unconfirmed when the host’s receipt does not come back, the '
+  'message then possibly delivered. '
+)
+
 
 _QUEST_MEMO_DESCRIPTION = (
   'send a memo on a quest by `quest_id` — a child quest, or `self` to your own summoner. a memo '
   'expects no reply and wakes no one: the receiver reads it beside its next line that wakes it, '
   'and one that ends first never reads it. send a memo for what informs the receiver but can '
   'wait, such as progress or background context; what it should act on before its current wait '
-  "ends goes in a notice. the quest's talk must give your end its say right. " + _MESSAGE_BOUND
+  "ends goes in a notice. the quest's talk must give your end its say right. "
+  + _JOURNALED
+  + _MESSAGE_BOUND
 )
 
 
@@ -261,21 +269,23 @@ _QUEST_NOTICE_DESCRIPTION = (
   'notice for what the receiver should act on before its current wait ends: output it asked to '
   'get mid-run, such as a link or a ready signal, or a correction that changes the work in '
   'hand; what can wait goes in a memo, and what needs an answer is a question. the '
-  "quest's talk must give your end its say right. " + _MESSAGE_BOUND
+  "quest's talk must give your end its say right. " + _JOURNALED + _MESSAGE_BOUND
 )
 
 
 _QUEST_REPLY_DESCRIPTION = (
   'reply to the question `question_id` on a quest by `quest_id` — a child quest, or `self` to '
   "your own summoner; the reply wakes the asker. the quest's talk must give the asking end its "
-  'question right. ' + _MESSAGE_BOUND
+  'question right. ' + _JOURNALED + _MESSAGE_BOUND
 )
 
 
 _QUEST_ASK_DESCRIPTION = (
   'ask a question on a quest by `quest_id` — a child quest, or `self` to your own summoner — '
   'and return its id; `reply_to` makes it a counter-question to the question named. the reply '
-  'arrives through the session watch and remains readable with `quest_history`. ' + _MESSAGE_BOUND
+  'arrives through the session watch and remains readable with `quest_history`. '
+  + _JOURNALED
+  + _MESSAGE_BOUND
 )
 
 

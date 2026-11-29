@@ -23,7 +23,7 @@ from bro.broker.environment import (
   TalkRight as TalkRight,
 )
 
-PROTOCOL_REVISION = 6
+PROTOCOL_REVISION = 7
 MAX_FRAME_BYTES = 512 * 1024
 MAX_IDENTIFIER_BYTES = 4096
 

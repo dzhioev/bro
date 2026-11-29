@@ -66,6 +66,11 @@ class _BrokerReadTimeout(MissionError):
   pass
 
 
+class MessageUnconfirmed(MissionError):
+  """a chat move whose receipt never came back usable: the host may have
+  journaled and delivered it, or not."""
+
+
 def open_client() -> 'Client':
   """Open a channel client whose lifecycle the caller owns."""
   from bro.broker.client import Client
@@ -444,8 +449,12 @@ def _send(
   reply_to: Optional[str] = None,
   validate: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> tuple[str, 'Message']:
-  """Send one chat move after validating the mission and its talk rights."""
+  """Send one chat move after validating the mission and its talk rights, and
+  return once the host has journaled it; a move the host refuses raises with
+  its reason."""
+  from bro.base.lulid import lulid
   from bro.broker import brotocol
+  from bro.broker.dispatcher import CHAT
   from bro.broker.environment import BROKER_TALK
 
   resolved = resolve(mission_id)
@@ -459,7 +468,7 @@ def _send(
       resolved,
       role,
       payload,
-      id='question' if role == 'question' else None,
+      id=lulid() if role == 'question' else None,
       reply_to=reply_to,
     )
   except brotocol.ProtocolError as error:
@@ -475,11 +484,24 @@ def _send(
   if not brotocol.message_allowed(talk, sender, candidate):
     source = BROKER_TALK if sender == 'worker' else f'query {resolved}'
     raise MissionError(f'{source} forbids this mission chat move')
+  args: dict[str, Any] = {'mission': resolved, 'role': role, 'payload': candidate.payload}
+  if candidate.id is not None:
+    args['id'] = candidate.id
+  if reply_to is not None:
+    args['reply_to'] = reply_to
   try:
-    sent = client.message(resolved, role, candidate.payload, reply_to=reply_to)
-  except (PermissionError, brotocol.ProtocolError) as error:
-    raise MissionError(str(error)) from error
-  return resolved, sent
+    receipt = client.call(CHAT, args, ACCEPT_TIMEOUT)
+  except (TimeoutError, ConnectionError) as error:
+    raise MessageUnconfirmed(f'the host did not confirm the message: {error}') from None
+  if receipt.payload.get('outcome') != 'ok':
+    raise MissionError(str(receipt.payload.get('error', receipt.payload)))
+  value = receipt.payload.get('value')
+  sequence = value.get('seq') if isinstance(value, dict) else None
+  if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence <= 0:
+    raise MessageUnconfirmed(
+      f'the host confirmed the message without a journal sequence: {value!r}'
+    )
+  return resolved, candidate
 
 
 def say(
