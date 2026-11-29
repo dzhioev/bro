@@ -3,12 +3,14 @@ import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Optional
 
 import boto3
 import pytest
 from moto import mock_aws
 
+from bro.base.lulid import lulid
 from bro.trails import backends, formats, model
 from bro.trails.contract_test import TestNamedStarts as NamedStartContract
 from bro.trails.local import LocalStore
@@ -26,6 +28,7 @@ from bro.trails.store import (
   TrailCollision,
   TrailHasForks,
   TrailNotFound,
+  TransientUnavailable,
 )
 
 # moto validates the region against the real partition, so the fixture names one
@@ -218,6 +221,10 @@ def components():
 
 
 def _start_bro(store: dynamo_store.DynamoStore, **overrides) -> str:
+  return store.start_trail(_bro_start_request(**overrides))['id']
+
+
+def _bro_start_request(**overrides) -> StartRequest:
   payload = {
     'harness': 'bro',
     'version': '2',
@@ -229,7 +236,7 @@ def _start_bro(store: dynamo_store.DynamoStore, **overrides) -> str:
     'body': {'records': [{'kind': 'system_prompt', 'body': 'prompt', 'turn_index': 0}]},
   }
   payload.update(overrides)
-  return (store.start_trail(StartRequest.from_wire(payload)))['id']
+  return StartRequest.from_wire(payload)
 
 
 _CLAUDE_NATIVE = {
@@ -1361,9 +1368,97 @@ def test_recompute_refolds_native_line_rows_without_changing_the_lines(component
 
 
 @pytest.fixture
-def trails_store(components):
-  return components[0]
+def trails_store(components, monkeypatch):
+  store = components[0]
+  transact = store._dynamo.transact_write_items
+  transaction_lock = threading.Lock()
+
+  def serial_transaction(**kwargs):
+    with transaction_lock:
+      return transact(**kwargs)
+
+  # Moto's rollback restores whole tables, which can undo a concurrent commit.
+  monkeypatch.setattr(store._dynamo, 'transact_write_items', serial_transaction)
+  return store
 
 
 class TestDynamoNamedStarts(NamedStartContract):
   pass
+
+
+def _cancel_start_transaction(
+  store: dynamo_store.DynamoStore,
+  monkeypatch: pytest.MonkeyPatch,
+  codes: tuple[str, ...],
+  *,
+  winner: Optional[StartRequest] = None,
+):
+  client = store._dynamo
+  transact = client.transact_write_items
+  failure = client.exceptions.TransactionCanceledException(
+    {
+      'Error': {'Code': 'TransactionCanceledException'},
+      'CancellationReasons': [{'Code': code} for code in codes],
+    },
+    'TransactWriteItems',
+  )
+
+  def cancel(**kwargs):
+    if winner is not None:
+      with monkeypatch.context() as patch:
+        patch.setattr(client, 'transact_write_items', transact)
+        store.start_trail(winner)
+    raise failure
+
+  monkeypatch.setattr(client, 'transact_write_items', cancel)
+  return failure
+
+
+@pytest.mark.parametrize(
+  'codes', [('None', 'ConditionalCheckFailed'), ('TransactionConflict', 'None')]
+)
+@pytest.mark.parametrize('different', [False, True])
+def test_named_start_resolves_canceled_transaction(components, monkeypatch, codes, different):
+  store = components[0]
+  request = _bro_start_request(id=lulid())
+  winner = replace(request, subject='winner') if different else request
+  _cancel_start_transaction(store, monkeypatch, codes, winner=winner)
+
+  if different:
+    with pytest.raises(TrailCollision) as collision:
+      store.start_trail(request)
+    assert collision.value.trail_id == request.id
+  else:
+    repeated = store.start_trail(request)
+    assert repeated['created'] is False
+    assert repeated['id'] == request.id
+    assert repeated['extent'] == 1
+
+
+def test_named_start_conflict_without_a_committed_header_is_transient(components, monkeypatch):
+  store = components[0]
+  failure = _cancel_start_transaction(store, monkeypatch, ('TransactionConflict', 'None'))
+
+  with pytest.raises(TransientUnavailable) as unavailable:
+    store.start_trail(_bro_start_request(id=lulid()))
+  assert unavailable.value.__cause__ is failure
+
+
+@pytest.mark.parametrize(
+  ('codes', 'committed'),
+  [
+    (('None', 'ConditionalCheckFailed'), False),
+    (('ConditionalCheckFailed', 'ProvisionedThroughputExceeded'), True),
+    ((), True),
+  ],
+)
+def test_named_start_preserves_unexplained_cancellation(components, monkeypatch, codes, committed):
+  store = components[0]
+  request = _bro_start_request(id=lulid())
+  failure = _cancel_start_transaction(
+    store, monkeypatch, codes, winner=request if committed else None
+  )
+
+  with pytest.raises(type(failure)) as canceled:
+    store.start_trail(request)
+  assert canceled.value is failure

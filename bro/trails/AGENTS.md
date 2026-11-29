@@ -153,6 +153,7 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   a free id creates a trail with `start_sha256`, the digest of the canonical wire request including its id and body.
   A repeated request answers the existing trail at its current extent when that digest matches and no import is writing it;
   every other occupied id is a `model.trail_collision_body` collision.
+  A contended start with no committed owner answers 503 so the named request can be retried.
   The digest is immutable and travels through export and import.
   `forked_from` accepts an optional `kind` (`resume`, `trail`, or `branch`), kept in the header and the typed pointer;
   `summoned_by` accepts no kind.

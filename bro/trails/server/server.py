@@ -40,6 +40,7 @@ from bro.trails.store import (
   TrailHasForks,
   TrailNotFound,
   TrailsStore,
+  TransientUnavailable,
   configured_store,
 )
 
@@ -159,6 +160,8 @@ async def _handle_start_trail(request: web.Request) -> web.Response:
     return _error(str(exception), 400)
   except TrailCollision as exception:
     return _collision(exception)
+  except TransientUnavailable as exception:
+    return _error(str(exception), 503)
   return web.json_response(result, status=201 if result['created'] else 200)
 
 

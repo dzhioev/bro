@@ -27,6 +27,7 @@ from bro.trails.store import (
   ToolNotFound,
   TrailNotFound,
   TrailsStore,
+  TransientUnavailable,
   collision,
   refuse_while_forked,
   refusing_invalid_requests,
@@ -273,11 +274,19 @@ class DynamoStore(TrailsStore):
       )
     except self._dynamo.exceptions.TransactionCanceledException as exception:
       reasons = exception.response.get('CancellationReasons', [])
-      if not reasons or reasons[0].get('Code') != 'ConditionalCheckFailed':
-        raise
       if request.id is None:
-        raise collision(trail_id, 'the minted id is occupied') from exception
-      return self._repeated_start(request, self._required_header(trail_id))
+        if reasons and reasons[0].get('Code') == 'ConditionalCheckFailed':
+          raise collision(trail_id, 'the minted id is occupied') from exception
+        raise
+      codes = {reason.get('Code') for reason in reasons} - {'None'}
+      if not codes or not codes <= {'ConditionalCheckFailed', 'TransactionConflict'}:
+        raise
+      existing = self._optional_header(trail_id)
+      if existing is not None:
+        return self._repeated_start(request, existing)
+      if 'TransactionConflict' in codes:
+        raise TransientUnavailable(f'trail {trail_id} start is contended') from exception
+      raise
     return backends.start_result(trail_id, started_at, len(prepared), decision, created=True)
 
   def _repeated_start(self, request: StartRequest, header: dict) -> dict:

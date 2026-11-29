@@ -7,6 +7,7 @@ from typing import Any, Optional, cast
 import pytest
 from aiohttp import web
 
+from bro.base.lulid import lulid
 from bro.llm import wires
 from bro.trails import backends, model
 from bro.trails.local import LocalStore
@@ -28,6 +29,7 @@ from bro.trails.server.auth import (
 from bro.trails.server.dynamo import DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.server import ADMIN_KEY, HEALTH_PATH, STORE_KEY, create_app, main
+from bro.trails.store import TransientUnavailable
 
 TOKEN = 'secret-test-token'
 
@@ -661,8 +663,6 @@ def test_malformed_served_entries_are_refused(tmp_path, payload):
 
 @pytest.mark.asyncio
 async def test_named_start_http_status_and_collision_body(client):
-  from bro.base.lulid import lulid
-
   client = await client
   payload = {**_start_payload(), 'id': lulid(), 'subject': None}
   created = await client.post('/v1/trails', json=payload, headers=_auth())
@@ -678,6 +678,18 @@ async def test_named_start_http_status_and_collision_body(client):
   body = await collision.json()
   assert reported_collision(json.dumps(body).encode()) == payload['id']
   assert isinstance(body['error'], str) and body['error']
+
+
+@pytest.mark.asyncio
+async def test_named_start_contention_returns_503(client, store, monkeypatch):
+  def contended(_request):
+    raise TransientUnavailable('write is busy')
+
+  monkeypatch.setattr(store, 'start_trail', contended)
+  response = await (await client).post(
+    '/v1/trails', json=_start_payload(id=lulid()), headers=_auth()
+  )
+  assert response.status == 503
 
 
 @pytest.mark.asyncio
