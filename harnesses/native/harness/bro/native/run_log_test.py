@@ -10,7 +10,7 @@ import pytest
 from bro.llm.tracker import RunFork
 from bro.native import run_log
 from bro.native.run_log import Reader, RunLog, RunLogError
-from bro.trails.model import tools_sha256
+from bro.trails.legacy.model import tools_sha256
 from bro.workspace.paths import runtime_base
 
 

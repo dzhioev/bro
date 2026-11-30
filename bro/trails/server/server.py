@@ -14,7 +14,7 @@ from aiohttp import web
 
 import bro.base.args as base_args
 from bro.base import credentials, log
-from bro.trails.model import (
+from bro.trails.legacy.model import (
   MESSAGE_TYPES,
   StartRequest,
   tool_not_found_body,
@@ -22,6 +22,16 @@ from bro.trails.model import (
   trail_has_forks_body,
   trail_not_found_body,
   validate_end,
+)
+from bro.trails.legacy.store import (
+  AppendConflict,
+  ToolNotFound,
+  TrailCollision,
+  TrailHasForks,
+  TrailNotFound,
+  TrailsStore,
+  TransientUnavailable,
+  configured_store,
 )
 from bro.trails.server.auth import (
   Permission,
@@ -33,16 +43,6 @@ from bro.trails.server.auth import (
 )
 from bro.trails.server.dynamo import BodyTooLarge, DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
-from bro.trails.store import (
-  AppendConflict,
-  ToolNotFound,
-  TrailCollision,
-  TrailHasForks,
-  TrailNotFound,
-  TrailsStore,
-  TransientUnavailable,
-  configured_store,
-)
 
 __cli_name__ = 'trails-server'
 

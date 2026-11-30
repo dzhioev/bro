@@ -20,12 +20,8 @@ from bro.native.run_log import STEP_KINDS, Entry, Reader, RunLogError, private_d
 from bro.native_trails.format import STEP_LINE_FORMAT
 from bro.run_lifecycle import RunLifecycle
 from bro.summon import summoned, summoned_by_from_env
-from bro.trails.model import StartRequest, canonical_json_bytes
-from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span
-from bro.trails.record.session import ManagedSession, managed_session
-from bro.trails.record.settling import settle_record
-from bro.trails.record.spine import MappedStart, Recording
-from bro.trails.store import (
+from bro.trails.legacy.model import StartRequest, canonical_json_bytes
+from bro.trails.legacy.store import (
   IMPORT_CHUNK_BYTES,
   IMPORT_CHUNK_ROWS,
   AppendConflict,
@@ -36,6 +32,10 @@ from bro.trails.store import (
   TrailsStore,
   default_store,
 )
+from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span
+from bro.trails.record.session import ManagedSession, managed_session
+from bro.trails.record.settling import settle_record
+from bro.trails.record.spine import MappedStart, Recording
 
 
 class _Refusal(RuntimeError):

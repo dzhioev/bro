@@ -9,7 +9,7 @@ import bro.base.args as base_args
 from bro import artifact
 from bro.base import credentials, log
 from bro.benchmark import bundle, import_trails, publication, query, retention
-from bro.trails.store import configured_store
+from bro.trails.legacy.store import configured_store
 
 __cli_name__ = 'benchmark'
 

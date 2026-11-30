@@ -32,8 +32,8 @@ from bro.benchmark.harbor_agent import (
   scoped_store,
 )
 from bro.benchmark.trial_store import TRAILS_DIRECTORY
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
 from bro.trails.record.spine import Recording
 from ride.workspace.spawn import PROCESS_TERM_GRACE
 

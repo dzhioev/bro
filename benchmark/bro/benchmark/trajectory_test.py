@@ -13,10 +13,10 @@ from bro.benchmark.trajectory import (
   trajectory_from_store,
 )
 from bro.llm import providers
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import local_root
 from bro.trails.record.spine import Recording
-from bro.trails.store import local_root
 
 IDENTITY = f'sha256:{"1" * 64}'
 MODEL = 'gpt-5.6-terra'

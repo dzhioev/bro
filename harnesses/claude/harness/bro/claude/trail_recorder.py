@@ -56,7 +56,16 @@ from bro.claude_trails.format import CLAUDE_FORMAT
 from bro.launch.hold import session_hold
 from bro.monitor import SESSION_DIR_ENV, health, session_dir, trail_pointer
 from bro.summon import summoned_by_from_env
-from bro.trails.model import StartRequest
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.rows import project_messages
+from bro.trails.legacy.store import (
+  InvalidRequest,
+  PermissionDenied,
+  TrailCollision,
+  TrailNotFound,
+  TrailsStore,
+  default_store,
+)
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
 from bro.trails.record.session import ManagedSession, managed_session
 from bro.trails.record.settling import (
@@ -67,15 +76,6 @@ from bro.trails.record.settling import (
   verify_trail,
 )
 from bro.trails.record.spine import MappedStart, Recording
-from bro.trails.rows import project_messages
-from bro.trails.store import (
-  InvalidRequest,
-  PermissionDenied,
-  TrailCollision,
-  TrailNotFound,
-  TrailsStore,
-  default_store,
-)
 
 _REFUSALS = (InvalidRequest, PermissionDenied, TrailCollision, TrailNotFound, RecordingMapError)
 

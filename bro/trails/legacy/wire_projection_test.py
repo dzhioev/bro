@@ -1,7 +1,7 @@
 import json
 
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
 
 
 def test_claude_content_uses_messages_decode_without_changing_billing(tmp_path):

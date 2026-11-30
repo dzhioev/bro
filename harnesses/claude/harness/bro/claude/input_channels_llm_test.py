@@ -27,7 +27,7 @@ from bro.claude.live_claude_test_helper import (
 )
 from bro.claude.system_prompt import session_append_prompt
 from bro.claude.trail_recorder import Recorder
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
 

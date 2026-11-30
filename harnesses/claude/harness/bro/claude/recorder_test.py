@@ -17,7 +17,7 @@ from bro.claude.recorder import (
   start_session_recorder,
 )
 from bro.monitor import health
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 from bro.workspace.paths import BASE_SHA_ENV, BRANCH_ENV, trails_dir
 
 

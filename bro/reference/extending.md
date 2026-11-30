@@ -39,7 +39,7 @@ A distribution contributes through these `[project.entry-points]` groups of its 
   the name matches the class's `NAME` and its decode-side entry, and the wire distribution provides its SDK dependencies in the `client` extra.
   The native harness serves recipes whose `WIRE` has an installed client, and auxiliary calls open the same clients through `bro.llm.wires.open`
 - `bro.trail_formats` — trail-format objects, `<name> = "<module>:<object>"`;
-  each object is a `bro.trails.backends.TrailFormat` whose `name` matches the entry
+  each object is a `bro.trails.legacy.backends.TrailFormat` whose `name` matches the entry
 
 The `bro.` entry-point namespace defines the runtime toolset's roots:
 any installed distribution contributing an entry in a group with that prefix joins the bundle, with its counted dependency closure (the ride reference, "Runtime bundles").

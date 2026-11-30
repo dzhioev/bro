@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 from bro.llm import providers
-from bro.trails.store import TrailsStore
+from bro.trails.legacy.store import TrailsStore
 
 
 class UnpricedCallError(ValueError):

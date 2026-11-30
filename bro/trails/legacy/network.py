@@ -9,8 +9,8 @@ from typing import Any, Optional
 from urllib.parse import urlencode, urlparse
 
 from bro.base.retry import RetryPolicy, retry
-from bro.trails import formats
-from bro.trails.model import (
+from bro.trails.legacy import formats
+from bro.trails.legacy.model import (
   LOOPBACK_HOSTS,
   StartRequest,
   reported_collision,
@@ -19,7 +19,7 @@ from bro.trails.model import (
   reported_missing_trail,
   spill_descriptor,
 )
-from bro.trails.store import (
+from bro.trails.legacy.store import (
   AppendConflict,
   InvalidRequest,
   PermissionDenied,

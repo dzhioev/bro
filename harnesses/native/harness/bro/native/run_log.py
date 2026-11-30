@@ -13,7 +13,7 @@ from typing import Any, Optional, get_args
 from bro.base import configs, log
 from bro.base.lulid import lulid
 from bro.llm.tracker import EndReason, RunFork, StepKind, Tracker
-from bro.trails.model import Step, tools_sha256, validate_end
+from bro.trails.legacy.model import Step, tools_sha256, validate_end
 from bro.workspace.paths import runtime_base
 
 FORMAT = 2

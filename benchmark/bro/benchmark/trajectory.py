@@ -25,7 +25,7 @@ from bro.benchmark.harbor_agent import reported_agent_name
 from bro.benchmark.trial_store import TRAILS_DIRECTORY, recorded_a_trail
 from bro.llm import providers
 from bro.llm.usage import from_wire_counts
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 
 TRAJECTORY_FILENAME = 'trajectory.json'
 

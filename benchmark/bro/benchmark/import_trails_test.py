@@ -6,7 +6,7 @@ import pytest
 
 from bro.benchmark import import_trails, retention
 from bro.benchmark.retention_test import FakeS3, _configure, _write_job
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 
 
 def _retained_run(monkeypatch, tmp_path, **job):

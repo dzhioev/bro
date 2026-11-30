@@ -8,9 +8,9 @@ from typing import Any, Literal, Optional
 
 import boto3
 
-from bro.trails import backends, formats, importing, model, rows
-from bro.trails.lineage import LineageDecision
-from bro.trails.model import (
+from bro.trails.legacy import backends, formats, importing, model, rows
+from bro.trails.legacy.lineage import LineageDecision
+from bro.trails.legacy.model import (
   UNREPORTED_END_INFERENCE,
   StartRequest,
   canonical_json_bytes,
@@ -19,10 +19,8 @@ from bro.trails.model import (
   payload_sha256,
   validate_end,
 )
-from bro.trails.rows import AggregateState, inherited_native, minted_native, state_fields
-from bro.trails.server import dynamo_types
-from bro.trails.server.operations import Operations
-from bro.trails.store import (
+from bro.trails.legacy.rows import AggregateState, inherited_native, minted_native, state_fields
+from bro.trails.legacy.store import (
   AppendConflict,
   ToolNotFound,
   TrailNotFound,
@@ -32,6 +30,8 @@ from bro.trails.store import (
   refuse_while_forked,
   refusing_invalid_requests,
 )
+from bro.trails.server import dynamo_types
+from bro.trails.server.operations import Operations
 
 SPILLOVER_THRESHOLD_BYTES = dynamo_types.SPILLOVER_THRESHOLD_BYTES
 MAX_BODY_BYTES = dynamo_types.MAX_BODY_BYTES

@@ -10,7 +10,7 @@ from bro.deepseek.declaration import Recipe
 from bro.llm.llm import LLMStopped, UnsupportedContent
 from bro.llm.mcp import FunctionTool, Tool
 from bro.llm.wire import File, Notification, Prefix, SystemPrompt, Text, ToolOutput, UserMessage
-from bro.trails.model import Step
+from bro.trails.legacy.model import Step
 from bro.wire_chat.client import Chat
 from bro.wire_chat.fixtures_test_helper import call, response
 

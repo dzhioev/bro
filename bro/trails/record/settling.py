@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from bro.base import log
+from bro.trails.legacy.store import AppendConflict, TrailNotFound, TrailsStore
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, TrailEntry
-from bro.trails.store import AppendConflict, TrailNotFound, TrailsStore
 
 
 def trail_extent(store: TrailsStore, trail_id: str) -> int:

@@ -10,7 +10,7 @@ from bro.llm.records import Call
 from bro.llm.wire import File, Prefix, SystemPrompt, Text, UserMessage
 from bro.native.wire_fixtures_test_helper import RESTORE_ITEMS, capture_requests, cases
 from bro.native_trails.format import BRO_FORMAT
-from bro.trails.model import RecordedTrail, Step, Trail
+from bro.trails.legacy.model import RecordedTrail, Step, Trail
 
 _CASES = cases()
 
