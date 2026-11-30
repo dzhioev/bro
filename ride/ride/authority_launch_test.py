@@ -226,7 +226,11 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     ancestry=lambda identifier: ('root',),
   )
   replies = []
-  context = SimpleNamespace(journal=journal, reply=lambda peer, result: replies.append(result))
+  context = SimpleNamespace(
+    journal=journal,
+    reply=lambda peer, result: replies.append(result),
+    draining=lambda mission: False,
+  )
   worker = BroType(cast(Any, object()))
   control = LaunchControl(
     ride='root',
@@ -329,7 +333,11 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     ancestry=lambda identifier: ('root',),
   )
   replies = []
-  context = SimpleNamespace(journal=journal, reply=lambda peer, result: replies.append(result))
+  context = SimpleNamespace(
+    journal=journal,
+    reply=lambda peer, result: replies.append(result),
+    draining=lambda mission: False,
+  )
   worker = BroType(cast(Any, object()))
   control = LaunchControl(
     ride='root',
@@ -377,7 +385,11 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     records={'manual': SimpleNamespace(parent='root', state='accepted')},
     ancestry=lambda identifier: ('root',),
   )
-  context = SimpleNamespace(journal=journal, reply=lambda peer, result: replies.append(result))
+  context = SimpleNamespace(
+    journal=journal,
+    reply=lambda peer, result: replies.append(result),
+    draining=lambda mission: False,
+  )
   control = LaunchControl(
     ride='root',
     types={'bro': BroType(cast(Any, object()))},

@@ -51,6 +51,7 @@ QUERY = 'query'
 EVENTS = 'events'
 CANCEL = 'cancel'
 CHAT = 'chat'
+DRAIN = 'drain'
 
 RequestHandler = Callable[['Dispatcher', Peer, Message], None]
 Lifetime = Callable[['Dispatcher'], contextlib.AbstractAsyncContextManager[None]]
@@ -114,6 +115,8 @@ class Dispatcher:
     self.live: dict[str, Record] = {}
     self.workers: dict[Peer, str] = {}
     self._supervisors: set[Supervisor] = set()
+    self._supervisor_reaped = asyncio.Event()
+    self._draining: set[str] = set()
     self._handlers: dict[str, RequestHandler] = {}
     self._active: Optional[_Invocation] = None
     self._root: Optional[Peer] = None
@@ -220,7 +223,8 @@ class Dispatcher:
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=talk)
-    self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
+    if record is not None:
+      self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
 
   def job(self, command: CommandJob, owner: Peer, *, type: str, timeout: Optional[float]) -> None:
     supervisor = JobSupervisor(
@@ -235,7 +239,8 @@ class Dispatcher:
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=EMPTY_TALK)
-    self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
+    if record is not None:
+      self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
 
   def expect(
     self,
@@ -520,13 +525,18 @@ class Dispatcher:
     if record.owner is not None and record.owner in self.workers:
       self.deliver(record.owner, message)
 
-  def _supervise(self, supervisor: Supervisor, owner: Peer, *, type: str, talk: Talk) -> Record:
+  def _supervise(
+    self, supervisor: Supervisor, owner: Peer, *, type: str, talk: Talk
+  ) -> Record | None:
     """open the request's record under `supervisor`, which answers it from here on."""
     invocation = self._active_invocation()
     message = invocation.message
     parent = self.workers.get(owner)
     if parent is None:
       raise RuntimeError(f'cannot open mission for unattributed peer {owner}')
+    if self.draining(parent):
+      self.deny(owner, 'the owner is shutting down', type=type)
+      return None
     record = self.journal.open(
       message.request_id, message.kind, parent, owner, message.args, type=type, talk=talk
     )
@@ -542,6 +552,44 @@ class Dispatcher:
       raise
     invocation.answer_owed = False
     return record
+
+  def draining(self, mission_id: str) -> bool:
+    return bool(self._draining) and (
+      mission_id in self._draining
+      or not self._draining.isdisjoint(self.journal.ancestry(mission_id))
+    )
+
+  def drain(self, peer: Peer, message: Message) -> None:
+    """Freeze starts before the owner lists its live work, then reap that subtree."""
+    mission_id = self.workers.get(peer)
+    if mission_id is None:
+      self.reply(peer, {'outcome': 'denied', 'error': 'drain requires a worker channel'})
+    elif message.args == {'prepare': True} and message.args['prepare'] is True:
+      active = mission_id in self.live
+      if active:
+        self._draining.add(mission_id)
+      self.reply(peer, {'outcome': 'ok', 'value': {'active': active}})
+    elif message.args:
+      self.reply(peer, {'outcome': 'denied', 'error': 'drain accepts only prepare: true'})
+    elif mission_id not in self._draining:
+      self.reply(peer, {'outcome': 'denied', 'error': 'drain was not prepared'})
+    else:
+      self.defer(peer, self._drain_children(mission_id))
+
+  async def _drain_children(self, mission_id: str) -> dict[str, Any]:
+    stages: dict[int, list[Supervisor]] = {}
+    for supervisor in self._supervisors:
+      ancestors = self.journal.ancestry(supervisor.mission)
+      if mission_id in ancestors:
+        stages.setdefault(ancestors.index(mission_id), []).append(supervisor)
+    # A descendant may be inside its parent's container and need it to flush its state.
+    for depth in sorted(stages, reverse=True):
+      supervisors = stages[depth]
+      for supervisor in supervisors:
+        supervisor.end('detached' if isinstance(supervisor, ExpectedSupervisor) else 'killed')
+      while not self._supervisors.isdisjoint(supervisors):
+        await self._supervisor_reaped.wait()
+    return {'outcome': 'ok'}
 
   def _start_supervisor(self, supervisor: Supervisor) -> None:
     supervisor.begin()
@@ -559,6 +607,8 @@ class Dispatcher:
 
   def _retire(self, supervisor: Supervisor) -> None:
     self._supervisors.discard(supervisor)
+    reaped, self._supervisor_reaped = self._supervisor_reaped, asyncio.Event()
+    reaped.set()
     task = asyncio.create_task(supervisor.stop())
     self._retirement_tasks.add(task)
     task.add_done_callback(self._retirement_tasks.discard)
@@ -855,6 +905,7 @@ class Broker:
     self._dispatcher.on(EVENTS, events_handler)
     self._dispatcher.on(CANCEL, cancel_handler)
     self._dispatcher.on(CHAT, chat_handler)
+    self._dispatcher.on(DRAIN, drain_handler)
 
   @property
   def journal(self) -> Journal:
@@ -934,6 +985,10 @@ def events_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
 
 def cancel_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
   context.cancel(peer, message)
+
+
+def drain_handler(context: Dispatcher, peer: Peer, message: Message) -> None:
+  context.drain(peer, message)
 
 
 def chat_handler(context: Dispatcher, peer: Peer, message: Message) -> None:

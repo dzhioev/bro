@@ -104,6 +104,8 @@ class LaunchControl:
       self._deny(context, peer, str(error), self._usable_type(requested_type), message.request_id)
       return
     try:
+      if context.draining(owner.mission):
+        raise LaunchDenied('the owner is shutting down')
       request, worker_type = self._request(message, owner)
       talk = worker_type.talk(request)
       if isinstance(request.record, Prepared):
@@ -323,6 +325,8 @@ class LaunchControl:
       if not isinstance(prepared, Prepared):
         raise ValueError('commit check: token has no prepared request')
       journal_record = context.journal.records[token]
+      if context.draining(token):
+        raise ValueError('commit check: the starter is shutting down')
       if journal_record.state != 'accepted' or pending_launch.claimed_workspace(token) is not None:
         raise ValueError('commit check: token is not pending')
       if journal_record.parent is None:
@@ -418,6 +422,8 @@ class LaunchControl:
         raise ValueError(f'claim check: {token}: commit was superseded')
       if not isinstance(workspace, str) or not is_workspace_name(workspace):
         raise ValueError('claim check: workspace: invalid name')
+      if context.draining(token):
+        raise ValueError('claim check: the starter is shutting down')
       if context.journal.records[token].state != 'accepted':
         raise ValueError(f'claim check: {token}: mission is not pending')
       facts = self._peers.for_mission(token)

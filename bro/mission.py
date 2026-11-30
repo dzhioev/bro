@@ -130,11 +130,15 @@ def trails_hint(trail_id: Optional[str]) -> str:
   return 'the run has announced no trail'
 
 
-def call_ok(client: 'Client', kind: str, args: dict[str, Any], *, timeout: float) -> dict[str, Any]:
-  """Send one inline request and return its `ok` result payload."""
+def call_ok(
+  client: 'Client', kind: str, args: dict[str, Any], *, timeout: float | None
+) -> dict[str, Any]:
+  """Send a request and return its `ok` result payload."""
   try:
     result = client.call(kind, args, timeout)
   except TimeoutError:
+    if timeout is None:
+      raise
     raise _BrokerReadTimeout(f'no reply to broker {kind!r} request within {timeout:.0f}s') from None
   except ConnectionError as error:
     raise MissionError(f'broker channel closed during {kind!r} request: {error}') from None
@@ -786,26 +790,69 @@ def live_mission_line(mission: LiveMission) -> str:
   return f'mission {mission.mission_id}: {mission.label}'
 
 
+def _live_records(client: 'Client') -> list[dict[str, Any]]:
+  own = own_mission()
+  return [
+    record
+    for record in _query_listing(client)
+    if record.get('parent') == own and not _ended(record)
+  ]
+
+
+def _live_mission(record: dict[str, Any]) -> LiveMission:
+  worker_type = _require_launch(record)
+  label = worker_type
+  if worker_type == BRO:
+    args = record.get('args')
+    label = args.get('target') if isinstance(args, dict) else None
+    if not isinstance(label, str):
+      raise MissionError('query listing returned a live bro mission without a target')
+  return LiveMission(_mission_id(record), worker_type, label)
+
+
 def live_missions() -> list[LiveMission]:
   """Return the live missions this session owns, newest first."""
-  own = own_mission()
   with open_client() as client:
-    records = _query_missions(client)
-  missions: list[LiveMission] = []
+    return [_live_mission(record) for record in _live_records(client)]
+
+
+def _shutdown_lines(client: 'Client') -> list[str]:
+  from bro.base.time_util import parse_moment, utc_now
+
+  records = _live_records(client)
+  now = utc_now()
+  lines = []
   for record in records:
-    if record.get('kind') != LAUNCH or record.get('parent') != own or _ended(record):
-      continue
-    worker_type = record.get('type')
-    if not isinstance(worker_type, str):
-      raise MissionError('query listing returned a live mission without a worker type')
-    label = worker_type
-    if worker_type == BRO:
-      args = record.get('args')
-      label = args.get('target') if isinstance(args, dict) else None
-      if not isinstance(label, str):
-        raise MissionError('query listing returned a live bro mission without a target')
-    missions.append(LiveMission(_mission_id(record), worker_type, label))
-  return missions
+    name = live_mission_line(_live_mission(record))
+    running = record['state'] == 'started'
+    since = parse_moment(record['started_at' if running else 'accepted_at'])
+    elapsed = max(0, int((now - since).total_seconds()))
+    trail = record.get('trail_id')
+    trail_label = 'no trail yet' if trail is None else f'trail {trail}'
+    state = 'running' if running else 'pending'
+    lines.append(_single_line(f'{name} ({state} for {elapsed}s; {trail_label})'))
+  return lines
+
+
+def drain_owned_work(on_live: Callable[[list[str]], None]) -> None:
+  """Close this branch to new starts, report its live direct launches, then drain it."""
+  from bro.broker.dispatcher import DRAIN
+
+  with open_client() as client:
+    value = _read_value(client, DRAIN, {'prepare': True}, timeout=ACCEPT_TIMEOUT)
+    active = value.get('active')
+    if not isinstance(active, bool):
+      raise MissionError('broker drain preparation did not report whether the session is active')
+    if not active:
+      return
+    try:
+      lines = _shutdown_lines(client)
+      if lines:
+        on_live(lines)
+    except (MissionError, OSError) as error:
+      log.warning('could not report live child work before draining it: %s', error)
+    finally:
+      call_ok(client, DRAIN, {}, timeout=None)
 
 
 # --- watch ----------------------------------------------------------------------

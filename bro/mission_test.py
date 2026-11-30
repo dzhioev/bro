@@ -7,7 +7,9 @@ import pytest
 
 from bro import mission, watches
 from bro.artifact import DEFAULT_TIMEOUT as ARTIFACT_TIMEOUT, SHARE
+from bro.base.time_util import parse_moment
 from bro.broker.client import Client
+from bro.broker.dispatcher import DRAIN, QUERY
 from bro.broker.environment import BROKER_MISSION
 from bro.broker.journal import MAX_EVENT_BATCH
 from bro.quest_test_helper import (
@@ -621,3 +623,72 @@ def test_watch_type_filter_is_available_as_a_library_argument():
   with pytest.raises(ValueError, match='non-empty'):
     with contextlib.closing(mission.watch('')) as watch:
       next(watch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('has_live_work', [True, False])
+async def test_shutdown_reports_only_live_work_before_asking_the_broker_to_drain(
+  monkeypatch, has_live_work
+):
+  monkeypatch.setattr(
+    'bro.base.time_util.utc_now', lambda: parse_moment('2025-12-01T12:01:06+00:00')
+  )
+  lines: list[str] = []
+
+  async with running_server(monkeypatch) as server:
+    monkeypatch.setenv(BROKER_MISSION, 'owner')
+    draining = asyncio.create_task(asyncio.to_thread(mission.drain_owned_work, lines.extend))
+    channel, prepare = await next_message(server)
+    assert (prepare.kind, prepare.args) == (DRAIN, {'prepare': True})
+    await reply(server, channel, prepare, outcome='ok', value={'active': True})
+    channel, listing = await next_message(server)
+    assert listing.kind == QUERY
+    completed = {'id': 'OLD', 'kind': 'launch', 'parent': 'owner', 'state': 'ended'}
+    live = {
+      'id': 'ACTIVE',
+      'kind': 'launch',
+      'type': 'bro',
+      'parent': 'owner',
+      'state': 'started',
+      'started_at': '2025-12-01T12:00:00+00:00',
+      'trail_id': 'TRAIL',
+      'args': {'target': 'reviewer'},
+    }
+    await reply(
+      server,
+      channel,
+      listing,
+      outcome='ok',
+      value={'missions': [live, completed] if has_live_work else [completed]},
+    )
+    channel, finish = await next_message(server)
+    assert (finish.kind, finish.args) == (DRAIN, {})
+    if has_live_work:
+      (line,) = lines
+      assert 'ACTIVE to reviewer' in line
+      assert '66s' in line and 'TRAIL' in line
+    else:
+      assert lines == []
+    assert not draining.done()
+    await reply(server, channel, finish, outcome='ok')
+    await draining
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_even_when_the_broker_cannot_list_live_work(monkeypatch, caplog):
+  lines: list[str] = []
+  async with running_server(monkeypatch) as server:
+    draining = asyncio.create_task(asyncio.to_thread(mission.drain_owned_work, lines.extend))
+    channel, prepare = await next_message(server)
+    assert (prepare.kind, prepare.args) == (DRAIN, {'prepare': True})
+    await reply(server, channel, prepare, outcome='ok', value={'active': True})
+    channel, listing = await next_message(server)
+    assert listing.kind == QUERY
+    await reply(server, channel, listing, outcome='denied', error='listing unavailable')
+    channel, finish = await next_message(server)
+    assert (finish.kind, finish.args) == (DRAIN, {})
+    assert not draining.done()
+    assert 'listing unavailable' in caplog.text
+    assert lines == []
+    await reply(server, channel, finish, outcome='ok')
+    await draining

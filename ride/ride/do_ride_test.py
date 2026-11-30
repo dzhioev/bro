@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import json
 import os
@@ -10,6 +11,7 @@ import bro.workspace.session as workspace_session
 import ride.do_ride as do_ride
 import ride.repo_attachment as repo_attachment
 from bro import watches
+from bro.broker.environment import BROKER_CHANNEL
 from bro.llm.providers import format_recipe
 from bro.monitor import workspace_session_dir
 from bro.summon import RUNTIME_ENV
@@ -175,6 +177,7 @@ class TestRunSession:
     party_member=False,
     harness_code=0,
     harness_effect=None,
+    solo=False,
     resume=False,
     hooks=None,
     persona_effect=None,
@@ -204,7 +207,7 @@ class TestRunSession:
       harness='bro',
       hold='attended',
       resolved_recipe=_spec().resolved_recipe,
-      solo=False,
+      solo=solo,
       resume=resume,
       bro='dev',
       prompt=None,
@@ -416,6 +419,34 @@ class TestRunSession:
     with patch.object(watches.Store, 'start') as start:
       self._run(monkeypatch, tmp_path)
     start.assert_not_called()
+
+  @pytest.mark.parametrize('solo, code', [(False, 0), (False, 8), (True, 0)])
+  def test_clean_interactive_exit_drains_before_closing_the_channel(
+    self, monkeypatch, tmp_path, solo, code
+  ):
+    monkeypatch.setattr(watches, 'session_watch_admitted', lambda: False)
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def broxy():
+      with monkeypatch.context() as env:
+        env.setenv(BROKER_CHANNEL, 'fake-channel')
+        yield
+      events.append('channel closed')
+
+    def harness(run, launch_facts):
+      events.append('harness exited')
+      return code
+
+    monkeypatch.setattr('bro.authority_view.initial', lambda: None)
+    monkeypatch.setattr(do_ride, 'session_broxy', broxy)
+    monkeypatch.setattr(do_ride, '_drain_owned_work', lambda: events.append('drained'))
+    assert self._run(monkeypatch, tmp_path, solo=solo, harness_effect=harness)[0] == code
+    assert events == [
+      'harness exited',
+      *(['drained'] if not solo and code == 0 else []),
+      'channel closed',
+    ]
 
   def test_session_exit_stops_its_watch_producers(self, monkeypatch, tmp_path):
     monkeypatch.setattr(watches, 'session_watch_admitted', lambda: False)

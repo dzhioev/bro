@@ -142,6 +142,21 @@ async def _force_remove(container_id: str) -> None:
   await process.wait()
 
 
+async def _stop_container(container_id: str) -> None:
+  process = await asyncio.create_subprocess_exec(
+    'docker',
+    'stop',
+    '--time',
+    str(int(PROCESS_TERM_GRACE)),
+    container_id,
+    stdout=asyncio.subprocess.DEVNULL,
+    stderr=asyncio.subprocess.DEVNULL,
+  )
+  await process.wait()
+  # Stopping a created container can succeed before its pending start reaches Docker.
+  await _force_remove(container_id)
+
+
 class _DockerChild(ChildHandle):
   def __init__(
     self,
@@ -159,6 +174,7 @@ class _DockerChild(ChildHandle):
     self._workspace = workspace  # a derived throwaway workspace, removed on a clean exit
     self._party_name = party_name
     self._party_members = party_members
+    self._stopping: asyncio.Task[None] | None = None
 
   async def _drain_output(self) -> None:
     assert self._process.stdout is not None  # carries stderr too (merged at spawn)
@@ -187,6 +203,8 @@ class _DockerChild(ChildHandle):
   async def wait(self) -> int:
     code = await self._process.wait()
     await self._drain  # let the final output land in the ring before tail() is read
+    if self._stopping is not None:
+      await asyncio.shield(self._stopping)
     await self._party_members.end(self._party_name)
     workspace = self._detach_workspace()
     if workspace is not None:
@@ -197,13 +215,20 @@ class _DockerChild(ChildHandle):
         log.info('child exited with code %d; keeping workspace %s', code, workspace.name)
     return code
 
-  async def kill(self) -> None:
-    await _force_remove(self._container_id)
-    await self._party_members.end(self._party_name)
+  async def _stop(self) -> None:
     workspace = self._detach_workspace()
+    try:
+      await self._party_members.end(self._party_name)
+    finally:
+      await _stop_container(self._container_id)
     if workspace is not None:
       workspace.record_session_end(None)
       log.info('child killed; keeping workspace %s', workspace.name)
+
+  async def kill(self) -> None:
+    if self._stopping is None:
+      self._stopping = asyncio.create_task(self._stop())
+    await asyncio.shield(self._stopping)
 
   def output_tail(self) -> str:
     return self._ring.tail().decode('utf-8', errors='replace')

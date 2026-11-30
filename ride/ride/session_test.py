@@ -1899,7 +1899,11 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
       args['fields']['talk'] = ['owner.say']
     replies = []
     with dispatch_lock:
-      context = SimpleNamespace(journal=journal, reply=lambda peer, result: replies.append(result))
+      context = SimpleNamespace(
+        journal=journal,
+        reply=lambda peer, result: replies.append(result),
+        draining=lambda mission: False,
+      )
       handler = control.commit if kind == 'operator.commit' else control.claim
       handler(cast(Any, context), 'operator', message(kind, args))
     if kind == 'operator.claim' and args['workspace'] == 'manual-a':

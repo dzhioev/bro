@@ -66,9 +66,11 @@ The module imports only the standard library, so launch paths may import it befo
   A required `before_accept` callback, when configured, runs before the journal adds a record or emits its acceptance.
   Every projection subscribes to its one append funnel;
   a raising subscriber is logged without breaking later subscribers.
-- `dispatcher.py` routes over journal records, binds one supervisor per worker-backed mission, synthesizes failure from supervisor death, and serves `query`, `events`, `cancel`, and `chat`.
+- `dispatcher.py` routes over journal records, binds one supervisor per worker-backed mission, synthesizes failure from supervisor death, and serves `query`, `events`, `cancel`, `chat`, and `drain`.
   A `chat` request carries one chat message for its mission (`mission`, `role`, `payload`, and the `id` and `reply_to` its role needs);
   the dispatcher routes it as rule 2 below routes a chat envelope, and answers with the sequence the journal recorded it at, or the refusal, which is the sender's receipt.
+  A worker's `drain {prepare: true}` bars new starts in its subtree so it can list its children before stopping them.
+  Its `drain {}` stops and reaps the subtree deepest-first, detaches expected workers, and replies once none remain.
   Its scoped request channels carry no worker binding, and its run lifetime can provision caller-owned resources before the root starts.
   Its handler vocabulary is `reply`, `deny`, `spawn`, `job`, and `expect`.
   `spawn`, `job`, and `expect` require the worker type they record;

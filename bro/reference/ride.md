@@ -1168,8 +1168,10 @@ The statusLine places a child's pending question beside its live summon, renders
 The scope is the quests the caller requested and nothing beneath them;
 it excludes the parent-owned quest that the caller's own worker answers.
 A peer reads its live descriptor and authority through its broker channel; the banner exposes that view without participating in enforcement.
-Root exit kills in-flight children with a loud log naming what was killed;
-a result lost that way stays recoverable from the child's trail.
+On a normal interactive quit, the session warns on the terminal about its live direct launches, naming each target or worker type, mission id, age, and any known trail.
+It then stops and reaps the spawned work from the leaves up, including members that share the exiting session's container, and detaches manual summons.
+A spawned worker gets a bounded chance to finish on termination before it is killed.
+A result lost on exit stays recoverable from the child's trail.
 A SIGTERM to the launcher ends the ride the same way:
 the root run reports the signal's exit code and its teardown kills the tree, the members running in sessions of their own included, rather than the signal orphaning them.
 A started-child supervisor normally removes its throwaway workspace after a clean exit and retains it after failure or kill for inspection and recovery.

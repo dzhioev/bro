@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional
 from bro import watches
 from bro.base import credentials, log
 from bro.base.args import Parser
+from bro.broker.environment import BROKER_CHANNEL
 from bro.launch.broxy import session_broxy
 from bro.launch.hold import HOLD_VARIABLE
 from bro.llm.llm import Recipe
@@ -269,6 +270,21 @@ def _launch_facts(run: SessionRun) -> LaunchFacts:
   return LaunchFacts.collect(runtime=frozen_hash(Path(runtime)), recipe=run.recipe, hold=run.hold)
 
 
+def _drain_owned_work() -> None:
+  from bro.mission import MissionError, drain_owned_work
+
+  def warn(lines: list[str]) -> None:
+    log.warning(
+      'session is ending with live child work; stopping spawned work and detaching manual sessions:\n  %s',
+      '\n  '.join(lines),
+    )
+
+  try:
+    drain_owned_work(warn)
+  except (MissionError, OSError) as error:
+    log.warning('could not drain child work before session exit: %s', error)
+
+
 def run_session(harness: 'SessionHarness', run: SessionRun) -> int:
   """Run the session in this process's prepared working directory."""
   os.environ.update(bro_git_identity_env(run.bro))
@@ -303,6 +319,13 @@ def run_session(harness: 'SessionHarness', run: SessionRun) -> int:
       watch_owner.store.start(watches.SESSION_WATCH_COMMAND)
       session_scope.enter_context(watch_owner.store.kept_alive(watches.SESSION_WATCH_COMMAND))
     code = harness.run_session(run, _launch_facts(run))
+    if (
+      not run.solo
+      and code == 0
+      and BROKER_CHANNEL in os.environ
+      and requested_exit_status() is None
+    ):
+      _drain_owned_work()
   requested = requested_exit_status()
   return code if requested is None else requested
 

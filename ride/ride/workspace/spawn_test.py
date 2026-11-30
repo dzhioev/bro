@@ -349,10 +349,10 @@ class TestDockerChildWorkspaceCleanup:
 
   @pytest.mark.asyncio
   async def test_kill_keeps_and_records_the_throwaway_workspace(self, monkeypatch, tmp_path):
-    async def fake_remove(container_id):
+    async def fake_stop(container_id):
       pass
 
-    monkeypatch.setattr(workspace_spawn, '_force_remove', fake_remove)
+    monkeypatch.setattr(workspace_spawn, '_stop_container', fake_stop)
     removed: list = []
     child = await self._child(self._workspace(monkeypatch, tmp_path, removed))
     await child.kill()
@@ -1395,3 +1395,46 @@ async def test_private_store_cleanup_closes_admission_and_waits_for_publication(
     with pytest.raises(ApplierClosed):
       applier.apply({}, tmp_path / 'receipt')
     assert not private.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('already_running', [False, True])
+async def test_boxed_child_stops_before_removal_and_cannot_be_started_late(
+  monkeypatch, already_running
+):
+  state = 'running' if already_running else 'created'
+  commands = []
+
+  class Process:
+    def __init__(self, command):
+      self.command = command
+
+    async def wait(self):
+      nonlocal state
+      if self.command == 'stop':
+        if state == 'running':
+          state = 'removed'  # auto-remove on exit
+        return 0  # Docker also succeeds without removing a created container
+      if self.command == 'rm':
+        state = 'removed'
+        return 0
+      if self.command == 'start':
+        if state == 'removed':
+          return 1
+        state = 'running'
+        return 0
+      raise AssertionError(self.command)
+
+  async def spawn(*argv, **kwargs):
+    commands.append(argv)
+    return Process(argv[1])
+
+  monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+  await workspace_spawn._stop_container('child')
+  pending_start = await asyncio.create_subprocess_exec('docker', 'start', '-a', 'child')
+  assert await pending_start.wait() != 0
+
+  stop, remove, _ = commands
+  assert stop[:2] == ('docker', 'stop') and stop[-1] == 'child'
+  assert int(stop[stop.index('--time') + 1]) > 0
+  assert remove == ('docker', 'rm', '-f', 'child')
