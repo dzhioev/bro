@@ -4,7 +4,7 @@ import pytest
 
 from bro import quest
 from bro.proxy import handler as proxy_handler
-from bro.proxy.state import QueueFile
+from bro.proxy.state import QueueFile, SideQuestion
 from bro.watch_handlers import OfferedEvent, Verdict, WatchLine
 
 _DEFAULT = (WatchLine('the default rendering', wakes=True),)
@@ -35,19 +35,25 @@ def handler(tmp_path):
   return proxy_handler.handler(tmp_path)
 
 
-def test_the_first_arrival_opens_and_wakes_the_session_and_the_next_queues_silently(handler):
+def test_only_arrivals_in_the_open_batch_wake_the_session(handler):
   assert handler.handle(_offered(_message(1, 'Q1', 'question', 'go?', id='A1'))) == Verdict(
     (WatchLine('proxy: (1) is open', wakes=True),), stop=True
   )
   assert handler.handle(_offered(_message(2, 'Q2', 'notice', 'pr opened'))) == Verdict(stop=True)
+  assert handler.handle(_offered(_message(3, 'Q1', 'notice', 'ci passed'))) == Verdict(
+    (WatchLine('proxy: (1) was updated', wakes=True),), stop=True
+  )
 
 
-def test_arrivals_open_with_all_existing_items_parked_and_replies_wake_ahead_of_them(
+def test_arrivals_open_with_all_existing_batches_parked_and_replies_wake_ahead_of_them(
   handler, tmp_path
 ):
   handler.handle(_offered(_message(1, 'Q1', 'question', 'go?', id='A1')))
   with QueueFile(tmp_path).changing() as queue:
-    queue.record_side_question(queue.item_for(None).id, 'S1', 'why?')
+    batch = queue.batch_for(None, None)
+    [item] = batch.items
+    item.side_questions.append(SideQuestion('S1', 'why?'))
+    batch.parked = True
 
   assert handler.handle(_offered(_message(2, 'Q2', 'notice', 'pr opened'))) == Verdict(
     (WatchLine('proxy: (2) is open', wakes=True),), stop=True
@@ -122,5 +128,5 @@ def test_an_end_queues_the_outcome_its_event_carries_with_the_text_read_from_the
 
   assert verdict == Verdict((WatchLine('proxy: (2) is open', wakes=True),), stop=True)
   queue = QueueFile(tmp_path).read()
-  (end,) = queue.items
+  [end] = queue.batch_for(2, None).items
   assert (queue.child(2).outcome, end.text) == expected

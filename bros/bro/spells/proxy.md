@@ -5,10 +5,10 @@ description:
 This spell should be used when the session is to stand in for its principal toward several summoned bros at once, passing every decision between them
 — "[[proxy @dev to fix each of these tasks]]", "run these sessions through you", "be my proxy for these fixes", "relay their questions to me one at a time".
 Starts a child per unit of work and tracks each in the proxy queue the session watch fills,
-shows the principal one item at a time, and passes the principal's words back, deciding nothing for the principal.
+shows the principal one child’s queued messages at a time, and passes the principal's words back, deciding nothing for the principal.
 The principal is the human in a root session's chat, or a summoned session's summoner, so proxies chain.
 
-version: 1.0.0
+version: 2.0.0
 ---
 
 # Proxy
@@ -20,20 +20,18 @@ and its summoner when it says `summoned: yes`.
 The children do the work;
 every decision they need from a human comes to the principal, one at a time, and the principal's words go back to them.
 
-The `proxy` session watch handler puts each tracked child's questions, notices, replies and end into the queue as *items*.
-The **open item** is the first ready item.
-A side question parks its item until the child replies or asks a counter-question;
-the reply joins that item and brings it to the front.
-The watch wakes this session when the open item changes or gains a reply, not for arrivals behind it.
-`proxy::status` shows the open item and the total queue size, including parked items;
-if all items are parked, there is no open item, but the queue is not empty.
-`proxy::children` lists the tracked children.
+The `proxy` session watch handler queues each tracked child's questions, notices, replies and end as *items* in one **batch** per child.
+The first ready batch is **open**;
+a child's oldest queued item gives its batch a place in line, and later items join it in arrival order.
+A side question parks the whole batch until a reply or counter-question brings it to the front.
+The watch wakes this session when a different batch opens or the open batch changes;
+arrivals into other batches wait quietly.
+`proxy::status` shows the open batch and the number of queued batches, including parked ones.
 
 ## Before starting
 
-A summoned session proxies only when its own talk rights carry `worker.question`, as the banner's `talk` row shows:
-without it there is nobody to bring decisions to,
-so it answers with that reason instead of proxying.
+A summoned session needs `worker.question` to present batches and `worker.say` to relay updates, as the banner's `talk` row shows.
+If either right is missing, answer with that reason instead of proxying.
 
 ## Triage and launch
 
@@ -53,71 +51,79 @@ Whatever the request says about how a particular procedure takes its approvals g
 Then call `proxy::track(quest_id, label, url)` with a short label for the unit and its link, if it has one.
 The returned number is what the principal and every proxy tool call the child by.
 
-## Showing items
+## Showing a batch
 
 **To a human principal.**
-Show the open item alone, as `**(N) [label](url)**` followed by the child's text quoted verbatim, with its side questions and their replies.
-Never put two children's items in one message.
-A message that shows or resolves an item ends with `Queue size: K`.
-On a `proxy: (N) is open` or `proxy: (N) has a reply` line, call `proxy::status` and show the open item.
+Start with `**(N) [label](url)**`, then show every item in the batch in order, quoting the child verbatim and including side questions and their replies.
+An end report includes the items it replaced.
+If `questions` has several entries, show each question with its `number` and ask the principal to identify the one they mean (`question 2: …`).
+Question numbers select messages, not the numbered choices within those messages.
+Never put two children's batches in one message.
+End a message that shows or settles a batch with `Queue size: K`.
+On a `proxy: (N) is open`, `proxy: (N) was updated`, or `proxy: (N) has a reply` line, call `proxy::status` and show the open batch.
+When there is no open batch, wait through the session watch.
 
 **To a summoner.**
-Present one item at a time, but a question already sent about a parked item can remain pending while you present the next one.
-When there is no active presentation and an item is ready, ask about it with `bro::quest_ask(self, …)`, carrying `(N) label (url)`, the child's text verbatim, and its side questions with their replies.
-Bind the returned quest question id to the `item_id` and the `answer_question_id` you showed (which may be absent).
-If the same answer target already has a pending question upstream, reuse it rather than asking again.
-The summoner's messages arrive on the session watch as `summoner replies …` and `summoner asks …` lines,
-which cut long text and escape line breaks,
-so read each whole from `bro::quest_history(self)` before acting on it.
+Carry the same presentation in a `bro::quest_ask(self, …)` with the child number and label, the quoted items, and the same question numbering.
+For a reports-only batch, explicitly ask for `ok` to acknowledge the reports.
+Bind the upstream question id to the snapshot shown: `batch_id`, `through`, the displayed question numbers and their `item_id` and `question_id` pairs, and the items shown.
+A question about a parked batch may remain pending while you present another ready batch.
+Do not ask a second presentation question for the same batch while its first is pending.
+If it gains items while that presentation is active, relay the additions with `bro::quest_notice(self, …)`;
+do not change what an answer to the existing question can settle.
+Label these additions with their originating child and say they are informational until presented in a question of their own.
 
-- For a reply, use the binding for the question named by `reply_to`, even if another item is being presented.
-  Route the principal's words under “Routing the principal's messages” below, using the bound item in place of the displayed item.
-  Pass the bound item and question ids for an answer, the bound item id to dismiss it, or the child number to defer as directed.
-  Retire that binding.
+Read the whole batch with `bro::page` if the tool output was cut.
+If the presentation exceeds the quest message bound, send the quoted presentation verbatim in ordered, numbered notices labelled with the same batch id and `through`, then ask one question naming those parts and binding the full snapshot.
+When relaying such a presentation, wait for its question and show the parts together in order, without acknowledging them separately.
+Report any refused or missing part rather than soliciting an answer to an incomplete presentation.
+
+Read full summoner messages in `bro::quest_history(self)` before acting on the session watch's abbreviated lines.
+
+- A reply routes against the snapshot bound to the id in `reply_to`, even when another batch is active.
+  Use the routing rules below, then retire the binding.
   Release the presentation slot only if the reply names that presentation.
-- For a side question, `head.about` identifies a pending upstream question without answering it.
-  A counter-question instead names the question it answers in `reply_to`, so its binding is retired after you read it.
-  If neither field is present, the question is about the active presentation.
-  Forward it with `proxy::ask` using the bound `item_id` and `question_id`.
-  When the send parks the presented item, release its presentation slot and present the next ready item from the tool result without waiting for the child.
-  Keep any other presentation already active.
+- A side question's `head.about` identifies its presentation without answering it;
+  a counter-question instead names the presentation it answers in `reply_to`, which retires that binding.
+  If neither field is present, forward only if the principal explicitly identifies a known presentation and its target; otherwise ask which they mean.
+  Never use the active presentation as a fallback for a question about an informational update.
+  Pick the question or report within the bound snapshot and forward it with `proxy::ask`.
+  When the send parks the active batch, release the slot and present the next ready batch without waiting for the reply.
+  Keep any presentation about another batch already active.
 
-Pair each forwarded side question's upstream id with the child's `item_id` and `asked` id returned by `proxy::ask`.
-If the send fails, reply to the upstream question with the error instead of waiting for a child's reply.
-Reconcile outstanding pairs on each proxy wake and immediately when `proxy::answer` or `proxy::dismiss` removes a paired item.
-Use the action's `resolved_item` for the item it just removed, or read `proxy::status(item_id=…)` even if a different item is open.
-Look for `question_id` matching `asked` in that snapshot, in `item`, or in an end report's `replaced_item`.
-Relay a received reply verbatim with `bro::quest_reply(self, …)` to its paired upstream id.
-If it is a still-answerable counter-question, relay it instead with `bro::quest_ask(self, …, reply_to=<upstream id>)`;
-bind that new question to the original `item_id` and the child's `counter_question_id` so its answer routes back to the exact counter-question.
-If the item has left the queue without a reply, report that on the paired question rather than waiting for it to reopen.
-When there is no open item, wait through the session watch.
-
-An end item reports a child's outcome and the items it replaced;
-show it like any other.
+Keep each forwarded side question's upstream id paired with the `batch_id`, `item_id` and `asked` returned by `proxy::ask`.
+If the send fails, reply upstream with the error instead of waiting.
+On every proxy wake, and after each action, reconcile outstanding pairs.
+Look up the item with `proxy::status(item_id=…)`, or use the matching snapshot from the action's `resolved_items` if it removed the item.
+Find the side exchange whose `question_id` matches `asked` in `item`, `replaced_item` or that resolved snapshot.
+Relay the child's reply verbatim with `bro::quest_reply(self, …)` to its paired upstream id.
+For a still-answerable counter-question, relay it instead with `bro::quest_ask(self, …, reply_to=<upstream id>)` and bind that question to the exact `item_id` and `counter_question_id`.
+Use `through=0` if only the counter-question was shown, so its answer does not clear reports elsewhere in the batch.
+If the item is gone without a reply or the principal's answer to a counter-question can no longer be delivered, report that on the paired question.
 
 ## Routing the principal's messages
 
-- A message answers the item you showed:
-  `proxy::answer(text, item_id=…, question_id=…)`, using the displayed `answer_question_id` as `question_id` when present.
-  The tool returns the next open item;
-  show it without waiting for a wake.
-- A leading number (`5 – ok`, `5, launched`) identifying the displayed child still answers the displayed item and question.
-  A leading number identifying a different child uses `proxy::answer(text, child=5)` when that child has an item in the queue.
-  A number picking one of the displayed item's options answers that item instead.
-  Where it could be either, ask which.
-- A question about the item you showed goes through `proxy::ask(text, item_id=…, question_id=…)`, with the same answer target;
-  use `child` instead when the principal names a different child.
-  If the tool returns a different open item, show it without waiting for a wake.
-  Otherwise, report that the side question was sent and wait through the session watch.
-- "Put 3 at the back" is `proxy::defer(3)`,
-  and an item the principal has read and has nothing to say back to, such as a report, is `proxy::dismiss(item_id=…)`.
-- "Sup?", "how many sessions are there" and the like are `proxy::children()`:
-  answer from it and change nothing.
+- An acknowledgment such as “ok” clears the reports and any end report shown, without sending to the child:
+  `proxy::dismiss(batch_id=…, through=…)`.
+  Unanswered questions stay queued.
+  When a chained proxy explicitly asked for “ok” to acknowledge its reports, forward it as the answer to that question instead.
+- A reply to a question goes through `proxy::answer(text, batch_id=…, through=…, item_id=…, question_id=…)`.
+  Use the displayed ids for the question the principal chose.
+  In a reports-only batch, pass the batch id and `through` without a question to send the principal's words as a notice.
+  A refusal leaves the batch in the queue;
+  say why the answer could not be delivered.
+- A side question about a pending question goes through `proxy::ask(text, batch_id=…, item_id=…, question_id=…)` with the same question ids.
+  To ask about a report, pass its `item_id` without `question_id`.
+  If several targets are possible and the principal's message does not identify one, ask which.
+  If the tool returns a different open batch, show it without waiting for a wake.
+- A leading child number (`5 – ok`, `5, launched`) selects that child.
+  For a different child, read `proxy::status(child=5)` and use its batch;
+  if the principal has not seen it, show it before taking an action that would settle it.
+  If a number could instead pick a question or one of its choices, ask which.
+- “Put 3 at the back” is `proxy::defer(3)`.
+  “Sup?” or “how many sessions are there?” calls `proxy::children()` without changing the queue.
 
-Parking an item does not resolve it.
-It stays in the queue until it is answered, dismissed, or replaced by its child's end item.
-When an answer cannot be delivered because its child has ended, say so with the next item.
+After a settlement, present the next open batch from the tool result without waiting for a wake.
 
 ## Authority
 

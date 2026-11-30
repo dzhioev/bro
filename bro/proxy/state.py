@@ -1,6 +1,5 @@
-"""The proxy queue's state: the tracked children, the unresolved items in queue
-order, and the journal events already applied, in one JSON file both the handler
-and the tools change under one lock."""
+"""The tracked children, their queued batches and applied journal events,
+persisted under one lock."""
 
 import contextlib
 import dataclasses
@@ -16,7 +15,7 @@ from bro.quest import read_chat_payload
 from bro.watch_handlers import STATUS_FILENAME
 
 ItemKind = Literal['question', 'notice', 'reply', 'end']
-Wake = Literal['open', 'reply']
+Wake = Literal['open', 'updated', 'reply']
 # an ended child's outcome, as its end event carries it, and the text the end item shows
 OutcomeReader = Callable[[dict[str, Any]], tuple[str, str]]
 
@@ -37,46 +36,58 @@ class SideQuestion:
   text: str
   reply: Optional[str] = None
   counter_question_id: Optional[str] = None
-  # the journal sequence the counter-question arrived at
-  counter_seq: Optional[int] = None
   counter_answered: bool = False
 
 
 @dataclass
 class Item:
   id: int
-  child: int
+  revision: int
+  position: int
   kind: ItemKind
   text: str
-  # the child's question a question item replies to
   question_id: Optional[str] = None
   side_questions: list[SideQuestion] = field(default_factory=list)
-  # an end item's record of the unresolved items it replaced
   replaced: list['Item'] = field(default_factory=list)
-  parked: bool = False
   original_answered: bool = False
 
-  def open_counter_question(self) -> Optional[SideQuestion]:
-    """the latest-arrived counter-question still waiting for an answer, which
-    `answer` replies to before the item itself."""
-    waiting = [
-      side
-      for side in self.side_questions
-      if side.counter_question_id is not None and not side.counter_answered
-    ]
-    return max(waiting, key=lambda side: side.counter_seq or 0, default=None)
+  def pending_original(self) -> Optional[str]:
+    return None if self.original_answered else self.question_id
 
-  def counter_for(self, question_id: Optional[str], *, bound: bool) -> Optional[SideQuestion]:
-    if not bound:
-      return self.open_counter_question()
-    if question_id is None or question_id == self.question_id:
-      if self.original_answered:
-        raise ProxyError(f'item {self.id} has already been answered')
-      return None
+  def questions(self) -> list[tuple[str, Optional[SideQuestion]]]:
+    questions: list[tuple[str, Optional[SideQuestion]]] = []
+    if (original := self.pending_original()) is not None:
+      questions.append((original, None))
     for side in self.side_questions:
-      if side.counter_question_id == question_id and not side.counter_answered:
-        return side
-    raise ProxyError(f'item {self.id} has no unanswered counter-question {question_id}')
+      if side.counter_question_id is not None and not side.counter_answered:
+        questions.append((side.counter_question_id, side))
+    return questions
+
+
+@dataclass
+class Batch:
+  id: int
+  child: int
+  items: list[Item]
+  parked: bool = False
+
+  @property
+  def position(self) -> int:
+    return self.items[0].position
+
+  def move(self, position: int) -> None:
+    for item in self.items:
+      item.position = position
+
+  def questions(self) -> list[tuple[Item, str, Optional[SideQuestion]]]:
+    return [
+      (item, question_id, counter)
+      for item in self.items
+      for question_id, counter in item.questions()
+    ]
+
+  def waiting_for_side_reply(self) -> bool:
+    return any(side.reply is None for item in self.items for side in item.side_questions)
 
 
 @dataclass
@@ -96,13 +107,9 @@ class Child:
 @dataclass
 class Queue:
   children: list[Child] = field(default_factory=list)
-  # the unresolved items, in queue order: the first unparked item is open
-  items: list[Item] = field(default_factory=list)
-  next_item_id: int = 1
-  # `<mission>:<journal sequence>` of every event already applied
+  batches: list[Batch] = field(default_factory=list)
+  next_revision: int = 1
   applied: list[str] = field(default_factory=list)
-
-  # --- reads -------------------------------------------------------------------
 
   def child(self, number: int) -> Child:
     for child in self.children:
@@ -116,50 +123,42 @@ class Queue:
         return child
     return None
 
-  def open_item(self) -> Optional[Item]:
-    return next((item for item in self.items if not item.parked), None)
-
-  def item_for(self, child: Optional[int], *, item_id: Optional[int] = None) -> Item:
-    if item_id is not None:
-      if child is not None:
-        raise ProxyError('select an item by item_id or child, not both')
-      item = self.item_by_id(item_id)
-      if item is None:
-        raise ProxyError(f'item {item_id} is no longer in the queue')
-      return item
-    if child is None:
-      item = self.open_item()
-      if item is None:
-        raise ProxyError('there is no open item' if self.items else 'the queue is empty')
-      return item
-    self.child(child)
-    for item in self.items:
-      if item.child == child:
-        return item
-    raise ProxyError(f'child ({child}) has no item in the queue')
-
-  def item_by_id(self, item_id: int) -> Optional[Item]:
-    for item in self.items:
-      if item.id == item_id:
-        return item
-    return None
-
-  def replaced_item_by_id(self, item_id: int) -> Optional[Item]:
-    return next(
-      (replaced for item in self.items for replaced in item.replaced if replaced.id == item_id),
-      None,
+  def open_batch(self) -> Optional[Batch]:
+    return min(
+      (batch for batch in self.batches if not batch.parked),
+      key=lambda batch: batch.position,
+      default=None,
     )
 
-  def _side_question(self, child: Child, question_id: str) -> Optional[tuple[Item, SideQuestion]]:
-    for item in self.items:
-      if item.child != child.number:
-        continue
-      for side in item.side_questions:
-        if side.question_id == question_id:
-          return item, side
-    return None
+  def batch_for_child(self, child: int) -> Optional[Batch]:
+    return next((batch for batch in self.batches if batch.child == child), None)
 
-  # --- changes -----------------------------------------------------------------
+  def batch_for(self, child: Optional[int], batch_id: Optional[int]) -> Batch:
+    if batch_id is not None:
+      if child is not None:
+        raise ProxyError('select a batch by batch_id or child, not both')
+      for batch in self.batches:
+        if batch.id == batch_id:
+          return batch
+      raise ProxyError(f'batch {batch_id} is no longer in the queue')
+    if child is not None:
+      self.child(child)
+      batch = self.batch_for_child(child)
+      if batch is None:
+        raise ProxyError(f'child ({child}) has no batch in the queue')
+      return batch
+    batch = self.open_batch()
+    if batch is None:
+      raise ProxyError('there is no open batch' if self.batches else 'the queue is empty')
+    return batch
+
+  def find_item(self, item_id: int, *, replaced: bool = False) -> Optional[tuple[Batch, Item]]:
+    for batch in self.batches:
+      for item in batch.items:
+        for candidate in item.replaced if replaced else (item,):
+          if candidate.id == item_id:
+            return batch, candidate
+    return None
 
   def track(self, quest_id: str, label: str, url: Optional[str]) -> Child:
     if self.child_of_quest(quest_id) is not None:
@@ -168,22 +167,39 @@ class Queue:
     self.children.append(child)
     return child
 
-  def _enqueue(self, child: Child, kind: ItemKind, text: str, **fields: Any) -> Item:
-    item = Item(self.next_item_id, child.number, kind, text, **fields)
-    self.next_item_id += 1
-    self.items.append(item)
-    return item
+  def _revision(self) -> int:
+    revision = self.next_revision
+    self.next_revision += 1
+    return revision
 
-  def resolve(self, item_id: int) -> None:
-    self.items = [item for item in self.items if item.id != item_id]
+  def _new_item(self, kind: ItemKind, text: str, **fields: Any) -> Item:
+    revision = self._revision()
+    return Item(revision, revision, revision, kind, text, **fields)
+
+  def _enqueue(self, child: Child, kind: ItemKind, text: str, **fields: Any) -> None:
+    item = self._new_item(kind, text, **fields)
+    batch = self.batch_for_child(child.number)
+    if batch is None:
+      self.batches.append(Batch(item.id, child.number, [item]))
+    else:
+      batch.items.append(item)
+
+  def settle(self, batch: Batch, through: Optional[int]) -> list[Item]:
+    removed, kept = [], []
+    for item in batch.items:
+      if (through is None or item.revision <= through) and not item.questions():
+        removed.append(item)
+      else:
+        kept.append(item)
+    batch.items = kept
+    if not batch.items:
+      self.batches.remove(batch)
+    elif batch.parked and not batch.waiting_for_side_reply():
+      batch.parked = False
+    return removed
 
   def defer(self, child: int) -> None:
-    """move all of a child's unresolved items behind every other queued item (R5)."""
-    self.child(child)
-    deferred = [item for item in self.items if item.child == child]
-    if len(deferred) == 0:
-      raise ProxyError(f'child ({child}) has no item in the queue')
-    self.items = [item for item in self.items if item.child != child] + deferred
+    self.batch_for(child, None).move(self._revision())
 
   def apply(
     self,
@@ -192,9 +208,6 @@ class Queue:
     import_only: bool = False,
     outcome_of: Optional[OutcomeReader] = None,
   ) -> Optional[Wake]:
-    """Apply one journal event of a tracked child (R1), once (R6), and return the
-    wake it causes: `reply` when a side question's reply joins and opens its
-    item, `open` when another item becomes open."""
     mission = event['mission']
     child = self.child_of_quest(mission)
     if child is None:
@@ -205,7 +218,7 @@ class Queue:
     if key in self.applied or (not import_only and event['seq'] <= child.tracked_through):
       return None
     self.applied.append(key)
-    before = self.open_item()
+    before = self.open_batch()
     joined_reply = False
     if event['transition'] == 'ended':
       if outcome_of is None:
@@ -218,8 +231,11 @@ class Queue:
       return None
     if joined_reply:
       return 'reply'
-    if self.open_item() is not before:
+    after = self.open_batch()
+    if after is not before:
       return 'open'
+    if after is not None and after.child == child.number and event.get('role') != 'memo':
+      return 'updated'
     return None
 
   def _apply_message(self, child: Child, event: dict[str, Any]) -> bool:
@@ -238,78 +254,68 @@ class Queue:
     if role == 'question' and not isinstance(question_id, str):
       raise ProxyError('a question event carried no id')
     reply_to = event.get('reply_to')
-    asked = None if reply_to is None else self._side_question(child, reply_to)
-    if asked is None:
-      self._enqueue(child, role, text, question_id=question_id)
-      return False
-
-    item, side = asked
-    side.reply = text
-    if question_id is not None:
-      side.counter_question_id = question_id
-      side.counter_seq = event['seq']
-    item.parked = False
-    self.items.remove(item)
-    self.items.insert(0, item)
-    return True
+    batch = self.batch_for_child(child.number)
+    if batch is not None and reply_to is not None:
+      for item in batch.items:
+        for side in item.side_questions:
+          if side.question_id != reply_to:
+            continue
+          side.reply = text
+          if question_id is not None:
+            side.counter_question_id = question_id
+          item.revision = self._revision()
+          batch.parked = False
+          batch.move(-item.revision)
+          return True
+    self._enqueue(child, role, text, question_id=question_id)
+    return False
 
   def _apply_end(self, child: Child, text: str) -> None:
-    positions = [index for index, item in enumerate(self.items) if item.child == child.number]
-    replaced = [self.items[index] for index in positions]
-    end = Item(
-      self.next_item_id,
-      child.number,
-      'end',
-      text,
-      replaced=replaced,
-    )
-    self.next_item_id += 1
-    self.items = [item for item in self.items if item.child != child.number]
-    # Surface an end that strands an outstanding side question even with another item open.
-    if any(side.reply is None for item in replaced for side in item.side_questions):
-      position = 0
-    else:
-      position = positions[0] if positions else len(self.items)
-    self.items.insert(position, end)
+    batch = self.batch_for_child(child.number)
+    if batch is None:
+      self._enqueue(child, 'end', text)
+      return
+    # An end that strands a side question must wake the proxy relaying it.
+    end = self._new_item('end', text, replaced=batch.items)
+    end.position = -end.revision if batch.waiting_for_side_reply() else batch.position
+    batch.items = [end]
+    batch.parked = False
 
-  def record_side_question(self, item_id: int, question_id: str, text: str) -> None:
-    item = self.item_for(None, item_id=item_id)
-    item.side_questions.append(SideQuestion(question_id, text))
-    item.parked = True
-
-  # --- views -------------------------------------------------------------------
-
-  def item_view(self, item: Item) -> dict[str, Any]:
-    child = self.child(item.child)
+  def batch_view(self, batch: Batch) -> dict[str, Any]:
+    child = self.child(batch.child)
     view: dict[str, Any] = {
-      'item_id': item.id,
+      'batch_id': batch.id,
       'child': child.number,
       'label': child.label,
-      'kind': item.kind,
-      'text': item.text,
+      'parked': batch.parked,
+      'through': max(item.revision for item in batch.items),
+      'items': [item_view(item) for item in batch.items],
+      'questions': [
+        {'number': number, 'item_id': item.id, 'question_id': question_id}
+        for number, (item, question_id, _) in enumerate(batch.questions(), start=1)
+      ],
     }
     if child.url is not None:
       view['url'] = child.url
-    if item.parked:
-      view['parked'] = True
-    target = item.open_counter_question()
-    answer_question_id = item.question_id if target is None else target.counter_question_id
-    if answer_question_id is not None:
-      view['answer_question_id'] = answer_question_id
-    if len(item.side_questions) > 0:
-      view['side_questions'] = [
-        _side_view(side, receives_the_answer=side is target) for side in item.side_questions
-      ]
-    if len(item.replaced) > 0:
-      view['replaced'] = [{'kind': prior.kind, 'text': prior.text} for prior in item.replaced]
     return view
 
   def status_view(self) -> dict[str, Any]:
-    item = self.open_item()
+    batch = self.open_batch()
     return {
-      'open': None if item is None else self.item_view(item),
-      'queue_size': len(self.items),
+      'open': None if batch is None else self.batch_view(batch),
+      'queue_size': len(self.batches),
     }
+
+
+def item_view(item: Item) -> dict[str, Any]:
+  view: dict[str, Any] = {'item_id': item.id, 'kind': item.kind, 'text': item.text}
+  if item.question_id is not None:
+    view['question_id'] = item.question_id
+  if item.side_questions:
+    view['side_questions'] = [_side_view(side) for side in item.side_questions]
+  if item.replaced:
+    view['replaced'] = [{'kind': prior.kind, 'text': prior.text} for prior in item.replaced]
+  return view
 
 
 def caught(event: dict[str, Any]) -> bool:
@@ -319,15 +325,13 @@ def caught(event: dict[str, Any]) -> bool:
   return (transition == 'message' and event.get('from') == 'worker') or transition == 'ended'
 
 
-def _side_view(side: SideQuestion, *, receives_the_answer: bool) -> dict[str, Any]:
+def _side_view(side: SideQuestion) -> dict[str, Any]:
   view: dict[str, Any] = {'question_id': side.question_id, 'question': side.text}
   if side.reply is not None:
     view['reply'] = side.reply
   if side.counter_question_id is not None:
     view['counter_question_id'] = side.counter_question_id
     view['answered'] = side.counter_answered
-  if receives_the_answer:
-    view['receives_the_answer'] = True
   return view
 
 
@@ -344,8 +348,11 @@ def _decoded_item(raw: dict[str, Any]) -> Item:
 def _decoded(raw: dict[str, Any]) -> Queue:
   return Queue(
     children=[Child(**child) for child in raw['children']],
-    items=[_decoded_item(item) for item in raw['items']],
-    next_item_id=raw['next_item_id'],
+    batches=[
+      Batch(**{**batch, 'items': [_decoded_item(item) for item in batch['items']]})
+      for batch in raw['batches']
+    ],
+    next_revision=raw['next_revision'],
     applied=raw['applied'],
   )
 
@@ -378,7 +385,7 @@ class QueueFile:
   def _write(self, queue: Queue) -> None:
     for name, text in (
       (_STATE_FILENAME, json.dumps(dataclasses.asdict(queue), ensure_ascii=False)),
-      (STATUS_FILENAME, '' if len(queue.items) == 0 else f'proxy: {len(queue.items)} queued'),
+      (STATUS_FILENAME, '' if not queue.batches else f'proxy: {len(queue.batches)} queued'),
     ):
       path = self.directory / name
       staging = path.with_name(f'{path.name}.{os.getpid()}.tmp')

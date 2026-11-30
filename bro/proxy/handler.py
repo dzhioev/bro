@@ -1,6 +1,6 @@
 """The `proxy` session watch handler: it stops the chat and end events of
 tracked children, applies them to the queue, and wakes the session only when the
-open item changed or gained a reply."""
+open batch changes."""
 
 from pathlib import Path
 from typing import Any
@@ -43,13 +43,12 @@ class Handler:
       return Verdict()
     with self._file.changing() as queue:
       wake = queue.apply(event, outcome_of=outcome_of)
-      item = queue.open_item()
+      batch = queue.open_batch()
     if wake is None:
       return Verdict(stop=True)
-    assert item is not None
-    text = (
-      f'proxy: ({item.child}) is open' if wake == 'open' else f'proxy: ({item.child}) has a reply'
-    )
+    assert batch is not None
+    change = {'open': 'is open', 'reply': 'has a reply', 'updated': 'was updated'}[wake]
+    text = f'proxy: ({batch.child}) {change}'
     return Verdict((WatchLine(text, wakes=True),), stop=True)
 
 
