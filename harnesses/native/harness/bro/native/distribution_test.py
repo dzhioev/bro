@@ -192,10 +192,21 @@ def test_trail_formats_register_from_their_own_distributions(wheels):
   }
 
 
-def test_native_format_ships_only_its_own_package(wheel_files):
+def test_trail_projectors_register_from_their_own_distributions(wheels):
+  assert not _entry_points(wheels['bro']).has_section('bro.trail_projectors')
+  assert dict(_entry_points(wheels['bro-native-trails'])['bro.trail_projectors']) == {
+    'bro': 'bro.native_trails.projector:BRO_PROJECTOR',
+  }
+  assert dict(_entry_points(wheels['bro-claude-trails'])['bro.trail_projectors']) == {
+    'claude': 'bro.claude_trails.projector:CLAUDE_PROJECTOR',
+  }
+
+
+def test_native_trails_wheel_contains_only_its_own_package(wheel_files):
   assert wheel_files['bro-native-trails'] == {
     'bro/native_trails/__init__.py',
     'bro/native_trails/format.py',
+    'bro/native_trails/projector.py',
   }
   assert not any(path.startswith('bro/native_trails/') for path in wheel_files['bro'])
 
@@ -430,11 +441,12 @@ def test_claude_harness_wheel_contains_only_its_package_and_assets(wheel_files):
   assert not any(path.endswith('.test.ts') for path in files)
 
 
-def test_claude_format_wheel_contains_only_its_own_package(wheel_files):
+def test_claude_trails_wheel_contains_only_its_own_package(wheel_files):
   assert wheel_files['bro-claude-trails'] == {
     'bro/claude_trails/__init__.py',
     'bro/claude_trails/format.py',
     'bro/claude_trails/lineage.py',
+    'bro/claude_trails/projector.py',
   }
 
 

@@ -6,6 +6,13 @@ the `trails` credential selects its concrete backend, and a process without that
 
 `legacy/` holds the store generation being retired.
 
+## Record scheme
+
+- `model.py` owns the start, stored and served documents, and record and tool digests.
+  `validate_exported_header` reads an import's input without accepting a served inference or index.
+- `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
+  An index has one stamp for the whole trail.
+
 ## Architecture
 
 ```text
@@ -135,7 +142,7 @@ bro · claude recorders                     readers
   Writers cannot mutate an edge;
   the Dynamo operator can repair one through manifested `relink`, and audits detect copied records across trails.
 - Bro tool schemas are content-addressed and referenced by `tools_sha256` on a row;
-  `model.tools_sha256` is the canonical digest helper.
+  `legacy/model.py` owns its digest.
 
 Writer-reported outcomes use `end.reason`.
 Absence of a writer verdict is represented as `end.inference = unreported`, not as a failure verdict.
