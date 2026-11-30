@@ -8,7 +8,7 @@ Starts a child per unit of work and tracks each in the proxy queue the session w
 shows the principal one child’s queued messages at a time, and passes the principal's words back, deciding nothing for the principal.
 The principal is the human in a root session's chat, or a summoned session's summoner, so proxies chain.
 
-version: 2.0.0
+version: 2.1.0
 ---
 
 # Proxy
@@ -42,9 +42,10 @@ The summon mechanics and failure modes are [[ask]]'s.
 Summon each child with talk `owner.say`, `owner.question`, `worker.say` and `worker.question`, hold `attended`, and timeout `none`.
 Its prompt carries the unit and says:
 
-- its principal is reached only through questions on this quest;
-- every decision its procedure would take from a human, approvals included, comes as a question on this quest, and it waits for the reply;
-- this session answers only with the principal's words;
+- its principal, the user when this session's principal is the human in its chat, is reached only through questions on this quest;
+- when its procedure would ask a human for a decision, approvals included, it asks on this quest and waits for the reply;
+  evidence its procedure accepts without asking, such as the principal's approving review, needs no question;
+- this session answers only with the principal's words, so a decision in a reply, an approval included, is the principal's and never this session's;
 - corrections may come as notices, to act on at once.
 
 Whatever the request says about how a particular procedure takes its approvals goes into the prompt as the principal wrote it.
