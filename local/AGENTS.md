@@ -46,6 +46,7 @@ Run `sync-scripts --project local` after adding or removing a CLI, and build the
   `unit` (the pytest roster, run in parallel),
   `sandbox` (a separate roster for tests needing a confining Linux kernel, run in parallel, and on native x86_64 and arm64 CI runners;
   it probes the protections in a child, reports `skipped` with the reason when unavailable locally, and fails instead when `GITHUB_ACTIONS` is set),
+  `postgres` (one wheel-backed PostgreSQL cluster per worker, skipped on startup failure locally and failed on CI),
   `benchmark` and `cdk` (one per project outside the workspace, `benchmark/` and `oops/cdk/`: each syncs the project's own `.venv` and runs pyright and pytest inside it, since the workspace venv cannot import the project at all),
   the opt-in `llm` and `conformance` (live-LLM probes, each run only when `--only` names the stage, since they spend real tokens),
   and the host-only `docker` (the trails-server image's recording and startup checks, the container entrypoint's postconditions, and the launch path from a cold image tag),
@@ -69,6 +70,7 @@ Run `sync-scripts --project local` after adding or removing a CLI, and build the
   a project's stage is skipped whole unless the change reaches something that project imports or edits any project's metadata;
   `sandbox` runs its whole roster for a change under `bro/files/` or `filetypes/` or to the gate or its workflow, because providers and workers are loaded by name,
   and otherwise only the roster modules the change reaches, dropping the stage when it reaches none;
+  `postgres` runs its whole roster when selected;
   and `types` is never narrowed, since pyright loads the dependency closure whatever file list it is given, so a shorter list hides errors instead of skipping work.
   It leaves the host-only stages to CI whatever the diff, since they launch real containers and whole `ride` sessions, which the import graph cannot narrow;
   `--only` naming one of them beside `--changed` is a usage error.
