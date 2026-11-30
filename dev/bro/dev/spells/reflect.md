@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.6.0
+version: 3.7.0
 ---
 
 # Reflect
@@ -150,6 +150,8 @@ for scope, the class declaration when every run of that bro needs it, the instal
 
 For each finding, write the edit itself, not a theme:
 the wording, the declaration entry, or the grant to add, change, or delete, and where it goes.
+Word it for the kind of situation, not for the incident that exposed it:
+a detail of the reflected run enters the wording only as an example the rule cannot be read without.
 Read the current text first and write the edit against it
 — the reading was against the version in force, and where the current file has moved on since the run, a finding it already covers is closed rather than fixed twice;
 without file access, specify the edit precisely enough that a dev session can apply it unseen:
