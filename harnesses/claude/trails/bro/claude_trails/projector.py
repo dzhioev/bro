@@ -1,0 +1,189 @@
+"""Projection of version 1 Claude Code transcript records."""
+
+from typing import Any
+
+from bro.trails.model import Declared, Fold, RowEntry
+from bro.trails.projectors import (
+  Message,
+  Projector,
+  add_usage,
+  count_kind,
+  decode_response,
+  llm_messages,
+  message,
+  parse_record,
+  raw_message,
+  serializable_messages,
+)
+
+_TASK_NOTIFICATION = 'task-notification'
+
+
+def _parse(record: str) -> dict[str, Any] | None:
+  line = parse_record(record)
+  if line is None or not isinstance(line.get('type'), str):
+    return None
+  at = line.get('timestamp')
+  if at is not None and not isinstance(at, str):
+    return None
+  kind = line['type']
+  if kind in ('user', 'assistant'):
+    if not isinstance(line.get('message'), dict):
+      return None
+  if kind == 'attachment':
+    attachment = line.get('attachment')
+    if not isinstance(attachment, dict) or not isinstance(attachment.get('type'), str):
+      return None
+  if kind == 'ai-title' and 'aiTitle' in line and not isinstance(line['aiTitle'], str):
+    return None
+  return line
+
+
+def _tool_results_only(content: Any) -> bool:
+  return isinstance(content, list) and all(
+    isinstance(block, dict) and block.get('type') == 'tool_result' for block in content
+  )
+
+
+def _fold(index: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
+  line = _parse(record)
+  if line is None:
+    return index, {'ts': None, 'kind': None}
+  kind = line['type']
+  entry: RowEntry = {'ts': line.get('timestamp'), 'kind': kind}
+  turn = (
+    kind == 'user'
+    and line.get('isMeta') is not True
+    and not _tool_results_only(line['message'].get('content'))
+  )
+  if kind == 'assistant' and line.get('isApiErrorMessage') is not True:
+    response = line['message']
+    usage = response.get('usage')
+    model = response.get('model')
+    message_id = response.get('id')
+    if isinstance(usage, dict) and model != '<synthetic>':
+      last_billed = index.get('state', {}).get('last_billed')
+      if not isinstance(message_id, str) or message_id != last_billed:
+        updated = add_usage(index, model if isinstance(model, str) else 'unknown', usage)
+        if updated is None:
+          return index, {'ts': None, 'kind': None}
+        index = updated
+        entry['usage'] = usage
+        if isinstance(message_id, str):
+          index = {**index, 'state': {'last_billed': message_id}}
+  if kind == 'ai-title' and 'subject' not in index and line.get('aiTitle'):
+    index = {**index, 'subject': line['aiTitle']}
+  return count_kind(index, kind, turn=turn), entry
+
+
+def _assistant_messages(step: int, entry: RowEntry, record: str, line: dict) -> list[Message]:
+  response = line['message']
+  if line.get('isApiErrorMessage') is True:
+    return [message(step, entry, 'error', content=response.get('content'))]
+  if not isinstance(response.get('usage'), dict) or response.get('model') == '<synthetic>':
+    return raw_message(step, record, entry)
+  decoded = decode_response('messages', response)
+  if decoded is None:
+    return raw_message(step, record, entry)
+  return llm_messages(step, entry, decoded, usage=entry.get('usage'))
+
+
+def _origin_kind(value: Any) -> str | None:
+  kind = value.get('kind') if isinstance(value, dict) else None
+  return kind if isinstance(kind, str) else None
+
+
+def _user_messages(step: int, entry: RowEntry, line: dict) -> list[Message]:
+  content = line['message'].get('content')
+  if _tool_results_only(content):
+    return [
+      message(
+        step,
+        entry,
+        'tool_result',
+        index,
+        call_id=block.get('tool_use_id'),
+        content=block.get('content'),
+        is_error=block.get('is_error', False),
+      )
+      for index, block in enumerate(content)
+    ]
+  if _origin_kind(line.get('origin')) == _TASK_NOTIFICATION:
+    return [message(step, entry, 'notification', content=content, event=_TASK_NOTIFICATION)]
+  return [
+    message(
+      step,
+      entry,
+      'user_input',
+      content=content,
+      isMeta=line.get('isMeta', False),
+      isSidechain=line.get('isSidechain', False),
+      interrupted='interruptedMessageId' in line,
+    )
+  ]
+
+
+def _attachment_message(step: int, entry: RowEntry, line: dict) -> Message:
+  attachment = line['attachment']
+  kind = attachment['type']
+  if kind != 'queued_command':
+    payload = {key: value for key, value in attachment.items() if key != 'type'}
+    return message(step, entry, 'notification', content=payload, event=kind)
+  origin = _origin_kind(attachment.get('origin'))
+  if origin == _TASK_NOTIFICATION or (
+    origin is None and attachment.get('commandMode') == _TASK_NOTIFICATION
+  ):
+    return message(
+      step, entry, 'notification', content=attachment.get('prompt'), event=_TASK_NOTIFICATION
+    )
+  return message(
+    step,
+    entry,
+    'user_input',
+    content=attachment.get('prompt'),
+    isMeta=attachment.get('isMeta') is True,
+    isSidechain=line.get('isSidechain', False),
+    interrupted=False,
+  )
+
+
+@serializable_messages
+def _messages(step: int, record: str, entry: RowEntry) -> list[Message]:
+  line = _parse(record)
+  if line is not None and entry['kind'] is not None:
+    kind = line['type']
+    if kind == 'assistant':
+      return _assistant_messages(step, entry, record, line)
+    if kind == 'user':
+      return _user_messages(step, entry, line)
+    if kind == 'attachment':
+      return [_attachment_message(step, entry, line)]
+  return raw_message(step, record, entry)
+
+
+def _owner(header: Declared) -> str | None:
+  workspace = header['run'].get('location', {}).get('workspace')
+  return workspace if isinstance(workspace, str) else None
+
+
+CLAUDE_PROJECTOR = Projector(
+  format='claude',
+  revision=1,
+  versions=frozenset({1}),
+  fold=_fold,
+  messages=_messages,
+  message_types=frozenset(
+    {
+      'user_input',
+      'notification',
+      'llm_call',
+      'reasoning',
+      'assistant',
+      'tool_call',
+      'tool_result',
+      'error',
+      'harness_event',
+    }
+  ),
+  owner=_owner,
+)

@@ -13,6 +13,9 @@ dependencies = ["bro", "bro-wire-messages"]
 [project.entry-points."bro.trail_formats"]
 claude = "bro.claude_trails.format:CLAUDE_FORMAT"
 
+[project.entry-points."bro.trail_projectors"]
+claude = "bro.claude_trails.projector:CLAUDE_PROJECTOR"
+
 [tool.uv.sources]
 bro = { workspace = true }
 bro-wire-messages = { workspace = true }

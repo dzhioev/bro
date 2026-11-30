@@ -5,6 +5,9 @@ It owns the transcript envelope, classification, header fields, lineage and proj
 It depends on core and `bro-wire-messages`; reading trails needs no harness or provider SDK.
 The package `__init__.py` stays empty.
 
+`bro/claude_trails/projector.py` folds and projects the transcript lines through the `bro.trail_projectors` entry for `claude`.
+Its row entry marks whether the row billed a response, even if the same response spans several lines.
+
 Formatting, linting, typing and the test gate belong to the repository root.
 Build with `uv build --package bro-claude-trails`.
 
