@@ -1350,7 +1350,7 @@ Any time before the window, without freezing and with sessions recording as usua
 
 1. `trails snapshot --all`, `trails convert`, and a reading of the report.
 2. `trails import` of the converted directory into PostgreSQL through `/v2`, and `trails check` against it (§12.3, steps 4 and 5).
-3. Sample reads through `/v2`, with the `rewind` of the clients landing's integration branch and an administering token, which `/v2` serves before the cutover.
+3. Sample reads through `/v2`, which serves reads before the cutover, with the `rewind` of the clients landing's integration branch.
 4. `trails reset`.
 
 The rehearsal runs every command of the window but the three that change the state, over the whole store, and gives the window's duration.
