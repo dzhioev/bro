@@ -846,12 +846,14 @@ CREATE TABLE row_index (
 
 - A schema revision is a file `bro/trails/server/schema/NNNN_<name>.sql` whose number is its revision.
   Its first line declares its **floor**, the oldest revision whose server still works against the schema once it is applied.
-- The database keeps `schema_revisions (revision integer PRIMARY KEY, floor integer NOT NULL, applied_at timestamptz NOT NULL)`.
-- Opening a `PostgresStore` whose newest file is N against a database whose newest recorded revision is R:
+- The database keeps `schema_revisions (revision integer PRIMARY KEY, floor integer NOT NULL, applied_at timestamptz NOT NULL)`, the **ledger**.
+  A database without a ledger, or with an empty one, is at revision 0.
+- Opening a `PostgresStore` takes a transaction-scoped advisory lock under one fixed key, and inside that transaction creates the ledger where the database has none and reads its newest revision, R.
+  With N the newest file:
 
   | Case | The store |
   |---|---|
-  | R < N | applies revisions R + 1 to N, in one transaction under a transaction-scoped advisory lock, so that two servers starting together apply each once |
+  | R < N | applies revisions R + 1 to N and records each in the ledger, in that same transaction, so that two servers starting together apply each once |
   | R = N | runs |
   | R > N, and the floor recorded for R is at most N | runs: the newer schema still serves it |
   | R > N, and that floor is above N | refuses to open, naming N, R and the floor |
@@ -861,7 +863,11 @@ CREATE TABLE row_index (
 - A revision runs without the statement timeout of §8.5.
 - The connecting role must be able to create tables in the database's `public` schema.
 
-For example, the image at revision 3 is deployed over one at revision 2, and revision 3 only adds a table, so its floor is 1.
+For example, the two tasks of a first deployment open an empty database together.
+One takes the lock, creates the ledger, finds revision 0, applies revision 1 and commits;
+the other then takes the lock, reads revision 1, and runs.
+
+In another, the image at revision 3 is deployed over one at revision 2, and revision 3 only adds a table, so its floor is 1.
 The deployment fails its health check and is rolled back:
 the revision-2 tasks start against a database at revision 3, whose floor, 1, is not above 2, and run.
 Had revision 3 dropped a column revision 2 reads, its floor would be 3, and the revision-2 tasks would refuse to start, naming 2, 3 and 3.
