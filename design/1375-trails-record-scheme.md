@@ -510,6 +510,7 @@ Input: a trail id, `offset`, `records`, a list of texts, and optionally `tools`,
 - An append is all or nothing:
   no reader sees some of its rows, and a failure leaves none.
 - An append does not look at `end`.
+- An append to a trail that carries an import mark is a collision (§5.5).
 
 An append of no records is therefore the probe a recorder with the record permission alone uses:
 it is answered with the extent when `offset` equals it and with a conflict naming the extent otherwise.
@@ -573,8 +574,11 @@ It needs the administer permission.
    - Any other trail under the id is a collision.
 
    `digest` is the trail digest of the rows the store holds for the trail (§5.7), that of no rows for a new one.
-2. The rows travel through `append` (§5.2), with the trail's tool lists.
-   On a trail that carries an import mark, an append needs the administer permission, leaves `last_alive_at` alone, and refuses rows past the mark's extent.
+2. The rows travel through `import_rows(trail_id, offset, records, tools?)`, which is §5.2's append for a trail that carries an import mark:
+   it follows every rule of §5.2 but leaves `last_alive_at` alone, and it refuses rows past the mark's extent.
+   On a trail without a mark it answers §5.2's duplicate where the rows are stored already, and anything else is a collision.
+   `append` on a trail that carries a mark is a collision too:
+   a recorder never writes into an import, and an import never into a recorded trail.
 3. `seal_import(trail_id, digest)` takes the trail digest of every row the trail was recorded with.
    A trail whose stored rows have another digest is a collision, with or without a mark.
    For a trail without a mark it otherwise answers `{trail_id, extent, duplicate: true}`.
@@ -633,6 +637,7 @@ Two stores hold the same rows of a trail exactly when its extent and trail diges
 
 A client treats a transient error, and any status of 500 or above other than 501, as worth retrying,
 and an invalid request, a denied permission and a collision as final.
+A long route carries an error met after its answer began in its closing object, under the status this table gives (§6).
 
 ## 6. The wire
 
@@ -652,6 +657,7 @@ Bearer tokens and their three independent permissions are unchanged (`bro/trails
 | `POST /v2/trails/{id}/keepalive` | write | keepalive |
 | `GET /v2/tools/{digest}` | read | one tool list |
 | `POST /v2/admin/trails/{id}/import` | admin | begin an import, with `{header}` |
+| `POST /v2/admin/trails/{id}/import/rows` | admin | the import's rows, with `{offset, records, tools?}` |
 | `POST /v2/admin/trails/{id}/import/seal` | admin | seal, with `{digest}` |
 | `DELETE /v2/admin/trails/{id}` | admin | delete |
 | `POST /v2/admin/trails/{id}/reindex`, `POST /v2/admin/reindex` | admin | `reindex`, `reindex_stale` |
@@ -661,7 +667,14 @@ Bearer tokens and their three independent permissions are unchanged (`bro/trails
 - A request body over 1 KiB travels gzip-compressed, and the server compresses a response over 1 KiB for a client that accepts it.
 - The request cap stays 64 MiB;
   an import and both recorders send at most 100 records or 8 MiB in one append, and a larger record travels alone.
-- The routes of `check`, `reindex`, `reindex_stale` and `delete_trail`, and those of the transition's commands (§10.1), stream their answer, with a heartbeat while they work, as today's `check` does.
+- The routes of `check`, `reindex`, `reindex_stale`, `delete_trail`, an import's begin and seal, and the transition's commands (§10.1) are **long routes**:
+  they stream their answer, with a heartbeat while they work.
+  A refusal the server knows before the operation starts, a denied permission or a malformed request, is answered with its plain status.
+  Otherwise a long route answers 200 with a body of line feeds, the heartbeat, closed by exactly one JSON object:
+  `{"result": …}`, the operation's answer, or `{"error": {"status": …, "body": …}}`, the status and the body §5.8 gives the error that ended it.
+  `NetworkStore` reads an error object as it reads a response of that status, with the same error and the same rule for trying again,
+  and a body that ends without its closing object as a transient failure.
+  So a refusal met after the first heartbeat, such as an undo that finds the cutover made final while it waited for the lock, reaches the caller as the refusal it is.
 - `/health` stays an unauthenticated liveness answer that touches no store.
 - `NetworkStore` retries a start, an append, an end and the import requests three times over about 2.6 seconds, and a keepalive once, as today;
   every one of them is safe to send again.
@@ -899,8 +912,8 @@ and no file names the transition any more.
 - A read's attempt to bring an index current (§4.4) has a deadline of 15 seconds,
   which the store measures around the whole attempt:
   a statement timeout bounds neither the projector's work nor an attempt of several statements.
-- `check`, `reindex`, `reindex_stale`, `delete_trail` and a replacing begin (§12.4) can walk a trail of any length,
-  so they run without the statement timeout, and their routes answer through a heartbeat (§6).
+- `check`, `reindex`, `reindex_stale`, `delete_trail`, and an import's begin and seal, which read the digest of every stored row (§5.5), can walk a trail of any length.
+  They run without the statement timeout, and their routes answer through a heartbeat (§6).
 - The server runs store calls on a thread pool of its own, and the store's connection pool holds exactly as many connections,
   so no call waits for a connection.
   The pool validates an idle connection before lending it and replaces connections past a maximum lifetime.
@@ -1011,8 +1024,8 @@ so a command waits for the writes in flight, later writes wait for the command, 
 A write is of one of two kinds:
 
 - **recording** — a start, an append, an end or a keepalive, on either wire, and every other write of `/v1`;
-- **import and administration** — the routes under `/v2/admin`, and an append to a trail that carries an import mark (§5.5).
-  All of them need the administer permission.
+- **import and administration** — the routes under `/v2/admin`, the import's rows among them (§5.5, §6).
+  All of them need the administer permission, and none needs another.
 
 | Request | `serving` is `legacy` | `serving` is `postgres` |
 |---|---|---|
@@ -1155,8 +1168,12 @@ It fails on a trail whose rows are fewer than its header counts.
 It writes `inventory.json` and, in the earlier local layout, the trails (`trails/<id>/header.json`, `steps.jsonl`, `trails/tools/`),
 validating nothing else, a trail at a time and without holding a trail in memory.
 `--jobs N` copies N trails at once.
-A snapshot that was interrupted is run again:
-it takes the inventory anew and skips the trails it completed.
+A snapshot that was interrupted is run again into the same directory.
+It takes the inventory anew and reads every trail's header again.
+It skips a trail only where that header is, byte for byte, the one it holds beside the trail's completed rows:
+every write to a trail changes its header, its `last_alive_at` at the least, so an equal header means the rows it counted are still all the trail has.
+It copies any other trail again, and removes a trail the inventory no longer names.
+So a directory begun under one freeze, or in a rehearsal, and finished under another holds the legacy store as the last run found it.
 
 Today's `trails export` cannot make this copy:
 it imports into a local store, whose validation refuses about 290 of the stored trails (§22).
@@ -1585,7 +1602,8 @@ What they stand on:
   each row of §10.1's table;
   the refusals of §10.4's requirements, the undo refused after the first unfreeze among them;
   a recording write refused while the store is frozen and before the cutover under a token that also administers, and an import's writes accepted;
-  a snapshot that takes from the inventory a trail the listing does not show;
+  a snapshot that takes from the inventory a trail the listing does not show,
+  and one resumed after a trail gained rows, which copies that trail again;
   a pass of the sweep that does nothing while the store is frozen and after the cutover;
   a cutover that loads the transition file, and an undo that empties its tables;
   the adapter's mapping, with a repeated start across the cutover answered by its digest;
@@ -1601,7 +1619,9 @@ What they stand on:
 - **Recorder tests** drive both recorders against the local store and a loopback server:
   the start request of §13.1, appended texts equal to the file's lines, a backlog sent as bounded appends, and a trail settled across two lifetimes.
   A publisher test interleaves a transcript's response with a subagent's and counts each once.
-- **Server tests** cover each route's permission, the 501 answer with its body, the 503 answers, and gzip in both directions.
+- **Server tests** cover each route's permission, an import run under a token that administers and does not write,
+  the 501 answer with its body, the 503 answers, gzip in both directions,
+  and a long route's refusal met after its first heartbeat, read by `NetworkStore` as that refusal.
 - **CDK tests** assert the cluster's properties, the security group rule, the grant, the custom resource's statements, its trigger and the service's dependency on it, the backup plan and both configuration parameters.
 - **The image check** records and projects through the image over `/v2` against a PostgreSQL container, with cases for both record formats,
   and a start with a declared projector removed fails naming it.
@@ -1767,7 +1787,7 @@ The owner approved them with the written file on 2026-11-29.
 - Bodies over 1 KiB are compressed, in both directions (§6).
 - "No projector" answers 501 with the format and version (§5.8).
 - A page answers `last` where it answers `through` today, since `through` is the index stamp's (§5.4).
-- The import: its mark, rows through the ordinary append, the seal's checks, and the fork parent as the only trail required (§5.5).
+- The import: its mark, rows by the append's rules, the seal's checks, and the fork parent as the only trail required (§5.5).
 - The trail digest (§5.7).
 - The store directory: `rows.jsonl`, `bytes`, `tools/` at its top, `index.json` with the row entries, and its place under `store/` in the trails root (§7).
 - The tables, the `bytea` record, and derived data in two tables of its own (§8.1).
@@ -1799,6 +1819,9 @@ The design review added these, which the owner approves with the revised file:
 - The snapshot's inventory, a strongly consistent scan behind `GET /v1/inventory` (§11.1).
 - A freeze stops recording under every token, and passes import and administration alone (§10.1).
 - An import proves its rows by the trail digest: at a resumed begin and at every seal (§5.5).
+- An import's rows have an operation and a route of their own, under the administer permission alone (§5.5, §6).
+- A long route closes its heartbeat with a result or an error object (§6).
+- A resumed snapshot skips a trail only where its header is unchanged (§11.1).
 - An export writes null for an inferred end (§5.5, §13.4).
 - A messages read checks the stamp in its own read (§4.4).
 - A transition command's route answers through a heartbeat, and a lost command is run again (§10.1).
