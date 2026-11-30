@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.3.0
+version: 3.4.0
 ---
 
 # Reflect
@@ -154,8 +154,9 @@ an iteration stays small enough for the next runs to test, and the definition co
 
 ## Deliver
 
-Present the findings and the edits together, per finding:
-the step, rule, or capability, what the run did with it, what in the definition caused it, the surface, the edit.
+Present the findings and the edits together, per finding, for a reader who has the file closed and has not seen the runs:
+the step, rule, or capability, what the run did with it, what in the definition caused it, the surface down to its file and section, the wording there now, quoted, and the edit;
+where no text carries the point yet, say so and give where the edit would go, and where the current text is out of this session's reach, say it was not read.
 Then end the turn:
 what is wrong and what to change are the user's to confirm, as in [[fix]].
 Deliver only the proposals they confirm.
