@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.7.0
+version: 3.8.0
 ---
 
 # Reflect
@@ -176,11 +176,17 @@ hand the user the entry when the surface is the host's own config, which no repo
 The edits fixed in place then go to [[run pr]] together, which settles how they split into commits.
 
 To file:
-with task tools mounted, create one task per proposal carrying the drafted edit in its body, plus the provenance a fixing session needs to revisit the material when it can be identified
-— the trail ids of the reflected runs,
-the session facts the `banner` tool reports (session name, shell command).
+with task tools mounted, create one task per proposal carrying the drafted edit in its body.
 The task goes to the tracker of the repository owning the surface:
 the mounted task tools reach the current project's tracker only,
 so a proposal against another repository's surface files through that repository's own tracker (`gh issue create --repo <owner>/<name>`),
 or falls back to handing the user the text.
+A task in this project's own tracker also carries the provenance a fixing session needs to revisit the material when it can be identified
+— the trail ids of the reflected runs,
+the session facts the `banner` tool reports (session name, shell command).
+Text bound for another repository
+— an issue, a comment, a pull request, or the text handed to the user for one
+— carries the finding in that repository's terms and nothing that identifies this project:
+no repository name or path, host path, workspace or trail id, launch line, credential instance name, or link into this project's tracker.
+Its provenance goes into a task in this project's own tracker, which links the issue once there is one.
 Without task tools, hand the user the proposal text to file wherever their tracker lives.
