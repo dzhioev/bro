@@ -7,8 +7,8 @@ from typing import Any, Optional
 
 import bro.base.args as base_args
 from bro.base import log
-from bro.trails import transfer
-from bro.trails.store import (
+from bro.trails.legacy import transfer
+from bro.trails.legacy.store import (
   InvalidRequest,
   PermissionDenied,
   TrailHasForks,

@@ -12,8 +12,8 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 from bro.benchmark import retention
 from bro.benchmark.bundle import MANIFEST_FORMAT, Bundle
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
 from bro.trails.record.spine import Recording
 
 JOB_ID = UUID('12345678-1234-5678-1234-567812345678')

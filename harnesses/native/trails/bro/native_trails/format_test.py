@@ -5,9 +5,9 @@ import pytest
 
 from bro.llm import wires
 from bro.native_trails.format import BRO_FORMAT
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest, named_tool_digests, tools_sha256
-from bro.trails.store import fetch_recorded_trail
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest, named_tool_digests, tools_sha256
+from bro.trails.legacy.store import fetch_recorded_trail
 
 
 def native_request(records):

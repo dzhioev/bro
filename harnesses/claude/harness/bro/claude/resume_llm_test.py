@@ -39,7 +39,7 @@ from bro.claude.live_claude_test_helper import (
 )
 from bro.claude.provisioning import claude_code_version
 from bro.monitor import workspace_session_dir
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 from bro.trails.record.recording_map import FILENAME
 from bro.workspace.launch_facts import Launches, resume_notice
 from bro.workspace.paths import ride_trails_dir, workspace_dir

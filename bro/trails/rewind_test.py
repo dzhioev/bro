@@ -7,8 +7,9 @@ import pytest
 
 import bro.trails.rewind as rewind
 from bro.base.args import CLIError
-from bro.trails.backends import get_format
 from bro.trails.display import ColorMode, preset
+from bro.trails.legacy.backends import get_format
+from bro.trails.legacy.store import TrailNotFound, TrailsStore
 from bro.trails.rewind import (
   _command_grep,
   _command_list,
@@ -19,7 +20,6 @@ from bro.trails.rewind import (
   _follow_batches,
   _with_default_command,
 )
-from bro.trails.store import TrailNotFound, TrailsStore
 
 LULID = '01kydtgppz-y7fdwep2-apw9ag3b'
 

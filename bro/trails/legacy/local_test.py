@@ -10,11 +10,16 @@ from pathlib import Path
 
 import pytest
 
-from bro.trails import backends, local
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest, canonical_json_bytes, payload_sha256
+from bro.trails.legacy import backends, local
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest, canonical_json_bytes, payload_sha256
+from bro.trails.legacy.store import (
+  AppendConflict,
+  TrailCollision,
+  TrailNotFound,
+  fetch_recorded_trail,
+)
 from bro.trails.record.spine import Recording
-from bro.trails.store import AppendConflict, TrailCollision, TrailNotFound, fetch_recorded_trail
 
 
 def _bro_request(*, bro: str = 'dev', forked_from: dict | None = None) -> StartRequest:
@@ -318,7 +323,7 @@ def test_tool_blobs_are_content_addressed(tmp_path):
 def test_listing_preserves_selectors_and_cursor_pagination(tmp_path, monkeypatch):
   store = LocalStore(tmp_path)
   ids = iter(('trail-a', 'trail-b', 'trail-c'))
-  monkeypatch.setattr('bro.trails.local.lulid', lambda: next(ids))
+  monkeypatch.setattr('bro.trails.legacy.local.lulid', lambda: next(ids))
   parent = store.start_trail(_bro_request(bro='parent'))['id']
   first = store.start_trail(
     _bro_request(bro='dev', forked_from={'trail_id': parent, 'step_id': 0})

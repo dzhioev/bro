@@ -11,8 +11,8 @@ from bro.base import credentials
 from bro.base.spawn import console_script
 from bro.llm import wires
 from bro.oops.wheel_staging import entry_providers, wheel_packages, workspace_projects
-from bro.trails import backends
-from bro.trails.local import LocalStore
+from bro.trails.legacy import backends
+from bro.trails.legacy.local import LocalStore
 from bro.trails.server.auth import TokenTable
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.server import create_app

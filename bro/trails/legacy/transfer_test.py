@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from bro.trails import formats, model, transfer
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest, tools_sha256
-from bro.trails.store import TrailNotFound
+from bro.trails.legacy import formats, model, transfer
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest, tools_sha256
+from bro.trails.legacy.store import TrailNotFound
 
 _TOOLS = [{'type': 'function', 'name': 'read'}]
 _TOOLS_DIGEST = tools_sha256(_TOOLS)

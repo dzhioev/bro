@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from bro.llm import wires
-from bro.trails import backends
+from bro.trails.legacy import backends
 
 
 class ServedEntry(BaseModel, frozen=True):

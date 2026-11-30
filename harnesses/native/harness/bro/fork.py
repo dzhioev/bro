@@ -13,7 +13,7 @@ from bro.native.harness import BRO
 from bro.native.run_log import RunLog, Snapshot, chain, new_path, read
 from bro.native.runner import Runner
 from bro.registry import create_bro
-from bro.trails.model import Step
+from bro.trails.legacy.model import Step
 
 
 def replay_prefix(log: Snapshot, up_to_step_id: int) -> Prefix:

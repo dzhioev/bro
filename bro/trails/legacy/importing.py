@@ -4,9 +4,9 @@ how re-sent headers and rows are matched, and what a seal writes."""
 from collections.abc import Callable
 from typing import Any, Optional
 
-from bro.trails import backends, formats, model, rows
-from bro.trails.model import StartRequest
-from bro.trails.store import collision, refusing_invalid_requests
+from bro.trails.legacy import backends, formats, model, rows
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import collision, refusing_invalid_requests
 
 # what a served header carries over the stored one
 _HEADER_PROJECTIONS = frozenset({'usage', 'models'})

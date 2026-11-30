@@ -10,7 +10,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from bro.base import credentials
 from bro.benchmark import retention
-from bro.trails import network, store, transfer
+from bro.trails.legacy import network, store, transfer
 
 # `HTTPStatusError` is a trails server answering a route it does not serve yet
 FAILURES = (

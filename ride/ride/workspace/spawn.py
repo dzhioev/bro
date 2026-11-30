@@ -415,9 +415,9 @@ def _adopt_member_trails(records: Path) -> bool:
   surviving and being discoverable like any other. A member that did not record
   locally leaves no such layout and needs no adoption; an unboxed member records
   straight to the host store and never reaches here."""
-  from bro.trails.local import LocalStore
-  from bro.trails.store import local_root
-  from bro.trails.transfer import import_layout
+  from bro.trails.legacy.local import LocalStore
+  from bro.trails.legacy.store import local_root
+  from bro.trails.legacy.transfer import import_layout
 
   member_root = records / 'trails'
   if not (member_root / 'trails').is_dir():

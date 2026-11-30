@@ -1,7 +1,7 @@
 """Local trails data attached to container launch descriptions."""
 
 from bro.base import credentials
-from bro.trails.store import local_root, selects_local_storage
+from bro.trails.legacy.store import local_root, selects_local_storage
 from bro.workspace.paths import CONTAINER_TRAILS_ROOT
 from ride.scope import credential_store
 from ride.workspace.store import ScopedSecrets

@@ -1,4 +1,4 @@
-from bro.trails.backends import Classification, OpenedBody, ParsedRecord, TrailFormat
+from bro.trails.legacy.backends import Classification, OpenedBody, ParsedRecord, TrailFormat
 
 TEST_FORMAT = TrailFormat(
   name='test',

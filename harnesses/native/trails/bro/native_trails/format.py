@@ -3,7 +3,7 @@
 from typing import Any
 
 from bro.llm import wires
-from bro.trails.backends import (
+from bro.trails.legacy.backends import (
   Classification,
   OpenedBody,
   ParsedRecord,
@@ -13,7 +13,7 @@ from bro.trails.backends import (
   projected_event,
   validate_server_derived,
 )
-from bro.trails.model import is_sha256
+from bro.trails.legacy.model import is_sha256
 
 STEP_LINE_FORMAT = 1
 

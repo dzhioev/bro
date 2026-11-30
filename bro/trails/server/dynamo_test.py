@@ -11,18 +11,17 @@ import pytest
 from moto import mock_aws
 
 from bro.base.lulid import lulid
-from bro.trails import backends, formats, model
-from bro.trails.contract_test import TestNamedStarts as NamedStartContract
-from bro.trails.local import LocalStore
-from bro.trails.model import (
+from bro.trails.legacy import backends, formats, model
+from bro.trails.legacy.contract_test import TestNamedStarts as NamedStartContract
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import (
   MESSAGE_TYPES,
   UNREPORTED_END_INFERENCE,
   StartRequest,
   payload_sha256,
   tools_sha256,
 )
-from bro.trails.server import dynamo as dynamo_store, dynamo_types
-from bro.trails.store import (
+from bro.trails.legacy.store import (
   AppendConflict,
   ToolNotFound,
   TrailCollision,
@@ -30,6 +29,7 @@ from bro.trails.store import (
   TrailNotFound,
   TransientUnavailable,
 )
+from bro.trails.server import dynamo as dynamo_store, dynamo_types
 
 # moto validates the region against the real partition, so the fixture names one
 _REGION = 'eu-west-1'

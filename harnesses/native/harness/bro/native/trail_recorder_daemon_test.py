@@ -13,7 +13,7 @@ from bro.base import credentials, spawn
 from bro.monitor import health, trail_pointer
 from bro.native import trail_recorder
 from bro.native.run_log_test_helper import open_log, session_environment
-from bro.trails.store import default_store
+from bro.trails.legacy.store import default_store
 
 
 @contextlib.contextmanager

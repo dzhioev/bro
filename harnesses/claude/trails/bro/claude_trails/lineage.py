@@ -43,7 +43,7 @@ verification both yield a root rather than an invented edge.
 import dataclasses
 from typing import Any, Optional, Protocol
 
-from bro.trails.lineage import LineageDecision, LineageHead
+from bro.trails.legacy.lineage import LineageDecision, LineageHead
 
 
 class LineageIndex(Protocol):

@@ -5,7 +5,7 @@ from typing import Optional
 
 from bro.llm import providers, usage
 from bro.llm.usage import Counts
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 
 # the store's data home is the agent directory, so its layout sits at this path
 # below it

@@ -10,7 +10,7 @@ from bro.monitor import health, trail_pointer
 from bro.native import recorder
 from bro.native.recorder import session_recorder
 from bro.native.run_log_test_helper import open_log, session_environment
-from bro.trails.store import default_store
+from bro.trails.legacy.store import default_store
 
 
 def test_recorder_exiting_without_readiness_refuses_launch(tmp_path, monkeypatch):

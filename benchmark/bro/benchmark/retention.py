@@ -22,7 +22,7 @@ from bro.benchmark.bundle import Bundle
 from bro.benchmark.job import PRESETS_RECORD
 from bro.llm import providers, usage
 from bro.trails.cost import trail_cost
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 
 RETENTION_CREDENTIAL = 'benchmark_retention'
 MANIFEST_FILENAME = 'retention.json'
