@@ -678,8 +678,8 @@ time.sleep(30)
 
 class TestMemberTrailAdoption:
   def _record_member_trail(self, records: Path) -> str:
-    from bro.trails.local import LocalStore
-    from bro.trails.model import StartRequest
+    from bro.trails.legacy.local import LocalStore
+    from bro.trails.legacy.model import StartRequest
 
     store = LocalStore(records / 'trails')
     # a joined member's trail is summoned by its summoner's, which — for a
@@ -701,8 +701,8 @@ class TestMemberTrailAdoption:
     return trail_id
 
   def _host_store(self, monkeypatch, tmp_path):
-    from bro.trails.local import LocalStore
-    from bro.trails.store import local_root
+    from bro.trails.legacy.local import LocalStore
+    from bro.trails.legacy.store import local_root
 
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data'))
     monkeypatch.delenv('RIDE_IN_CONTAINER', raising=False)

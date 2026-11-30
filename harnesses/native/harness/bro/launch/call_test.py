@@ -596,7 +596,7 @@ def test_fork_defaults_to_the_recorded_recipe(monkeypatch, capsys):
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
   monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
-  monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
+  monkeypatch.setattr('bro.trails.legacy.store.default_store', lambda: MagicMock())
   monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
   monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
 
@@ -641,7 +641,7 @@ def test_bare_fork_selects_the_newest_call(monkeypatch):
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: RecordBro)
   monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
-  monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
+  monkeypatch.setattr('bro.trails.legacy.store.default_store', lambda: MagicMock())
   monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
   monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
 
@@ -1333,7 +1333,7 @@ def test_managed_continuation_uses_the_recorded_recipe_and_hold(monkeypatch):
 
   monkeypatch.setenv('RIDE_IN_CONTAINER', '1')
   monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
-  monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
+  monkeypatch.setattr('bro.trails.legacy.store.default_store', lambda: MagicMock())
   monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
   monkeypatch.setattr('bro.launch.call._tty_supported', lambda: False)
 
@@ -1419,6 +1419,8 @@ def test_public_fork_still_requires_the_installations_home_marker(
   from bro.workspace.installation import MARKER
 
   (installation_environment / MARKER).unlink()
-  monkeypatch.setattr('bro.trails.store.default_store', lambda: pytest.fail('opened trail store'))
+  monkeypatch.setattr(
+    'bro.trails.legacy.store.default_store', lambda: pytest.fail('opened trail store')
+  )
   assert _chat(['bro', 'record', '--fork', 'trail-1']) == 1
   assert MARKER in caplog.text

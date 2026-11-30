@@ -1,8 +1,8 @@
 from bro.native.runner import Runner
 from bro.native.trail_recorder import Recorder
+from bro.trails.legacy.store import TrailsStore
 from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
-from bro.trails.store import TrailsStore
 
 
 def record_run(store: TrailsStore, runner: Runner) -> str:

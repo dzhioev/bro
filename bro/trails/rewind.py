@@ -23,7 +23,7 @@ from bro.trails.display import (
   StreamRenderer,
   preset,
 )
-from bro.trails.store import TrailsStore, TransientUnavailable, default_store
+from bro.trails.legacy.store import TrailsStore, TransientUnavailable, default_store
 
 __cli_name__ = 'rewind'
 

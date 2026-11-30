@@ -4,11 +4,11 @@ from dataclasses import replace
 import pytest
 
 from bro.base.lulid import lulid
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import PermissionDenied, TrailNotFound, TransientUnavailable
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
 from bro.trails.record.settling import settle_record, trail_extent
-from bro.trails.store import PermissionDenied, TrailNotFound, TransientUnavailable
 
 
 def _request():

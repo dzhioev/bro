@@ -9,8 +9,8 @@ from types import TracebackType
 from typing import Any, Optional
 
 from bro.base import credentials
-from bro.trails import backends, formats
-from bro.trails.model import (
+from bro.trails.legacy import backends, formats
+from bro.trails.legacy.model import (
   ForkedFrom,
   RecordedTrail,
   StartRequest,
@@ -423,7 +423,7 @@ def selects_local_storage(store: credentials.Store) -> bool:
 def build_store(config: dict[str, Any]) -> TrailsStore:
   backend = _backend(config)
   if backend == _SERVICE_BACKEND:
-    from bro.trails.network import NetworkStore
+    from bro.trails.legacy.network import NetworkStore
 
     try:
       base_url = config['base_url']
@@ -434,7 +434,7 @@ def build_store(config: dict[str, Any]) -> TrailsStore:
       raise ValueError('trails service base_url and token must be strings')
     return NetworkStore(base_url, token)
   if backend == _LOCAL_BACKEND:
-    from bro.trails.local import LocalStore
+    from bro.trails.legacy.local import LocalStore
 
     return LocalStore(local_root())
   if backend == 'dynamo':

@@ -9,9 +9,9 @@ from aiohttp import web
 
 from bro.base.lulid import lulid
 from bro.llm import wires
-from bro.trails import backends, model
-from bro.trails.local import LocalStore
-from bro.trails.model import (
+from bro.trails.legacy import backends, model
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import (
   StartRequest,
   reported_collision,
   reported_forks,
@@ -19,6 +19,7 @@ from bro.trails.model import (
   reported_missing_trail,
   tools_sha256,
 )
+from bro.trails.legacy.store import TransientUnavailable
 from bro.trails.server.auth import (
   TOKENS_SECRET,
   Permission,
@@ -29,7 +30,6 @@ from bro.trails.server.auth import (
 from bro.trails.server.dynamo import DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.server import ADMIN_KEY, HEALTH_PATH, STORE_KEY, create_app, main
-from bro.trails.store import TransientUnavailable
 
 TOKEN = 'secret-test-token'
 

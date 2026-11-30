@@ -4,10 +4,10 @@ imported into any."""
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
-from bro.trails import formats, importing
-from bro.trails.local import LocalStore
-from bro.trails.model import named_tool_digests
-from bro.trails.store import ToolNotFound, TrailsStore
+from bro.trails.legacy import formats, importing
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import named_tool_digests
+from bro.trails.legacy.store import ToolNotFound, TrailsStore
 
 _PARENT_POINTERS = ('forked_from', 'summoned_by')
 

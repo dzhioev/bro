@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from bro.base.lulid import lulid
-from bro.trails.model import (
+from bro.trails.legacy.model import (
   INITIAL_TRAIL_FORMAT,
   ForkedFrom,
   RecordedTrail,
@@ -19,11 +19,11 @@ from bro.trails.model import (
   trail_collision_body,
   trail_not_found_body,
 )
-from bro.trails.network import (
+from bro.trails.legacy.network import (
   HTTPStatusError,
   NetworkStore,
 )
-from bro.trails.store import (
+from bro.trails.legacy.store import (
   AppendConflict,
   ToolNotFound,
   TrailCollision,

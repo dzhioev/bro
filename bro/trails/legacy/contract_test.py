@@ -13,13 +13,11 @@ import pytest
 from aiohttp import web
 
 from bro.base.lulid import lulid
-from bro.trails import formats, model
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest, payload_sha256, tools_sha256
-from bro.trails.network import NetworkStore
-from bro.trails.server.auth import TokenTable
-from bro.trails.server.server import create_app
-from bro.trails.store import (
+from bro.trails.legacy import formats, model
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest, payload_sha256, tools_sha256
+from bro.trails.legacy.network import NetworkStore
+from bro.trails.legacy.store import (
   AppendConflict,
   InvalidRequest,
   ToolNotFound,
@@ -28,6 +26,8 @@ from bro.trails.store import (
   TrailNotFound,
   TrailsStore,
 )
+from bro.trails.server.auth import TokenTable
+from bro.trails.server.server import create_app
 
 _TOKEN = 'contract-token'
 _CONTRACT_LOCAL_STORES: dict[int, LocalStore] = {}
@@ -862,7 +862,7 @@ class TestNamedStarts:
         trails_store.start_trail(request)
 
   def test_digest_survives_export_and_import(self, trails_store, tmp_path):
-    from bro.trails.transfer import export_trails, import_layout
+    from bro.trails.legacy.transfer import export_trails, import_layout
 
     source = LocalStore(tmp_path / 'source')
     request = replace(_bro_request(), id=lulid())
@@ -878,7 +878,7 @@ class TestNamedStarts:
 
   @pytest.mark.parametrize('kind', [None, 'resume', 'trail', 'branch'])
   def test_fork_kind_kept_and_typed(self, trails_store, kind):
-    from bro.trails.store import trail_from_header
+    from bro.trails.legacy.store import trail_from_header
 
     parent = trails_store.start_trail(_bro_request())['id']
     edge = {'trail_id': parent, 'step_id': 0}

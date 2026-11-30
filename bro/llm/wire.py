@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
   from bro.llm.llm import Recipe
   from bro.llm.mcp import Tool
-  from bro.trails.model import Step
+  from bro.trails.legacy.model import Step
 
 
 @dataclass(frozen=True)

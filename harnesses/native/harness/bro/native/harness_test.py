@@ -37,7 +37,7 @@ from bro.native import dev_mcp, recorder
 from bro.native.run_log import RunLog
 from bro.native.run_log_test_helper import echo_call, open_log, session_environment
 from bro.openai.declaration import Recipe
-from bro.trails.store import default_store
+from bro.trails.legacy.store import default_store
 from bro.workspace.launch_facts import (
   FILENAME as LAUNCH_FACTS_FILENAME,
   Launch,
@@ -1026,7 +1026,7 @@ def test_operator_resumes_native_local_history_without_reading_trails(
   tmp_path, operator_runtime, recording, record_only_store
 ):
   from bro.native.run_log import chain, read
-  from bro.trails.local import LocalStore
+  from bro.trails.legacy.local import LocalStore
 
   runtime, environment = operator_runtime
   if recording == 'record-only':
@@ -1086,8 +1086,8 @@ def test_operator_resumes_native_local_history_without_reading_trails(
         'kind': 'resume',
       }
   elif recording == 'record-only':
-    from bro.trails.network import NetworkStore
-    from bro.trails.store import PermissionDenied
+    from bro.trails.legacy.network import NetworkStore
+    from bro.trails.legacy.store import PermissionDenied
 
     mapping = json.loads((records / 'recording-map.json').read_text())['records']
     previous = mapping[first_path.stem]['trails'][0]['id']
@@ -1244,7 +1244,7 @@ def recording_server(store):
 
 @pytest.fixture
 def record_only_store(tmp_path):
-  from bro.trails.local import LocalStore
+  from bro.trails.legacy.local import LocalStore
 
   with LocalStore(tmp_path / 'service-store') as store, recording_server(store) as url:
     yield store, url
@@ -1261,7 +1261,7 @@ def test_operator_resume_completes_a_recorder_stopped_before_the_log_ended(
   import subprocess
 
   from bro.native.run_log import read
-  from bro.trails.local import LocalStore
+  from bro.trails.legacy.local import LocalStore
 
   recorded = threading.Event()
 

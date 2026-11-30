@@ -1262,7 +1262,9 @@ async def test_runs_write_only_the_run_log_at_the_selected_location(
   from bro.native.run_log import STEP_KINDS, Reader
   from bro.workspace.paths import runtime_base
 
-  monkeypatch.setattr('bro.trails.store.default_store', lambda: pytest.fail('store consulted'))
+  monkeypatch.setattr(
+    'bro.trails.legacy.store.default_store', lambda: pytest.fail('store consulted')
+  )
   monkeypatch.setattr('bro.summon.summoned_by_from_env', lambda: pytest.fail('attribution read'))
   monkeypatch.setenv('TRAILS_DISABLED', '')
   path = tmp_path / 'chosen.jsonl' if explicit else None

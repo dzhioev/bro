@@ -28,8 +28,8 @@ from bro.native.run_log import read
 from bro.native.runner import Runner
 from bro.native.silent_turn_test_helper import JOB_TOOL, ReleaseWhenIdle, ShellBro, job_arguments
 from bro.registry import create_bro
-from bro.trails.local import LocalStore
-from bro.trails.store import fetch_recorded_trail
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.store import fetch_recorded_trail
 from bro.wire_chat.fixtures_test_helper import call, response
 from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.settings import HomeSettings

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import Any, Optional, cast
 
 from bro.llm.records import Call, DecodedCall, Message, Reasoning, Unknown
-from bro.trails.lineage import LineageDecision
-from bro.trails.model import StartRequest
+from bro.trails.legacy.lineage import LineageDecision
+from bro.trails.legacy.model import StartRequest
 
 ENTRY_POINT_GROUP = 'bro.trail_formats'
 _FORMAT_NAME = re.compile(r'[a-z][a-z0-9-]*')

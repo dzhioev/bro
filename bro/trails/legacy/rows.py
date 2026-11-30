@@ -4,10 +4,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from bro.trails import backends, formats, model
-from bro.trails.lineage import LineageHead
-from bro.trails.model import payload_sha256
-from bro.trails.store import refusing_invalid_requests
+from bro.trails.legacy import backends, formats, model
+from bro.trails.legacy.lineage import LineageHead
+from bro.trails.legacy.model import payload_sha256
+from bro.trails.legacy.store import refusing_invalid_requests
 
 
 class AggregateState:

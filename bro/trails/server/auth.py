@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any, Optional
 
 from bro.base import credentials
-from bro.trails.model import LOOPBACK_HOSTS
+from bro.trails.legacy.model import LOOPBACK_HOSTS
 
 TOKENS_SECRET = 'trails_tokens'
 _DECLARED_PERMISSION = '_trails_permission'

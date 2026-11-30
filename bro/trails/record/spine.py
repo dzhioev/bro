@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from bro.base.lulid import lulid
-from bro.trails.model import StartRequest
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import TrailsStore
 from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
-from bro.trails.store import TrailsStore
 
 KEEPALIVE_INTERVAL_SECONDS = 60.0
 

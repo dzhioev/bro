@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from bro.trails import model
+from bro.trails.legacy import model
 
 
 class UnsupportedTrailFormat(ValueError):

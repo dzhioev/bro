@@ -4,6 +4,8 @@ Trails is the universal registry for LLM runs across harnesses.
 Recorders and readers use the synchronous `TrailsStore` contract;
 the `trails` credential selects its concrete backend, and a process without that credential records locally.
 
+`legacy/` holds the store generation being retired.
+
 ## Architecture
 
 ```text
@@ -27,7 +29,7 @@ bro · claude recorders                     readers
                                  DynamoDB + S3
 ```
 
-- `store.py` owns `TrailsStore`, store-neutral errors (`TrailNotFound`, `ToolNotFound`, `AppendConflict`, `TrailCollision`, `TransientUnavailable`, `InvalidRequest`), pagination helpers, recorded-trail rehydration, and credential dispatch.
+- `legacy/store.py` owns `TrailsStore`, store-neutral errors (`TrailNotFound`, `ToolNotFound`, `AppendConflict`, `TrailCollision`, `TransientUnavailable`, `InvalidRequest`), pagination helpers, recorded-trail rehydration, and credential dispatch.
   `import_trail` is the one concrete write on the contract:
   it drives a backend's `begin_import`, `import_rows`, and `seal_import` over one recorded trail, chunking the rows and carrying each tool blob with the first chunk naming it.
   `resolve_config(store)` is where a process's backend is decided
@@ -36,7 +38,7 @@ bro · claude recorders                     readers
   Within a config, a missing `backend` selects `service`;
   `local` and `dynamo` are explicit.
   The `dynamo` branch lazy-imports the server package.
-- `network.py` owns `NetworkStore`, the authenticated wire proxy.
+- `legacy/network.py` owns `NetworkStore`, the authenticated wire proxy.
   HTTPS is required except for HTTP loopback hosts.
   It pools its connections, one per request in flight, so concurrent callers never share a socket.
   It retries starts naming an id and sends an unnamed start once.
@@ -50,7 +52,7 @@ bro · claude recorders                     readers
   — `backends.attached_header` is the one place that decides which fields those are.
   The write is conditional on the extent the verdict was verified against, since an append landing meanwhile would leave the awarded spans off by its length;
   a lost race answers `backends.ATTACH_CONTENDED` and the caller resolves again.
-- `local.py` stores each trail under `<root>/trails/<id>/` as `header.json` and `steps.jsonl`, with tool blobs under `<root>/trails/tools/<sha256>.json` and delete manifests under `<root>/manifests/delete/`.
+- `legacy/local.py` stores each trail under `<root>/trails/<id>/` as `header.json` and `steps.jsonl`, with tool blobs under `<root>/trails/tools/<sha256>.json` and delete manifests under `<root>/manifests/delete/`.
   Appends are ordinal and `flock`-serialized, headers are atomically replaced, bodies remain inline, and listing preserves the selector/cursor contract.
   Reopening an older trail upgrades and atomically replaces its row stream under the same flock before stamping the header and writing.
   A stale open header gets `end.inference = unreported` when read.
@@ -79,7 +81,7 @@ bro · claude recorders                     readers
   Claude message projection reparses the row's `body`;
   reads do not add `raw` or `record`.
   Dynamo's `body_s3` fields are resolved back to inline `body` values before a row leaves the store, and every spilled row must carry `body_encoding`.
-- `backends.py` owns the `TrailFormat` contract and the `bro.trail_formats` entry-point registry.
+- `legacy/backends.py` owns the `TrailFormat` contract and the `bro.trail_formats` entry-point registry.
   A format supplies `parse`, `classify`, `project`, `open`, `validate_create`, ownership and native-header display fields, whether its trails require a bro, and its declared emitted message types.
   Optional members are `native_record` (identity by default) and `resolve_lineage`.
   `bro-native-trails` and `bro-claude-trails` supply the native and Claude formats respectively.
@@ -96,10 +98,10 @@ bro · claude recorders                     readers
   The recorded adapter validates `/messages`, adapts headers/native steps/navigation rows, renders `git` and opaque `legacy_launch_context` from the header, and collects exact fork-bounded segments.
   It is a view layer only;
   none of its records enter trail storage or server contracts.
-- `formats.py` owns schema-format validation and the ordered header/row upgrade table.
+- `legacy/formats.py` owns schema-format validation and the ordered header/row upgrade table.
   Missing stored formats mean the first schema, reads upgrade in memory, and a newer format is refused with the unsupported record named.
   A row upgrade may reshape metadata but cannot change its harness body, whose backend storage remains stable through migration.
-- `importing.py` owns what every backend's import does alike:
+- `legacy/importing.py` owns what every backend's import does alike:
   the unsealed header a recorded one becomes
   — every field as recorded, the read projections and the fold-owned fields dropped, the server-derived native fold cleared down to the minted lineage cuts, the format label kept —
   the validation of a recorded header's start-owned fields, including `git`,
@@ -108,14 +110,14 @@ bro · claude recorders                     readers
   the digest match of rows re-sent over ones already stored,
   and the fields a seal writes from a replay of every row.
   Rows are stored as recorded, each keeping its format, so an imported trail reads through the in-memory upgrades and migrates the next time a writer reopens it.
-- `transfer.py` moves trails whose imports are complete between stores as directories in the local store layout and refuses a source trail whose import is incomplete:
+- `legacy/transfer.py` moves trails whose imports are complete between stores as directories in the local store layout and refuses a source trail whose import is incomplete:
   `export_trails` writes the named trails and every ancestor reachable through `forked_from` and `summoned_by`, parents first, into a `LocalStore` at the output root through the import path, carrying each header and its rows and blobs;
   `import_layout` reads a layout as stored and imports every trail it holds into any store, parents first.
-- `rows.py` owns aggregate folding, row construction, and message projection.
+- `legacy/rows.py` owns aggregate folding, row construction, and message projection.
   `replay` folds a whole stored row stream from the minted state, the one fold `recompute`, `check`, and an import's seal share.
   `backends.SERVER_DERIVED_NATIVE_FIELDS` names what the fold owns:
   `validate_create` refuses those fields from a writer, and `AggregateState.replaying` clears them for the recompute/check re-fold.
-  `native.lineage_head` (`lineage.py`) is among them, folded for the harnesses whose adapter resolves lineage.
+  `native.lineage_head` (`legacy/lineage.py`) is among them, folded for the harnesses whose adapter resolves lineage.
   Its `cuts` are the exception the fold does not derive:
   the spans the mint verdict awarded, written once at start and carried through the replay seed.
   Client-side stores and recorders do not import `bro.trails.server`.
@@ -140,7 +142,7 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 ## Surfaces
 
-- `model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.
+- `legacy/model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.
   `StartRequest.from_wire()` / `to_wire()` is the one start-envelope validator;
   harness-native validation and body opening remain in each store.
   A step id is an ordinal in rows and lineage pointers.
@@ -198,11 +200,11 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   `tree` shows each edge's kind beside its step, and `show` names it at each chain boundary when present.
 - `admin.py` (`trails`) is the operator CLI beside it, carrying `export`, `import`, `migrate`, and `delete`.
   Export reads under the read permission and writes a store layout, import and migration reach every backend through the store contract and the administer-permission routes.
-- `contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
-  `transfer_test.py` round-trips layouts between local stores;
+- `legacy/contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
+  `legacy/transfer_test.py` round-trips layouts between local stores;
   `harnesses/claude/trails/bro/claude_trails/lineage_test.py` drives the Claude resolver over a real store.
   `harnesses/claude/harness/bro/claude/trail_recorder_test.py` drives the adapter-owned recorder over one.
-  `network_test.py` owns transport/retry/error mapping;
+  `legacy/network_test.py` owns transport/retry/error mapping;
   `server/dynamo_test.py` owns Dynamo mechanics over moto-emulated DynamoDB and S3.
   `server/dynamo.py` owns the table, key, and index schema consumed by that fixture and by `bro.oops.cdk.trails.TrailsServerStack`.
 

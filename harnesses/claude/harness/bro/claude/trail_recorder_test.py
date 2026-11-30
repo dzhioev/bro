@@ -17,12 +17,12 @@ from bro.claude.trail_recorder import (
 )
 from bro.claude.transcripts import read_lines_after
 from bro.monitor import health, session_dir, trail_pointer
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import TrailCollision, TransientUnavailable
 from bro.trails.record.recording_map import FILENAME, RecordingMap, Span
 from bro.trails.record.session import managed_session
 from bro.trails.record.spine import Recording
-from bro.trails.store import TrailCollision, TransientUnavailable
 
 
 class _Store(LocalStore):

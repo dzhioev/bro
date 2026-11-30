@@ -1,11 +1,11 @@
 import pytest
 
 from bro.base.args import CLIError
-from bro.trails import model
 from bro.trails.admin import main
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
-from bro.trails.store import PermissionDenied
+from bro.trails.legacy import model
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import PermissionDenied
 
 
 def _start_trail(store: LocalStore, **overrides) -> str:
