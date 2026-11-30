@@ -825,9 +825,8 @@ CREATE TABLE row_index (
   emptying the two tables drops every index and touches no row.
 - `tools.list` is the canonical JSON whose SHA-256 is `digest`.
 - The store keeps its own bookkeeping in `schema_revisions` (§8.3).
-- Revision 1 also creates the transition's three tables (§10.1), which hold everything the transition keeps,
-  and the revision of the deletions drops them.
-  No table of this section carries a column for the transition.
+- The transition's tables are not the store's:
+  no revision creates or drops them, and no table of this section carries a column for the transition (§10.1).
 
 ### 8.2 Transactions
 
@@ -847,25 +846,18 @@ CREATE TABLE row_index (
 
 - A schema revision is a file `bro/trails/server/schema/NNNN_<name>.sql` whose number is its revision.
   Its first line declares its **floor**, the oldest revision whose server still works against the schema once it is applied.
-- The file with the lowest number, B, is the **baseline**:
-  it creates the whole schema of revision B, and every other file changes the schema of the revision before it.
 - The database keeps `schema_revisions (revision integer PRIMARY KEY, floor integer NOT NULL, applied_at timestamptz NOT NULL)`.
 - Opening a `PostgresStore` whose newest file is N against a database whose newest recorded revision is R:
 
   | Case | The store |
   |---|---|
-  | the database records no revision | applies the baseline and then every later file, in one transaction under a transaction-scoped advisory lock, so that two servers starting together apply each once |
-  | R < B | refuses to open, naming R and B: no file leads from R to the baseline |
-  | B ≤ R < N | applies revisions R + 1 to N, the same way |
+  | R < N | applies revisions R + 1 to N, in one transaction under a transaction-scoped advisory lock, so that two servers starting together apply each once |
   | R = N | runs |
   | R > N, and the floor recorded for R is at most N | runs: the newer schema still serves it |
   | R > N, and that floor is above N | refuses to open, naming N, R and the floor |
 
 - A revision that adds leaves the floor where it was, and one that removes or changes what an older server reads raises it to its own number.
   A change therefore adds in one release and removes in a later one, and a rollback across an adding revision starts.
-- **Squashing** replaces the files up to a revision K by one baseline numbered K that creates what they left.
-  A release may squash once every database it serves has reached K:
-  such a database runs as it is, and a new one is created from the baseline.
 - A revision runs without the statement timeout of §8.5.
 - The connecting role must be able to create tables in the database's `public` schema.
 
@@ -873,12 +865,6 @@ For example, the image at revision 3 is deployed over one at revision 2, and rev
 The deployment fails its health check and is rolled back:
 the revision-2 tasks start against a database at revision 3, whose floor, 1, is not above 2, and run.
 Had revision 3 dropped a column revision 2 reads, its floor would be 3, and the revision-2 tasks would refuse to start, naming 2, 3 and 3.
-
-The deletions landing is the first to squash (§14.1).
-Its revision 2 drops the transition's tables, with floor 2.
-Once the hosted database has taken it, files 1 and 2 are replaced by one baseline numbered 2 that creates §8.1's tables alone:
-the hosted database, at revision 2, runs, a test's new database is created from the baseline,
-and no file names the transition any more.
 
 ### 8.4 The `trails` credential
 
@@ -970,7 +956,8 @@ GRANT CREATE ON SCHEMA public TO "R";
   The custom resource runs at the stack's creation and whenever its statement changes, not at every update.
 - After the grants the custom resource makes one more Data API call as the master and fails the deployment unless it is answered:
   the check that the master kept its password login on Aurora itself, where this statement has not run yet (§22).
-- The service depends on the custom resource, so a deployment whose bootstrap or check fails replaces no task:
+- A second custom resource creates the transition's tables the same way, after this one (§10.1).
+- The service depends on both custom resources, so a deployment whose bootstrap or check fails replaces no task:
   the service goes on running the image and the configuration it had.
   Such a deployment rolls back and leaves the cluster behind, retained and protected from deletion (§9.1);
   the operator deletes that cluster before the next attempt creates another.
@@ -1006,6 +993,22 @@ Three tables hold everything the transition keeps, and nothing else in the datab
   and `final`, a boolean, false at first.
 - `transition_starts` holds, for a trail a named start created over `/v1`, the digest the legacy store computes for that request (§10.2).
 - `transition_pointers` holds, for a trail whose summon pointer awaits its summoner's row, the step and the message index its recorder sent (§10.2).
+
+The tables are the hosted deployment's, not the store's.
+A custom resource of the stack creates them through the Data API as the master, after the role bootstrap (§9.2),
+with the one row of `transition`, and grants the server's role the reading and writing of their rows.
+The master owns them, and no schema revision of §8.3 names them.
+
+- The creating statements change nothing they find:
+  a run over existing tables, at an update of the stack, leaves the tables and the row as they are.
+- The resource keeps one physical id through every update, so CloudFormation never replaces it,
+  and its removal from the stack is the only event that drops the tables.
+- When the deletions landing takes the resource out of the stack, the resource drops the three tables.
+  CloudFormation removes a resource only after the rest of an update has succeeded,
+  so the tables go once every task runs an image that reads none of them, and a deployment that fails keeps them (§14.1).
+  A removal that fails leaves the tables in place, where nothing reads them, and the operator drops them through the Data API as the master.
+- A server whose `trails` credential carries `legacy` refuses to start where the tables are missing.
+- The statements live with the transition's code, which the stack reads them from, and a test creates the tables with the same ones (§17).
 
 Every write request, on either wire and for either store, runs inside a PostgreSQL transaction that first takes a shared advisory lock under one fixed key and reads the row;
 an operation of several transactions takes the lock in each.
@@ -1488,8 +1491,7 @@ The commands of §10.4 and §11 exist from the store landing to the deletions la
 |---|---|---|
 | the store landing — the new store beside the old | the legacy modules moved aside, below; the model, the projectors, the contract and its three stores (the local store of §7, the PostgreSQL store, `NetworkStore` over `/v2`), the server's `/v2`, the transition (§10), the snapshot, the converter and the move's commands, the cluster and its bootstrap, the test PostgreSQL. Recorders, readers and the store that sessions record to are untouched | deploy the stack and the image; the service goes on serving `/v1` from the legacy store. Then the rehearsal (§12.2) and the window (§12.3) |
 | the clients landing | every consumer moves to the new modules: recorders, the summon path, `rewind` and the display, `ride`, the benchmark's tools, the `trails` commands of §13.4; a session without a `trails` credential records to the local store of §7 | built before the window and merged after it; re-sync each installation |
-| the deletions landing | the legacy store and everything that served it (§18.2), and the revision that drops the transition's tables | merged after the verification period, once the adapter's recorders are retired (§12.5); deploy the image and the stack |
-| the squash | the schema revisions as one baseline (§8.3) | merged once the hosted database has taken the deletions landing's revision; nothing to deploy |
+| the deletions landing | the legacy store and everything that served it (§18.2) | merged after the verification period, once the adapter's recorders are retired (§12.5); one deployment of the stack and the image, below |
 
 - The legacy generation of the store's code lives in `bro/trails/legacy/` from the store landing's first change to the deletions landing.
   That change moves today's modules there and rewrites their imports, changing no behaviour, and new code takes the paths of §18.1 from the start.
@@ -1501,6 +1503,12 @@ The commands of §10.4 and §11 exist from the store landing to the deletions la
 - Between the cutover and an installation's re-sync to the clients landing, that installation's sessions record through the adapter,
   and its `rewind` cannot read the hosted store:
   `/v1` reads answer 410.
+- The deletions landing is one deployment, whose order CloudFormation gives:
+  first the store configuration without `legacy`;
+  then the service, task by task, on the image that reads neither `legacy` nor the transition's tables, while the earlier image's tasks, which hold the configuration they started with, go on serving;
+  and only once that has succeeded, the removal of the transition's tables (§10.1), of today's configuration parameter, and of the stack's hold on the DynamoDB tables and the bucket.
+  A deployment that fails before the removal rolls back to the earlier image, whose tables and configuration are as they were.
+  After the removal the earlier image cannot start, and a defect is fixed forward.
 - A session's image comes from the installation that launched it, not from the branch it works on.
   So the change that adds `libxml2` to the session image (§17) merges and is re-synced before the stages that run the test PostgreSQL;
   until then those tests run on CI alone.
@@ -1520,7 +1528,8 @@ Each contract below is shared by processes that are deployed or started separate
 | the trails root | sessions on runtimes before and after the clients landing, on one host | each generation keeps its own subdirectories, and neither reads the other's (§7.4) |
 | the summon request and `summoned_by` in a child's environment | a root and its children | one runtime bundle per root, so both ends agree (§13.2) |
 | the snapshot, the converted directory, its report and its transition file | `trails snapshot`, `trails convert`, `trails import` and `trails cutover` of one checkout | one release writes and reads them; the window runs them from one commit (§12.3) |
-| the transition's tables | the server's tasks, and the operator's commands | one image serves every task from the store landing's deployment to the deletions landing's; the commands are that release's or a later one's |
+| the transition's tables | the stack that creates and drops them, the server's tasks, and the operator's commands | created before the first task of the store landing's image starts, and dropped after the last task that reads them has stopped (§10.1, §14.1); the commands are that release's or a later one's |
+| the store configuration's `legacy` member | the stack and the image | written with the store landing; removed by the deletions landing's deployment ahead of the image that no longer reads it, which the service's dependency on the parameter orders |
 | the recording map | a recorder and its later lifetimes | unchanged: it keeps #1303's shape, and the recorder maps its `step_id` to the header's `step` |
 
 ## 15. What this hands to trail resume
@@ -1582,8 +1591,7 @@ What they stand on:
   two appenders at one offset, and two starts of one id;
   the bytewise listing order;
   two stores opening an empty database together;
-  each row of §8.3's table, with a server one revision behind a schema whose floor admits it and one whose floor does not,
-  a database created from a baseline, and one below the baseline refused;
+  each row of §8.3's table, with a server one revision behind a schema whose floor admits it and one whose floor does not;
   a terminated backend raising the transient error, and the next call succeeding;
   one token minted per new connection in IAM mode, with `boto3` stubbed;
   the credential's validation;
@@ -1595,7 +1603,7 @@ What they stand on:
   the trail index, the row entries and the messages.
   They cover totality, with text that is not JSON, JSON that is not an object, and objects of the wrong shape;
   and the Claude billing rule over a response written as several lines with other lines between them.
-- **Transition tests** cover:
+- **Transition tests** create the transition's tables with the statements the stack's resource runs, and cover:
   a freeze that returns only after a write in flight has committed, the write signalling that it holds the lock,
   and one that outwaits a write held longer than the lock timeout;
   a write that arrives while the freeze waits, answered 503;
@@ -1622,7 +1630,8 @@ What they stand on:
 - **Server tests** cover each route's permission, an import run under a token that administers and does not write,
   the 501 answer with its body, the 503 answers, gzip in both directions,
   and a long route's refusal met after its first heartbeat, read by `NetworkStore` as that refusal.
-- **CDK tests** assert the cluster's properties, the security group rule, the grant, the custom resource's statements, its trigger and the service's dependency on it, the backup plan and both configuration parameters.
+- **CDK tests** assert the cluster's properties, the security group rule, the grant, the custom resource's statements, its trigger and the service's dependency on it,
+  the resource of the transition's tables with its statements, its grants and its drop on removal, the backup plan and both configuration parameters.
 - **The image check** records and projects through the image over `/v2` against a PostgreSQL container, with cases for both record formats,
   and a start with a declared projector removed fails naming it.
 - A test waits on the signal that establishes the state it needs, never on a sleep.
@@ -1658,15 +1667,14 @@ In the deletions landing:
   With it go the body spill (`SpillDescriptor`, `resolve_body`, the display's spilled body), delete manifests, `relink`, `migrate_trail` and `set_subject`;
 - `bro/trails/server/dynamo.py`, `dynamo_types.py`, `dynamodb_reserved_words.txt`, `operations.py` and their tests, `moto`, and the `dynamo` backend;
 - every `/v1` route, the adapter, the commands of §10.4 and §11,
-  and the transition's tables, by a schema revision, after a last `trails complete`;
+  and, after a last `trails complete`, the stack's resource for the transition's tables, whose removal drops them (§10.1);
 - the trail formats and their entry-point group `bro.trail_formats`, the lineage resolver, the attach path and the lineage head (`design/1303-unified-resume.md`, §5.2);
 - the untagged-record fallback of the wire roster:
   the `LEGACY` mark on the `responses` wire, `WireRegistry.legacy_name`, and the server's check that one declared wire claims untagged records.
   Every stored `llm_call` names its wire (§11.3);
 - the stack's ownership of the DynamoDB tables and the spill bucket, which stay in the account, retained, the `legacy` configuration, and today's store-configuration parameter.
 
-The squash follows that landing's deployment (§8.3, §14.1),
-and the retained tables and bucket are deleted afterwards, with the owner's go-ahead.
+The retained tables and bucket are deleted afterwards, with the owner's go-ahead.
 
 Nothing in the tree, the schema or the wire then names the legacy store, the transition or `/v1`.
 Of the data recorded before this design, a stored trail shows what the owner chose to keep:
@@ -1744,7 +1752,7 @@ The owner settled these on 2026-11-29, in the design review, with the two goals 
 | 21 | `/v1` goes with the deletions landing, with no stub left behind; the landing waits until the roots launched before each installation's re-sync have ended | §12.5, §18.2 |
 | 22 | The clients landing is built before the window and merged after it | §12.1, §14.1 |
 | 23 | The legacy modules move to `bro/trails/legacy/` in the store landing's first change, and new code takes its final paths at once | §14.1 |
-| 24 | The transition keeps its state in tables of its own, and the schema revisions are squashed once it is dropped | §8.1, §8.3, §10.1 |
+| 24 | The transition keeps its state in tables of its own, which the hosted stack creates and drops, so the store's schema never names it | §8.1, §10.1, §14.1 |
 | 25 | Message equality with the legacy projection is a gate of the conversion | §11.5 |
 
 Carried from #1174, settled by the owner on 2026-11-03:
@@ -1815,7 +1823,7 @@ The design review added these, which the owner approves with the revised file:
 - The legacy sweep runs only while the legacy store serves and is not frozen (§10.1).
 - After the cutover a `/v1` route the adapter does not serve answers 410 (§10.1).
 - A read's attempt on an index has a deadline of 15 seconds, and the operations that walk a whole trail run without the statement timeout (§8.5).
-- The baseline rule of the schema revisions (§8.3).
+- The transition's tables belong to the stack, which drops them after the deletions landing's image has replaced every task (§10.1, §14.1).
 - The snapshot's inventory, a strongly consistent scan behind `GET /v1/inventory` (§11.1).
 - A freeze stops recording under every token, and passes import and administration alone (§10.1).
 - An import proves its rows by the trail digest: at a resumed begin and at every seal (§5.5).
