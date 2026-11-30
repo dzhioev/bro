@@ -22,6 +22,8 @@ jobs:
         # scenarios one after another, so it is dealt over shards, a runner each
         stage: [lint, types, unit, benchmark, cdk, docker, webview_e2e]
         include:
+          - stage: postgres
+            runner: ubuntu-24.04
           - stage: sandbox
             arch: x86_64
             runner: ubuntu-latest
@@ -36,6 +38,11 @@ jobs:
             shard: 3/3
     steps:
       - uses: actions/checkout@v7
+      - name: install the PostgreSQL wheel's XML runtime
+        if: matrix.stage == 'postgres'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libxml2
       - name: read the uv pin
         id: uv-pin
         run: echo "version=$(cat bro/setup/uv-version)" >> "$GITHUB_OUTPUT"

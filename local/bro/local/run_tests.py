@@ -574,6 +574,9 @@ SANDBOX_PYTEST_FILES = [
 ]
 
 
+POSTGRES_PYTEST_FILES = ['bro/trails/server/postgres_test.py']
+
+
 def _rosters() -> list[tuple[str, Sequence[str]]]:
   """every roster, with the directory its paths are relative to."""
   return [
@@ -584,6 +587,7 @@ def _rosters() -> list[tuple[str, Sequence[str]]]:
     ('.', LLM_PYTEST_FILES),
     ('.', CONFORMANCE_PYTEST_FILES),
     ('.', SANDBOX_PYTEST_FILES),
+    ('.', POSTGRES_PYTEST_FILES),
     *((project.directory, project.pytest_files) for project in PROJECTS),
     (BENCHMARK, BENCHMARK_E2E_PYTEST_FILES),
   ]
@@ -885,6 +889,18 @@ def sandbox_stage(roster: Sequence[str] = SANDBOX_PYTEST_FILES) -> None:
   run(*pytest_command(sys.executable), '-n', 'auto', *roster)
 
 
+def postgres_stage() -> None:
+  step('probe PostgreSQL startup')
+  command = (sys.executable, '-m', 'bro.trails.server.postgres_test_helper')
+  process = subprocess.run(command, capture_output=True, text=True, cwd=DIR)
+  if process.returncode == 77 and 'GITHUB_ACTIONS' not in os.environ:
+    raise StageUnavailable(process.stderr.strip())
+  if process.returncode:
+    raise subprocess.CalledProcessError(process.returncode, command, output=process.stderr)
+  step('pytest over the PostgreSQL roster')
+  run(*pytest_command(sys.executable), '-n', '2', *POSTGRES_PYTEST_FILES)
+
+
 def llm_stage() -> None:
   step('pytest')
   run(*pytest_command(sys.executable), *LLM_PYTEST_FILES)
@@ -920,6 +936,7 @@ STAGES = [
   Stage('types', types_stage, 'pyright'),
   Stage('unit', unit_stage, unit_scope(PYTEST_FILES)),
   Stage('sandbox', sandbox_stage, sandbox_scope(SANDBOX_PYTEST_FILES)),
+  Stage('postgres', postgres_stage, 'pytest over the PostgreSQL roster'),
   *(
     Stage(
       project.stage,

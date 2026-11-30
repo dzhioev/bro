@@ -11,7 +11,7 @@ from typing import BinaryIO
 import pytest
 
 from bro.trails import directory, transfer
-from bro.trails.contract_test import Projection, start_request
+from bro.trails.contract_test_helper import Projection, start_request
 from bro.trails.directory import Boundary
 from bro.trails.local import LocalStore
 from bro.trails.model import (
