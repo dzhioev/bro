@@ -1,6 +1,5 @@
 """Trail directories with atomically committed row extents."""
 
-import base64
 import errno
 import fcntl
 import json
@@ -34,8 +33,6 @@ from bro.trails.model import (
   TrailHasForks,
   TrailNotFound,
   TransientUnavailable,
-  canonical_json_bytes,
-  is_trail_id,
   make_end,
   serve_header,
   timestamp,
@@ -68,7 +65,9 @@ from bro.trails.store import (
   TrailsStore,
   appended,
   check_rows,
+  decode_list_cursor,
   duplicate_append,
+  list_cursor,
   message_types,
   page_size,
   prepare_append,
@@ -174,25 +173,6 @@ def _fold(
   return _Index(stamp_index(projector, state, extent), entries)
 
 
-def _cursor(key: tuple[str, str]) -> str:
-  return base64.urlsafe_b64encode(canonical_json_bytes(key)).decode('ascii')
-
-
-def _decode_cursor(cursor: str) -> tuple[str, str]:
-  try:
-    value = json.loads(base64.b64decode(cursor, altchars=b'-_', validate=True))
-  except ValueError as error:
-    raise InvalidRequest('invalid trails cursor') from error
-  if (
-    not isinstance(value, list)
-    or len(value) != 2
-    or not isinstance(value[0], str)
-    or not is_trail_id(value[1])
-  ):
-    raise InvalidRequest('invalid trails cursor')
-  return value[0], value[1]
-
-
 class LocalStore(TrailsStore):
   def __init__(
     self,
@@ -294,14 +274,18 @@ class LocalStore(TrailsStore):
     with self._write_lock(trail_id) as path, self._snapshot(trail_id, indexed=False) as snapshot:
       header = snapshot.header
       extent = header['extent']
+
+      def stored_digests(start: int) -> Iterator[str]:
+        return (row['sha256'] for row in snapshot.rows(start))
+
       if importing_rows:
-        duplicate = importing.import_append(header, offset, rows, snapshot.rows)
+        duplicate = importing.import_append(header, offset, rows, stored_digests)
         if duplicate is not None:
           return duplicate
       elif 'importing' in header:
         raise TrailCollision(trail_id)
       elif offset != extent:
-        return duplicate_append(offset, extent, rows, snapshot.rows(offset))
+        return duplicate_append(offset, extent, rows, stored_digests)
       attached = list(dict.fromkeys([*header['tools'], *tool_lists]))
       if not rows and attached == header['tools']:
         return appended(extent, 0)
@@ -481,7 +465,7 @@ class LocalStore(TrailsStore):
     limit: int | None = None,
   ) -> TrailPage:
     size = page_size(limit, default=LIST_PAGE_SIZE, maximum=MAX_LIST_PAGE_SIZE)
-    before = _decode_cursor(cursor) if cursor is not None else None
+    before = decode_list_cursor(cursor) if cursor is not None else None
     matches = []
     for header, stamp in self._headers(indexed=True):
       started_at = header['started_at']
@@ -502,7 +486,7 @@ class LocalStore(TrailsStore):
     now = self._clock()
     return {
       'trails': [serve_header(header, stamp, now=now) for _, header, stamp in matches[:size]],
-      'next': _cursor(matches[size - 1][0]) if len(matches) > size else None,
+      'next': list_cursor(matches[size - 1][0]) if len(matches) > size else None,
     }
 
   def get_tool(self, digest: str) -> list:

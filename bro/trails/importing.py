@@ -68,19 +68,19 @@ def import_append(
   header: StoredHeader,
   offset: int,
   rows: list[StoredRow],
-  stored: Callable[[int], Iterable[StoredRow]],
+  stored_digests: Callable[[int], Iterable[str]],
 ) -> Appended | None:
   extent = header['extent']
   if 'importing' not in header:
     try:
-      return duplicate_append(offset, extent, rows, stored(offset))
+      return duplicate_append(offset, extent, rows, stored_digests)
     except AppendConflict as error:
       raise TrailCollision(header['id']) from error
   if offset == extent:
     if extent + len(rows) > header['importing']['extent']:
       raise TrailCollision(header['id'])
     return None
-  return duplicate_append(offset, extent, rows, stored(offset))
+  return duplicate_append(offset, extent, rows, stored_digests)
 
 
 def require_digest(digest: str) -> None:

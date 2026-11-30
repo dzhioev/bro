@@ -20,8 +20,50 @@ the `trails` credential selects its concrete backend, and a process without that
   readers can use that prefix while a writer holds the trail lock.
 - `transfer.py` exports committed prefixes without their indexes and imports store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
-- `contract_test.py` exercises the store interface through a parametrised backend factory;
-  `local_test.py` exercises file mechanics.
+- `contract_test_helper.py` exercises the store interface against the local and PostgreSQL backends;
+  their own test modules cover file and database mechanics.
+
+## Running your own PostgreSQL store
+
+`PostgresStore` supports PostgreSQL 14 through 18, including self-managed databases without AWS.
+Install the `trails-server` extra for PostgreSQL support.
+
+Create a database and a login role that can create and use tables in its `public` schema.
+As a database administrator, run the following in `psql`:
+
+```sql
+CREATE ROLE trails LOGIN;
+CREATE DATABASE trails;
+\connect trails
+GRANT USAGE, CREATE ON SCHEMA public TO trails;
+```
+
+Set the role's password with `\password trails` for password authentication,
+or configure the server's `pg_hba.conf` for certificate authentication and map the certificate identity to the role.
+Use the same role on subsequent opens so it owns the objects it migrates.
+The store creates and upgrades its schema when opened.
+
+The `trails` credential uses `backend: postgres` and a `connection` object of libpq keywords.
+For a password login over TLS using the system's CA store:
+
+```json
+{"backend":"postgres","connection":{"host":"db.example.net","port":5432,"dbname":"trails","user":"trails","password":"<password>","sslmode":"verify-full","sslrootcert":"system"}}
+```
+
+For client certificate authentication:
+
+```json
+{"backend":"postgres","connection":{"host":"db.example.net","dbname":"trails","user":"trails","sslmode":"verify-full","sslrootcert":"system","sslcert":"/path/to/client.crt","sslkey":"/path/to/client.key"}}
+```
+
+For a server certificate issued by your own CA, pass its trust bundle:
+
+```json
+{"backend":"postgres","connection":{"host":"db.example.net","dbname":"trails","user":"trails","password":"<password>","sslmode":"verify-full","sslrootcert":"/path/to/ca.crt"}}
+```
+
+Backups and failover remain the operator's responsibility.
+The store connects directly through libpq; a connection proxy is outside this setup.
 
 ## Legacy architecture
 
