@@ -66,8 +66,8 @@ A subpackage with a map of its own is pointed at, not described here.
   adding and removing installed handlers on the stack the watch store keeps,
   and the producer-side `Stack` that `mission watch` offers each event to, taking a failing handler off
 - `proxy/` — the proxy queue:
-  `state.py` holds the children a proxying session tracks and their unresolved items, in queue order, with the queue's rules, in one locked file under the `proxy` handler's state directory;
-  `handler.py` is the `proxy` session watch handler, applying tracked children's chat and ends to the queue and waking the session only when the open item changes or gains a reply;
+  `state.py` holds the tracked children and their queued batches in one locked file under the `proxy` handler's state directory;
+  `handler.py` is the `proxy` session watch handler;
   `tools.py` is the `proxy::` tools over it
 - `turn_end.py` — `LineSink` and `TurnEnd`, the two harness ports for watch delivery and one-shot settlement,
   the shared verdict over missions, watches, undelivered waking lines, harness background work, and live session traffic,

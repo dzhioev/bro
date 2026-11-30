@@ -126,6 +126,20 @@ class _Proxy:
     proxy_handler(self.queue_file.directory).handle(OfferedEvent(event, 'ROOT', False, ()))
 
 
+def _texts(batch):
+  return [item['text'] for item in batch['items']]
+
+
+def _question(batch, number=1):
+  question = batch['questions'][number - 1]
+  assert question['number'] == number
+  return {'item_id': question['item_id'], 'question_id': question['question_id']}
+
+
+def _shown(batch):
+  return {'batch_id': batch['batch_id'], 'through': batch['through']}
+
+
 @pytest.fixture
 def proxy():
   with watches.Owner.temporary() as owner:
@@ -147,7 +161,8 @@ async def test_tracking_imports_what_the_child_sent_but_answered_questions_and_s
   tracked = await proxy('track', quest_id='Q1', label='fix the board', url='https://t/1')
 
   assert tracked['child'] == 1
-  assert [(item.kind, item.text) for item in proxy.queue_file.read().items] == [
+  assert [item['text'] for item in tracked['open']['items']] == ['draft pr opened', 'which base?']
+  assert [(item.kind, item.text) for item in proxy.queue_file.read().batch_for(1, None).items] == [
     ('notice', 'draft pr opened'),
     ('question', 'which base?'),
   ]
@@ -180,7 +195,7 @@ async def test_an_event_the_import_already_took_is_not_queued_again(proxy, journ
 
   proxy.deliver({**question, 'mission': 'Q1'})
 
-  assert len(proxy.queue_file.read().items) == 1
+  assert len(proxy.queue_file.read().batch_for(1, None).items) == 1
 
 
 @pytest.mark.asyncio
@@ -191,13 +206,13 @@ async def test_a_chat_event_the_snapshot_covered_is_not_queued_when_offered_afte
   trimmed = _worker(2, 'notice', 'cloned the repo')
   journal.chat['Q1'] = [answered, _worker(5, 'reply', 'started', reply_to='S0')]
   await proxy('track', quest_id='Q1', label='first')
-  queued = len(proxy.queue_file.read().items)
+  queued = len(proxy.queue_file.read().batch_for(1, None).items)
 
   proxy.deliver({**answered, 'mission': 'Q1'})
   proxy.deliver({**trimmed, 'mission': 'Q1'})
   proxy.deliver({**_worker(6, 'notice', 'pr opened'), 'mission': 'Q1'})
 
-  texts = [item.text for item in proxy.queue_file.read().items]
+  texts = [item.text for item in proxy.queue_file.read().batch_for(1, None).items]
   assert texts == ['started', 'pr opened'] and queued == 1
 
 
@@ -230,7 +245,7 @@ async def test_an_answer_replies_to_a_question_and_notices_anything_else_then_op
 
   assert journal.sent('Q1') == [('reply', 'A1', 'master')]
   assert journal.sent('Q2') == [('notice', None, 'thanks')]
-  assert after_question['open']['text'] == 'pr opened'
+  assert _texts(after_question['open']) == ['pr opened']
   assert after_notice == {'open': None, 'queue_size': 0}
 
 
@@ -243,7 +258,7 @@ async def test_an_answer_the_host_refuses_leaves_the_item_queued(proxy, journal)
   with pytest.raises(Exception, match='did not receive it'):
     await proxy('answer', text='yes')
 
-  assert (await proxy('status'))['open']['text'] == 'merge?'
+  assert _texts((await proxy('status'))['open']) == ['merge?']
 
 
 @pytest.mark.asyncio
@@ -258,7 +273,7 @@ async def test_an_answer_whose_receipt_never_arrives_is_reported_unconfirmed_and
     await proxy('answer', text='yes')
 
   assert 'did not receive it' not in str(raised.value)
-  assert (await proxy('status'))['open']['text'] == 'merge?'
+  assert _texts((await proxy('status'))['open']) == ['merge?']
 
 
 @pytest.mark.asyncio
@@ -278,62 +293,101 @@ async def test_an_ask_parks_only_after_the_host_confirms_the_send(proxy, journal
 
 
 @pytest.mark.asyncio
-async def test_exact_item_routing_survives_parking_and_a_later_reply_opening_another_item(
-  proxy, journal
-):
+async def test_one_answer_settles_the_reports_and_only_the_selected_question(proxy, journal):
   journal.chat['Q1'] = [
-    _worker(4, 'question', 'merge?', id='A1', pending=True),
-    _worker(5, 'question', 'roll out?', id='A2', pending=True),
+    _worker(4, 'notice', 'draft opened'),
+    _worker(5, 'question', 'merge?', id='A1', pending=True),
+    _worker(6, 'notice', 'tests green'),
+    _worker(7, 'question', 'roll out?', id='A2', pending=True),
   ]
-  await proxy('track', quest_id='Q1', label='first')
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  assert _texts(shown) == ['draft opened', 'merge?', 'tests green', 'roll out?']
+  with pytest.raises(Exception, match='multiple questions'):
+    await proxy('answer', text='yes')
+  assert journal.sent('Q1') == []
 
-  first = await proxy('ask', text='which tests ran?')
-  assert first['open']['text'] == 'roll out?'
-  assert first['queue_size'] == 2
-  second = await proxy('ask', text='which region?', item_id=first['open']['item_id'])
-  assert second['open'] is None
-  assert second['queue_size'] == 2
+  status = await proxy('answer', text='roll it out', **_shown(shown), **_question(shown, 2))
 
-  for seq, asked, reply in [(200, first, 'unit tests'), (201, second, 'Europe')]:
-    proxy.deliver({**_worker(seq, 'reply', reply, reply_to=asked['asked']), 'mission': 'Q1'})
-
-  status = await proxy('status', item_id=first['item_id'])
-  assert status['open']['item_id'] == second['item_id']
-  assert status['item']['side_questions'] == [
-    {'question_id': first['asked'], 'question': 'which tests ran?', 'reply': 'unit tests'}
-  ]
-  await proxy('answer', text='merge it', item_id=first['item_id'])
-  assert journal.sent('Q1')[-1] == ('reply', 'A1', 'merge it')
-  status = await proxy('status', item_id=first['item_id'])
-  assert status['item'] is None
-  assert status['open']['text'] == 'roll out?'
-  with pytest.raises(Exception, match='no longer in the queue'):
-    await proxy('answer', text='wrong item', item_id=first['item_id'])
-  assert journal.sent('Q1')[-1] == ('reply', 'A1', 'merge it')
+  assert journal.sent('Q1') == [('reply', 'A2', 'roll it out')]
+  assert _texts(status['open']) == ['merge?']
+  assert (await proxy('answer', text='merge it'))['open'] is None
 
 
 @pytest.mark.asyncio
-async def test_an_answer_replies_to_the_open_counter_question_and_keeps_the_item(proxy, journal):
-  journal.chat['Q1'] = [_worker(4, 'question', 'merge?', id='A1', pending=True)]
-  await proxy('track', quest_id='Q1', label='first')
-  asked = await proxy('ask', text='which branch?')
-  proxy.deliver(
-    {**_worker(200, 'question', 'main or dev?', id='C1', reply_to=asked['asked']), 'mission': 'Q1'}
-  )
-
-  status = await proxy('answer', text='main')
-
-  assert journal.sent('Q1')[-1] == ('reply', 'C1', 'main')
-  assert status['open']['text'] == 'merge?'
-  assert status['open']['side_questions'] == [
-    {
-      'question_id': asked['asked'],
-      'question': 'which branch?',
-      'reply': 'main or dev?',
-      'counter_question_id': 'C1',
-      'answered': True,
-    },
+async def test_an_answer_to_a_shown_question_leaves_new_items_and_new_side_replies(proxy, journal):
+  journal.chat['Q1'] = [
+    _worker(4, 'question', 'merge?', id='A1', pending=True),
+    _worker(5, 'notice', 'draft opened'),
   ]
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  await proxy('track', quest_id='Q2', label='second')
+  asked = await proxy('ask', text='which tests?', **_question(shown))
+  assert asked['open'] is None
+  assert asked['queue_size'] == 1
+
+  proxy.deliver({**_worker(200, 'notice', 'other child'), 'mission': 'Q2'})
+  proxy.deliver({**_worker(201, 'notice', 'CI running'), 'mission': 'Q1'})
+  still_parked = await proxy('status', child=1)
+  assert _texts(still_parked['open']) == ['other child']
+  assert still_parked['batch']['parked']
+  proxy.deliver({**_worker(202, 'reply', 'unit tests', reply_to=asked['asked']), 'mission': 'Q1'})
+
+  status = await proxy('answer', text='merge it', **_shown(shown), **_question(shown))
+
+  assert journal.sent('Q1')[-1] == ('reply', 'A1', 'merge it')
+  assert _texts(status['open']) == ['merge?', 'CI running']
+  assert status['open']['questions'] == []
+  [side] = status['open']['items'][0]['side_questions']
+  assert side['reply'] == 'unit tests'
+  with pytest.raises(Exception, match='no unanswered question'):
+    await proxy('answer', text='wrong', **_shown(shown), **_question(shown))
+
+  await proxy('ask', text='which unit tests?', item_id=status['open']['items'][0]['item_id'])
+  assert journal.sent('Q1')[-1] == ('question', None, 'which unit tests?')
+  assert 'about' not in journal.chat['Q1'][-1]['head']
+
+
+@pytest.mark.asyncio
+async def test_the_principals_answer_to_an_old_report_leaves_its_new_side_reply(proxy, journal):
+  journal.chat['Q1'] = [_worker(4, 'notice', 'opened a draft')]
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  asked = await proxy('ask', text='what is the link?')
+  proxy.deliver({**_worker(200, 'reply', 'https://pr/1', reply_to=asked['asked']), 'mission': 'Q1'})
+
+  status = await proxy('answer', text='please add the test plan', **_shown(shown))
+
+  assert journal.sent('Q1')[-1] == ('notice', None, 'please add the test plan')
+  [item] = status['open']['items']
+  assert item['side_questions'][0]['reply'] == 'https://pr/1'
+
+
+@pytest.mark.asyncio
+async def test_a_new_arrival_does_not_keep_a_settled_reports_place_in_line(proxy, journal):
+  journal.chat['Q1'] = [_worker(4, 'notice', 'draft opened')]
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  await proxy('track', quest_id='Q2', label='second')
+  proxy.deliver({**_worker(200, 'notice', 'other child'), 'mission': 'Q2'})
+  proxy.deliver({**_worker(201, 'notice', 'CI passed'), 'mission': 'Q1'})
+
+  after = await proxy('dismiss', **_shown(shown))
+
+  assert _texts(after['open']) == ['other child']
+  assert _texts((await proxy('dismiss', **_shown(after['open'])))['open']) == ['CI passed']
+
+
+@pytest.mark.asyncio
+async def test_a_report_answer_cannot_answer_a_later_question_or_clear_later_reports(
+  proxy, journal
+):
+  journal.chat['Q1'] = [_worker(4, 'notice', 'PR opened')]
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  proxy.deliver({**_worker(200, 'notice', 'CI green'), 'mission': 'Q1'})
+  proxy.deliver({**_worker(201, 'question', 'merge?', id='A1'), 'mission': 'Q1'})
+
+  status = await proxy('answer', text='thanks', **_shown(shown))
+
+  assert journal.sent('Q1') == [('notice', None, 'thanks')]
+  assert _texts(status['open']) == ['CI green', 'merge?']
 
 
 @pytest.mark.asyncio
@@ -342,10 +396,9 @@ async def test_an_answer_reaches_the_shown_question_after_a_newer_counter_questi
   proxy, journal, target
 ):
   journal.chat['Q1'] = [_worker(4, 'question', 'merge?', id='A1', pending=True)]
-  await proxy('track', quest_id='Q1', label='first')
-  original = (await proxy('status'))['open']
-  first = await proxy('ask', text='what tests?')
-  second = await proxy('ask', text='what branch?', item_id=original['item_id'])
+  original = (await proxy('track', quest_id='Q1', label='first'))['open']
+  first = await proxy('ask', text='what tests?', **_question(original))
+  second = await proxy('ask', text='what branch?', **_question(original))
   proxy.deliver(
     {**_worker(200, 'question', 'unit or e2e?', id='C1', reply_to=first['asked']), 'mission': 'Q1'}
   )
@@ -358,15 +411,14 @@ async def test_an_answer_reaches_the_shown_question_after_a_newer_counter_questi
   status = await proxy(
     'answer',
     text='principal’s words',
-    item_id=shown['item_id'],
-    question_id=shown['answer_question_id'],
+    **_shown(shown),
+    **_question(shown, 1 if target == 'A1' else 2),
   )
 
   assert journal.sent('Q1')[-1] == ('reply', target, 'principal’s words')
-  assert status['open']['answer_question_id'] == 'C2'
-  await proxy('answer', text='main')
   remaining = 'C1' if target == 'A1' else 'A1'
-  assert (await proxy('status'))['open']['answer_question_id'] == remaining
+  assert [question['question_id'] for question in status['open']['questions']] == [remaining, 'C2']
+  await proxy('answer', text='main', **_question(status['open'], 2))
   assert (await proxy('answer', text='final answer'))['open'] is None
 
 
@@ -388,7 +440,7 @@ async def test_a_side_exchange_is_readable_after_end_replaces_its_item(
   proxy.deliver({'seq': 201, 'mission': 'Q1', 'transition': 'ended', 'outcome': 'ok'})
 
   status = await proxy('status', item_id=asked['item_id'])
-  assert status['open']['kind'] == 'end'
+  assert status['open']['items'][0]['kind'] == 'end'
   assert status['item'] is None
   [side] = status['replaced_item']['side_questions']
   assert side['question_id'] == asked['asked']
@@ -396,37 +448,38 @@ async def test_a_side_exchange_is_readable_after_end_replaces_its_item(
 
 
 @pytest.mark.asyncio
-async def test_dismiss_refuses_an_item_the_child_still_waits_on(proxy, journal):
+async def test_dismiss_clears_only_shown_reports_without_sending_anything(proxy, journal):
   journal.chat['Q1'] = [
-    _worker(4, 'question', 'merge?', id='A1', pending=True),
-    _worker(5, 'notice', 'pr opened'),
+    _worker(4, 'notice', 'pr opened'),
+    _worker(5, 'notice', 'tests green'),
+    _worker(6, 'question', 'merge?', id='A1', pending=True),
   ]
-  await proxy('track', quest_id='Q1', label='first')
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  proxy.deliver({**_worker(200, 'notice', 'deployment ready'), 'mission': 'Q1'})
+
+  status = await proxy('dismiss', **_shown(shown))
+
+  assert _texts(status['open']) == ['merge?', 'deployment ready']
+  assert journal.sent('Q1') == []
+  assert _texts((await proxy('dismiss'))['open']) == ['merge?']
   with pytest.raises(Exception, match='answer it or cancel the child'):
     await proxy('dismiss')
-  await proxy('answer', text='yes')
-
-  asked = await proxy('ask', text='which pr?')
-  proxy.deliver(
-    {**_worker(200, 'question', 'the draft?', id='C1', reply_to=asked['asked']), 'mission': 'Q1'}
-  )
-  with pytest.raises(Exception, match='answer it or cancel the child'):
-    await proxy('dismiss')
-
-  await proxy('answer', text='yes, the draft')
-  assert (await proxy('dismiss'))['queue_size'] == 0
 
 
 @pytest.mark.asyncio
-async def test_an_end_item_is_dismissed_rather_than_answered(proxy, journal, monkeypatch):
-  await proxy('track', quest_id='Q1', label='first')
+async def test_an_end_report_cannot_be_cleared_by_an_earlier_dismissal(proxy, journal, monkeypatch):
+  journal.chat['Q1'] = [_worker(4, 'notice', 'pr opened')]
+  shown = (await proxy('track', quest_id='Q1', label='first'))['open']
+  monkeypatch.setattr(quest, 'open_client', contextlib.nullcontext)
   monkeypatch.setattr(quest, 'query_quest', lambda client, quest_id: {'id': quest_id})
   monkeypatch.setattr(quest, 'answer_of', lambda record: 'done')
   proxy.deliver({'seq': 7, 'mission': 'Q1', 'transition': 'ended', 'outcome': 'ok'})
 
   with pytest.raises(Exception, match='dismiss its report'):
-    await proxy('answer', text='ok')
-  assert (await proxy('dismiss'))['queue_size'] == 0
+    await proxy('answer', text='thanks', **_shown(shown))
+  status = await proxy('dismiss', **_shown(shown))
+  assert _texts(status['open']) == ['done']
+  assert (await proxy('dismiss', **_shown(status['open'])))['queue_size'] == 0
 
 
 @pytest.mark.asyncio
@@ -502,13 +555,11 @@ async def test_an_answer_racing_the_childs_end_is_refused_by_the_live_journal(mo
 
           status = await tools['status'].call({})
           assert isinstance(status, dict)
-          assert status['open']['text'] == 'merge?'
+          assert _texts(status['open']) == ['merge?']
 
 
 @pytest.mark.asyncio
-async def test_a_chained_proxy_can_present_the_next_item_before_the_first_side_reply(
-  proxy, monkeypatch
-):
+async def test_a_chained_proxy_can_present_another_batch_while_one_is_parked(proxy, monkeypatch):
   async with running_live_broker() as (spawner, root_endpoint):
     with contextlib.ExitStack() as scope:
 
@@ -534,26 +585,24 @@ async def test_a_chained_proxy_can_present_the_next_item_before_the_first_side_r
       activate(root_endpoint)
       inner_endpoint = await launch()
       activate(inner_endpoint)
-      leaf_endpoint = await launch()
-      activate(leaf_endpoint)
+      first_leaf = await launch()
+      second_leaf = await launch()
+      activate(first_leaf)
       first = quest.ask('self', 'merge?')
+      activate(second_leaf)
       second = quest.ask('self', 'roll out?')
 
       activate(inner_endpoint)
       owner = scope.enter_context(watches.Owner.temporary())
       server = scope.enter_context(contextlib.closing(proxy_tools.server(lambda: owner.store)))
       inner_proxy = _Proxy(owner.store, server)
-      shown = (await inner_proxy('track', quest_id=leaf_endpoint.quest, label='leaf'))['open']
-      first_presentation = quest.ask('self', shown['text'])
+      shown = (await inner_proxy('track', quest_id=first_leaf.quest, label='first'))['open']
+      await inner_proxy('track', quest_id=second_leaf.quest, label='second')
+      first_presentation = quest.ask('self', 'merge?')
 
       activate(root_endpoint)
       shown_upstream = (await proxy('track', quest_id=inner_endpoint.quest, label='inner'))['open']
-      side = await proxy(
-        'ask',
-        text='which tests?',
-        item_id=shown_upstream['item_id'],
-        question_id=shown_upstream['answer_question_id'],
-      )
+      side = await proxy('ask', text='which tests?', **_question(shown_upstream))
       assert side['open'] is None
 
       activate(inner_endpoint)
@@ -562,13 +611,11 @@ async def test_a_chained_proxy_can_present_the_next_item_before_the_first_side_r
       entry = next(entry for entry in conversation.messages if entry.get('id') == incoming.id)
       assert entry['head']['about'] == first_presentation.question_id
       assert 'reply_to' not in entry
-      forwarded = await inner_proxy(
-        'ask', text=incoming.text, item_id=shown['item_id'], question_id=shown['answer_question_id']
-      )
+      forwarded = await inner_proxy('ask', text=incoming.text, **_question(shown))
       following = forwarded['open']
-      assert shown['answer_question_id'] == first.question_id
-      assert following['answer_question_id'] == second.question_id
-      second_presentation = quest.ask('self', following['text'])
+      assert _question(shown)['question_id'] == first.question_id
+      assert _question(following)['question_id'] == second.question_id
+      second_presentation = quest.ask('self', 'roll out?')
 
       activate(root_endpoint)
       conversation = quest.history(inner_endpoint.quest)
@@ -582,32 +629,24 @@ async def test_a_chained_proxy_can_present_the_next_item_before_the_first_side_r
         if entry.get('id') == second_presentation.question_id
       )
       proxy.deliver({**entry, 'mission': inner_endpoint.quest})
-      next_upstream = (await proxy('status'))['open']
-      assert next_upstream['text'] == 'roll out?'
-      assert next_upstream['child'] == shown_upstream['child']
-      await proxy(
-        'answer',
-        text='roll it out',
-        item_id=next_upstream['item_id'],
-        question_id=next_upstream['answer_question_id'],
-      )
+      outer = await proxy('status', child=1)
+      assert outer['open'] is None
+      assert _texts(outer['batch']) == ['merge?', 'roll out?']
+      await proxy('answer', text='roll it out', **_question(outer['batch'], 2))
 
       activate(inner_endpoint)
       conversation = quest.history('self')
       [reply] = [entry for entry in conversation.messages if entry['role'] == 'reply']
       assert reply['reply_to'] == second_presentation.question_id
       await inner_proxy(
-        'answer',
-        text=reply['head']['text'],
-        item_id=following['item_id'],
-        question_id=following['answer_question_id'],
+        'answer', text=reply['head']['text'], **_shown(following), **_question(following)
       )
 
-      activate(leaf_endpoint)
-      conversation = quest.history('self')
-      [reply] = [entry for entry in conversation.messages if entry['role'] == 'reply']
+      activate(second_leaf)
+      [reply] = [entry for entry in quest.history('self').messages if entry['role'] == 'reply']
       assert (reply['reply_to'], reply['head']['text']) == (second.question_id, 'roll it out')
-      assert {question.id for question in conversation.awaiting} == {forwarded['asked']}
+      activate(first_leaf)
+      assert {question.id for question in quest.history('self').awaiting} == {forwarded['asked']}
 
 
 @pytest.mark.asyncio
@@ -626,16 +665,19 @@ async def test_local_removal_returns_the_final_side_exchange(proxy, journal, act
   await proxy('track', quest_id='Q1', label='first')
   await proxy('track', quest_id='Q2', label='second')
   asked = await proxy('ask', text='which pr?')
-  assert asked['open']['text'] == 'deploy?'
+  assert _texts(asked['open']) == ['deploy?']
   if reply is not None:
     proxy.deliver({**_worker(200, 'reply', reply, reply_to=asked['asked']), 'mission': 'Q1'})
 
-  fields = {'text': 'yes', 'question_id': 'A1'} if action == 'answer' else {}
-  status = await proxy(action, item_id=asked['item_id'], **fields)
+  fields = (
+    {'text': 'yes', 'item_id': asked['item_id'], 'question_id': 'A1'} if action == 'answer' else {}
+  )
+  status = await proxy(action, batch_id=asked['batch_id'], **fields)
 
-  assert status['open']['text'] == 'deploy?'
+  assert _texts(status['open']) == ['deploy?']
   assert status['queue_size'] == 1
-  assert status['resolved_item']['item_id'] == asked['item_id']
-  [side] = status['resolved_item']['side_questions']
+  [resolved] = status['resolved_items']
+  assert resolved['item_id'] == asked['item_id']
+  [side] = resolved['side_questions']
   assert side['question_id'] == asked['asked']
   assert side.get('reply') == reply
