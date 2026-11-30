@@ -12,6 +12,7 @@ from bro.broker.brotocol import Message, Tag
 from bro.broker.dispatcher import (
   CANCEL,
   CHAT,
+  DRAIN,
   EVENTS,
   PING,
   QUERY,
@@ -19,6 +20,7 @@ from bro.broker.dispatcher import (
   Dispatcher,
   cancel_handler,
   chat_handler,
+  drain_handler,
   events_handler,
   ping_handler,
   query_handler,
@@ -1259,6 +1261,78 @@ async def test_a_dead_requester_orphans_the_quests_it_asked_for_down_the_tree():
     (peer, message.request_id, message.payload['detail']['reason'])
     for peer, message in runtime.sent[delivered_before:]
   ] == [('requester', 'child', 'exit')]
+
+
+@pytest.mark.asyncio
+async def test_drain_reaps_descendants_before_their_parent_and_detaches_expected_workers(
+  monkeypatch,
+):
+  dispatcher, runtime = _dispatcher()
+  dispatcher.live['root-quest'] = dispatcher.journal.records['root-quest']
+  dispatcher.on(DRAIN, drain_handler)
+  dispatcher.on('work', _spawn_handler(cast(Spawner, runtime)))
+  dispatcher.on(
+    'manual',
+    lambda context, peer, message: context.expect(
+      peer, type='bro', talk=frozenset(), ready=lambda channel: None
+    ),
+  )
+  messages: asyncio.Queue[Message] = asyncio.Queue()
+  monkeypatch.setattr(runtime, 'send', lambda peer, message: messages.put_nowait(message))
+
+  async def received(request_id, *, transition=None):
+    while True:
+      message = await messages.get()
+      if message.request_id == request_id and (
+        transition is None or message.payload.get('transition') == transition
+      ):
+        return message
+
+  def request(peer, kind, request_id, **args):
+    dispatcher.on_message(peer, _request(kind, args, request_id))
+
+  async with asyncio.timeout(5):
+    request('requester', 'work', 'child')
+    await received('child', transition='started')
+    child_peer = dispatcher.journal.records['child'].worker
+    assert child_peer is not None
+    request(child_peer, 'work', 'grandchild')
+    await received('grandchild', transition='started')
+    request('requester', 'manual', 'manual-child')
+    await received('manual-child', transition='accepted')
+    manual_peer = dispatcher.journal.records['manual-child'].worker
+    assert manual_peer is not None
+    runtime.events[manual_peer].on_connect()
+    await received('manual-child', transition='started')
+
+    grandchild = runtime.handles['grandchild']
+    grandchild.release = asyncio.Event()
+    stopping = asyncio.Event()
+    kill = grandchild.kill
+
+    async def stop_grandchild():
+      stopping.set()
+      await kill()
+
+    monkeypatch.setattr(grandchild, 'kill', stop_grandchild)
+
+    request('requester', DRAIN, 'prepare', prepare=True)
+    assert (await received('prepare')).payload['value']['active']
+    assert not grandchild.killed
+    request(child_peer, 'work', 'too-late')
+    assert (await received('too-late')).outcome == 'denied'
+    request('requester', DRAIN, 'drain')
+    await stopping.wait()
+    assert not runtime.handles['child'].killed
+    assert dispatcher.journal.records['manual-child'].state == 'started'
+    grandchild.release.set()
+    assert (await received('drain')).outcome == 'ok'
+
+  records = dispatcher.journal.records
+  assert records['child'].settled and records['child'].reason == 'killed'
+  assert records['grandchild'].settled and records['grandchild'].reason == 'killed'
+  assert records['manual-child'].settled and records['manual-child'].reason == 'detached'
+  assert records['root-quest'].state == 'accepted'
 
 
 @pytest.mark.asyncio

@@ -189,6 +189,10 @@ class Context:
     self.spawned = []
     self.jobs = []
     self.expected = []
+    self.draining_missions: set[str] = set()
+
+  def draining(self, mission_id: str) -> bool:
+    return mission_id in self.draining_missions
 
   def deny(self, peer, error, *, type=None):
     self.denied.append((peer, error, type))
@@ -260,6 +264,16 @@ def _handle(control, message):
   context = Context()
   control.handle(cast(Any, context), ROOT, message)
   return context
+
+
+def test_a_draining_owner_cannot_start_a_worker(tmp_path, owner):
+  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  context = Context()
+  context.draining_missions.add(owner.mission)
+  control.handle(cast(Any, context), ROOT, _message(value=1))
+  assert context.spawned == []
+  [(_, error, worker_type)] = context.denied
+  assert worker_type == 'test' and 'shutting down' in error
 
 
 def test_spawn_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
@@ -713,6 +727,7 @@ def test_manual_prepare_defers_exhausted_allowance_check_to_commit(allowance_con
   context = SimpleNamespace(
     journal=SimpleNamespace(records={token: SimpleNamespace(parent=identifier, state='accepted')}),
     reply=lambda peer, result: replies.append(result),
+    draining=lambda mission_id: False,
   )
   control.commit(
     context,
