@@ -9,6 +9,9 @@ stored-row reads and transfers preserve the line.
 It depends on core alone;
 neither a harness nor a provider SDK is needed to read native trails.
 
+`bro/native_trails/projector.py` folds and projects native run log records through the `bro.trail_projectors` entry for `bro`.
+It reads the wire named on each call; it never needs the wire that claims untagged records.
+
 Formatting, linting, typing and the test gate belong to the repository root.
 Build with `uv build --package bro-native-trails`.
 The package `__init__.py` stays empty.

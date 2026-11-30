@@ -40,6 +40,10 @@ A distribution contributes through these `[project.entry-points]` groups of its 
   The native harness serves recipes whose `WIRE` has an installed client, and auxiliary calls open the same clients through `bro.llm.wires.open`
 - `bro.trail_formats` — trail-format objects, `<name> = "<module>:<object>"`;
   each object is a `bro.trails.legacy.backends.TrailFormat` whose `name` matches the entry
+- `bro.trail_projectors` — record projectors, `<format> = "<module>:<object>"`;
+  each object is a `bro.trails.projectors.Projector` whose `format` matches the entry.
+  One projector declares the record versions it reads and increments its revision when its fold or messages can change.
+  It takes any record text, leaving unreadable records as raw harness events.
 
 The `bro.` entry-point namespace defines the runtime toolset's roots:
 any installed distribution contributing an entry in a group with that prefix joins the bundle, with its counted dependency closure (the ride reference, "Runtime bundles").

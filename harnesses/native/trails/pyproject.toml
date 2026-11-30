@@ -13,6 +13,9 @@ dependencies = ["bro"]
 [project.entry-points."bro.trail_formats"]
 bro = "bro.native_trails.format:BRO_FORMAT"
 
+[project.entry-points."bro.trail_projectors"]
+bro = "bro.native_trails.projector:BRO_PROJECTOR"
+
 [tool.uv.sources]
 bro = { workspace = true }
 
