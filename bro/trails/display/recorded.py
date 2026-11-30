@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
-from bro.trails import backends
 from bro.trails.display.core import DisplayDataError
 from bro.trails.display.records import (
   AssistantText,
@@ -30,9 +29,10 @@ from bro.trails.display.records import (
   TrailMetadata,
   UserInput,
 )
-from bro.trails.lineage import walk_header_chain
-from bro.trails.model import MESSAGE_TYPES, UNREPORTED_END_INFERENCE, spill_descriptor
-from bro.trails.store import TrailsStore
+from bro.trails.legacy import backends
+from bro.trails.legacy.lineage import walk_header_chain
+from bro.trails.legacy.model import MESSAGE_TYPES, UNREPORTED_END_INFERENCE, spill_descriptor
+from bro.trails.legacy.store import TrailsStore
 
 
 def _require_string(value: Any, name: str, *, nonempty: bool = False) -> str:

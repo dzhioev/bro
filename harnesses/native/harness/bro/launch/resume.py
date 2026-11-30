@@ -10,9 +10,9 @@ from bro.llm.resolved import ResolvedRecipe
 from bro.native.run_log import Snapshot, chain, latest, read
 from bro.native.runner import Runner
 from bro.native_trails.format import STEP_LINE_FORMAT
-from bro.trails.backends import get_format
 from bro.trails.display import DisplayRecord
 from bro.trails.display.recorded import MessageAdapter
+from bro.trails.legacy.backends import get_format
 
 RESUME_LATEST = 'latest'
 

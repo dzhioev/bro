@@ -12,11 +12,11 @@ from bro.native.run_log_test_helper import open_log, session_environment
 from bro.native.trail_recorder import Recorder
 from bro.native_trails.format import STEP_LINE_FORMAT
 from bro.summon import SUMMONED_ENV, SUMMONER_ENV
-from bro.trails.local import LocalStore
-from bro.trails.model import tools_sha256
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import tools_sha256
+from bro.trails.legacy.store import AppendConflict, InvalidRequest, PermissionDenied, TrailNotFound
 from bro.trails.record import spine
 from bro.trails.record.session import managed_session
-from bro.trails.store import AppendConflict, InvalidRequest, PermissionDenied, TrailNotFound
 
 
 class Store(LocalStore):
@@ -338,7 +338,7 @@ def test_byte_bound_uses_encoded_line_rows(setup, monkeypatch):
     writer.step('user_input', text)
   writer.end('ok')
   recorder.tick()
-  from bro.trails.model import canonical_json_bytes
+  from bro.trails.legacy.model import canonical_json_bytes
 
   for _, records, _ in store.appends:
     assert len(records) == 1 or sum(len(canonical_json_bytes(record)) for record in records) <= 300
@@ -500,8 +500,8 @@ def test_lost_start_reply_retries_the_same_mapped_identity(setup, monkeypatch):
 def test_a_colliding_named_start_permanently_refuses_recording(setup, monkeypatch, predecessor):
   from bro.llm.tracker import RunFork
   from bro.native.run_log import RunLog
-  from bro.trails.model import StartRequest
-  from bro.trails.store import TrailCollision
+  from bro.trails.legacy.model import StartRequest
+  from bro.trails.legacy.store import TrailCollision
 
   path, store, recorder = setup
   occupied = store.start_trail(

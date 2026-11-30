@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from bro.base.lulid import lulid
-from bro.trails.model import MESSAGE_TYPES, StartRequest, validate_end
+from bro.trails.legacy.model import MESSAGE_TYPES, StartRequest, validate_end
 
 
 def _wire_request(**overrides):

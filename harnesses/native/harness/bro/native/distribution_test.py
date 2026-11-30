@@ -391,7 +391,7 @@ def test_native_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
   probe = """
 import importlib.metadata
 import sys
-from bro.trails.backends import get_format
+from bro.trails.legacy.backends import get_format
 entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_formats') if entry.name == 'bro')
 assert entry.dist.name == 'bro-native-trails'
 events = get_format('bro').project({
@@ -494,7 +494,7 @@ def test_claude_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
 import importlib.metadata
 import json
 import sys
-from bro.trails.backends import get_format
+from bro.trails.legacy.backends import get_format
 entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_formats') if entry.name == 'claude')
 assert entry.dist.name == 'bro-claude-trails'
 record = {'type': 'assistant', 'message': {'model': 'model', 'content': [

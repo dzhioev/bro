@@ -4,9 +4,9 @@ from unittest.mock import patch
 import pytest
 
 from bro.base import credentials
-from bro.trails.local import LocalStore
-from bro.trails.network import NetworkStore
-from bro.trails.store import (
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.network import NetworkStore
+from bro.trails.legacy.store import (
   TrailsStore,
   build_store,
   configured_store,
@@ -24,7 +24,7 @@ def test_missing_backend_keeps_selecting_service():
 
 
 def test_explicit_local_backend_uses_the_project_root(tmp_path, monkeypatch):
-  monkeypatch.setattr('bro.trails.store.paths.project_root', lambda: tmp_path)
+  monkeypatch.setattr('bro.trails.legacy.store.paths.project_root', lambda: tmp_path)
   store = build_store({'backend': 'local'})
   assert isinstance(store, LocalStore)
   assert store.root == workspace_paths.trails_dir().resolve()
@@ -51,7 +51,7 @@ def test_unknown_backend_fails():
 
 
 def test_the_local_root_sits_beside_the_projects_other_state(tmp_path, monkeypatch):
-  monkeypatch.setattr('bro.trails.store.paths.project_root', lambda: tmp_path)
+  monkeypatch.setattr('bro.trails.legacy.store.paths.project_root', lambda: tmp_path)
   assert local_root() == workspace_paths.trails_dir()
 
 
@@ -84,8 +84,10 @@ def test_a_configured_credential_resolves_to_its_own_backend():
 
 
 def test_default_store_records_locally_without_the_trails_credential(tmp_path, monkeypatch):
-  monkeypatch.setattr('bro.trails.store.paths.project_root', lambda: tmp_path)
-  with patch('bro.trails.store.credentials.default_store', return_value=_credential_store(None)):
+  monkeypatch.setattr('bro.trails.legacy.store.paths.project_root', lambda: tmp_path)
+  with patch(
+    'bro.trails.legacy.store.credentials.default_store', return_value=_credential_store(None)
+  ):
     store = default_store()
 
   assert isinstance(store, LocalStore)
@@ -93,7 +95,9 @@ def test_default_store_records_locally_without_the_trails_credential(tmp_path, m
 
 
 def test_configured_store_builds_the_named_backend():
-  with patch('bro.trails.store.credentials.get_json', return_value={'backend': 'dynamo'}) as read:
+  with patch(
+    'bro.trails.legacy.store.credentials.get_json', return_value={'backend': 'dynamo'}
+  ) as read:
     with patch('bro.trails.server.dynamo.build_dynamo_store', lambda config: 'DYNAMO'):
       assert configured_store() == 'DYNAMO'
   read.assert_called_once_with('trails')
@@ -101,7 +105,7 @@ def test_configured_store_builds_the_named_backend():
 
 def test_configured_store_requires_the_trails_credential():
   with patch(
-    'bro.trails.store.credentials.get_json', side_effect=credentials.SecretNotFound('trails')
+    'bro.trails.legacy.store.credentials.get_json', side_effect=credentials.SecretNotFound('trails')
   ):
     with pytest.raises(credentials.SecretNotFound):
       configured_store()

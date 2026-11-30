@@ -12,8 +12,8 @@ from bro.claude import runner
 from bro.claude.claude_config import claude_projects_dir
 from bro.claude.fake_claude_test_helper import write_fake_claude
 from bro.monitor import SESSION_DIR_ENV, health
-from bro.trails.local import LocalStore
-from bro.trails.store import local_root
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.store import local_root
 from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.paths import BASE_SHA_ENV, BRANCH_ENV
 from ride.do_ride import SessionRun

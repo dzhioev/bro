@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 from bro.claude_trails import lineage
 from bro.llm import wires
-from bro.trails.backends import (
+from bro.trails.legacy.backends import (
   Classification,
   OpenedBody,
   ParsedRecord,

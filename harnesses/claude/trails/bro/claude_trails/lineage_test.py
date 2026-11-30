@@ -5,8 +5,8 @@ from typing import Any, Optional
 import pytest
 
 from bro.claude_trails.lineage import resolve
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest, payload_sha256
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest, payload_sha256
 
 
 def _record(**fields: Any) -> str:

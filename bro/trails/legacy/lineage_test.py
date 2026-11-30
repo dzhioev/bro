@@ -1,6 +1,6 @@
 import pytest
 
-from bro.trails.lineage import LineageHead, walk_header_chain
+from bro.trails.legacy.lineage import LineageHead, walk_header_chain
 
 
 def _fold(head: LineageHead, count: int, *, start: int = 0, uuids: bool = True) -> LineageHead:

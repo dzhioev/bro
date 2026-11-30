@@ -12,7 +12,6 @@ from bro.llm.observer import (
   TurnCompletedEvent,
   TurnStartedEvent,
 )
-from bro.trails import backends
 from bro.trails.display import (
   AssistantText,
   DisplayDataError,
@@ -36,8 +35,9 @@ from bro.trails.display import (
   UserInput,
   preset,
 )
-from bro.trails.format_test_helper import TEST_FORMAT
-from bro.trails.store import TrailsStore
+from bro.trails.legacy import backends
+from bro.trails.legacy.format_test_helper import TEST_FORMAT
+from bro.trails.legacy.store import TrailsStore
 
 
 class FakeClient:

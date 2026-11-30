@@ -3,8 +3,8 @@ from decimal import Decimal
 import pytest
 
 from bro.trails.cost import UnpricedCallError, strict_trail_cost, trail_cost
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
 from bro.trails.record.spine import Recording
 
 

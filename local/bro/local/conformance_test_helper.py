@@ -19,7 +19,7 @@ import pytest
 from bro.base import configs
 from bro.base.spawn import console_script
 from bro.harness import installed_harness_names
-from bro.trails.local import LocalStore
+from bro.trails.legacy.local import LocalStore
 from bro.workspace.paths import ride_trails_dir
 
 # the recipes each harness is supported under, as `--llm` takes them

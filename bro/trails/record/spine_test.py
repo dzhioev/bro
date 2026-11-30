@@ -3,11 +3,11 @@ import json
 import pytest
 
 from bro.base.lulid import is_lulid, lulid
-from bro.trails.local import LocalStore
-from bro.trails.model import StartRequest
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.store import TrailCollision, TransientUnavailable
 from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
 from bro.trails.record.spine import MappedStart
-from bro.trails.store import TrailCollision, TransientUnavailable
 
 
 def _request(**fields):

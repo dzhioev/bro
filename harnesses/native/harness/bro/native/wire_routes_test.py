@@ -23,8 +23,8 @@ from bro.native.silent_turn_test_helper import JOB_TOOL, ReleaseWhenIdle, ShellB
 from bro.native.wire_fixtures_test_helper import call, message, response
 from bro.openai.declaration import Recipe as ResponsesSpec
 from bro.registry import create_bro
-from bro.trails.local import LocalStore
-from bro.trails.store import fetch_recorded_trail
+from bro.trails.legacy.local import LocalStore
+from bro.trails.legacy.store import fetch_recorded_trail
 from bro.wire_chat.decode import counts, decode
 
 

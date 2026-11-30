@@ -4,9 +4,9 @@ import json
 from collections.abc import Callable
 from typing import Any, Optional
 
-from bro.trails import backends, formats, importing, rows
+from bro.trails.legacy import backends, formats, importing, rows
+from bro.trails.legacy.store import delete_manifest
 from bro.trails.server import dynamo_types
-from bro.trails.store import delete_manifest
 
 _ROW_STORAGE_FIELDS = frozenset(
   {

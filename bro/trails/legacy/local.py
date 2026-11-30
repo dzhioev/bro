@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from bro.base.lulid import lulid
-from bro.trails import backends, formats, importing, model, rows
-from bro.trails.lineage import LineageDecision
-from bro.trails.model import (
+from bro.trails.legacy import backends, formats, importing, model, rows
+from bro.trails.legacy.lineage import LineageDecision
+from bro.trails.legacy.model import (
   UNREPORTED_END_INFERENCE,
   StartRequest,
   canonical_json_bytes,
@@ -26,7 +26,7 @@ from bro.trails.model import (
   payload_sha256,
   validate_end,
 )
-from bro.trails.store import (
+from bro.trails.legacy.store import (
   AppendConflict,
   ToolNotFound,
   TrailNotFound,
