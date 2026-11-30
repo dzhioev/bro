@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.5.0
+version: 3.6.0
 ---
 
 # Reflect
@@ -89,6 +89,11 @@ Where the run diverged, name what in the definition caused it:
 - output the text asks for that nobody acted on
 - silence where the procedure needed an instruction — a step it lacks, a case it does not cover
 
+A cause read off the record, such as a denial that names the missing grant, stands.
+An inferred one
+— an ambiguity, a silence
+— is tested against other runs:
+it holds when the divergence follows the wording, recurring where runs carried it and absent where they did not, and is named a hypothesis until runs show that.
 A divergence against a definition that was clear and complete on the point is the session's, not the definition's:
 a single misjudgment against an already-clear rule earns no edit
 — restating a rule louder is bloat, not a fix.
