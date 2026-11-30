@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.4.0
+version: 3.5.0
 ---
 
 # Reflect
@@ -159,12 +159,14 @@ the step, rule, or capability, what the run did with it, what in the definition 
 where no text carries the point yet, say so and give where the edit would go, and where the current text is out of this session's reach, say it was not read.
 Then end the turn:
 what is wrong and what to change are the user's to confirm, as in [[fix]].
-Deliver only the proposals they confirm.
-Delivery is per proposal:
+Deliver only the proposals they confirm, and start once every proposal has its answer:
+a proposal their reply passes over, questions or reshapes is still open.
+Each confirmed proposal takes its own route:
 fix it in place when this session can edit the surface
-— apply the edit, verify it like any other change, and land it per [[run pr]];
+— apply the edit and verify it like any other change;
 file it as a task when the surface is beyond this session's reach, the fix is substantial design or code work, or the user wants it deferred;
 hand the user the entry when the surface is the host's own config, which no repository carries.
+The edits fixed in place then go to [[run pr]] together, which settles how they split into commits.
 
 To file:
 with task tools mounted, create one task per proposal carrying the drafted edit in its body, plus the provenance a fixing session needs to revisit the material when it can be identified
