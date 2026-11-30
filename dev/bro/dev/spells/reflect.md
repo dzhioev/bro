@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.2.0
+version: 3.3.0
 ---
 
 # Reflect
@@ -149,7 +149,7 @@ Read the current text first and write the edit against it
 — the reading was against the version in force, and where the current file has moved on since the run, a finding it already covers is closed rather than fixed twice;
 without file access, specify the edit precisely enough that a dev session can apply it unseen:
 surface, section, current wording, proposed wording.
-Keep each edit as small as the fix allows and independent fixes as independent proposals, reviewed and landed separately:
+Keep each edit as small as the fix allows and independent fixes as independent proposals:
 an iteration stays small enough for the next runs to test, and the definition converges instead of accumulating rules and grants.
 
 ## Deliver
