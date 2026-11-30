@@ -13,7 +13,17 @@ the `trails` credential selects its concrete backend, and a process without that
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
   An index has one stamp for the whole trail.
 
-## Architecture
+- `store.py` owns the new `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
+  `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
+- `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
+  The atomic header's byte boundary commits the row prefix;
+  readers can use that prefix while a writer holds the trail lock.
+- `transfer.py` exports committed prefixes without their indexes and imports store directories in fork order.
+  An import proves the prefix it skips and seals with the whole source digest even on a rerun.
+- `contract_test.py` exercises the store interface through a parametrised backend factory;
+  `local_test.py` exercises file mechanics.
+
+## Legacy architecture
 
 ```text
 bro · claude recorders                     readers
