@@ -22,6 +22,7 @@ _GROUPS = (
   *_PROVIDER_WIRE_GROUPS,
   'bro.harnesses',
   'bro.trail_formats',
+  'bro.trail_projectors',
 )
 
 _SDK_PACKAGES = {'openai', 'anthropic'}

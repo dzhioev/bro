@@ -1,0 +1,292 @@
+"""Record projection, index folding, and the installed projector registry."""
+
+import importlib.metadata
+import json
+import math
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from functools import cached_property, wraps
+from typing import Any, Literal, NoReturn, NotRequired, TypedDict, cast, get_args
+
+from bro.llm import wires
+from bro.llm.records import Call, DecodedCall, Message as TextPart, Reasoning, Unknown
+from bro.trails.model import (
+  Declared,
+  Fold,
+  Index,
+  Record,
+  RowEntry,
+  StoredRow,
+  canonical_json_bytes,
+  is_record_format,
+)
+
+ENTRY_POINT_GROUP = 'bro.trail_projectors'
+
+MessageType = Literal[
+  'system_prompt',
+  'user_input',
+  'notification',
+  'llm_call',
+  'reasoning',
+  'assistant',
+  'tool_call',
+  'tool_result',
+  'error',
+  'harness_event',
+]
+MESSAGE_TYPES = frozenset(get_args(MessageType))
+IndexState = Literal['absent', 'current', 'behind']
+
+
+class Source(TypedDict):
+  """Response parts keep their wire position; one wire item can emit several messages."""
+
+  step: int
+  index: int
+
+
+class Message(TypedDict):
+  type: MessageType
+  ts: str | None
+  source: Source
+  content: NotRequired[Any]
+  raw: NotRequired[Any]
+  event: NotRequired[str]
+  model: NotRequired[str]
+  usage: NotRequired[dict[str, Any]]
+  service_tier: NotRequired[str]
+  stop: NotRequired[str]
+  terminal: NotRequired[bool]
+  tool_name: NotRequired[str | None]
+  call_id: NotRequired[str | None]
+  arguments: NotRequired[Any]
+  is_error: NotRequired[bool]
+  isMeta: NotRequired[bool]
+  isSidechain: NotRequired[bool]
+  interrupted: NotRequired[bool]
+
+
+@dataclass(frozen=True)
+class Projector:
+  format: str
+  revision: int
+  versions: frozenset[int]
+  fold: Callable[[Fold, int, str], tuple[Fold, RowEntry]]
+  messages: Callable[[int, str, RowEntry], list[Message]]
+  message_types: frozenset[MessageType]
+  owner: Callable[[Declared], str | None]
+
+  def __post_init__(self) -> None:
+    if not is_record_format(self.format):
+      raise ValueError(f'invalid projector format {self.format!r}')
+    if type(self.revision) is not int or self.revision <= 0:
+      raise ValueError('projector revision must be a positive integer')
+    if not self.versions or any(
+      type(version) is not int or version < 0 for version in self.versions
+    ):
+      raise ValueError('projector versions must be non-negative integers')
+    if self.message_types - MESSAGE_TYPES:
+      raise ValueError('projector declares unknown message types')
+
+  @property
+  def by(self) -> str:
+    return f'{self.format}@{self.revision}'
+
+
+class ProjectorRegistry:
+  def __init__(self) -> None:
+    self._projectors: dict[str, Projector] = {}
+
+  @cached_property
+  def _entries(self) -> dict[str, importlib.metadata.EntryPoint]:
+    entries: dict[str, importlib.metadata.EntryPoint] = {}
+    for entry in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
+      if not is_record_format(entry.name):
+        raise ValueError(f'invalid projector entry point {entry.name!r}')
+      if entry.name in entries:
+        raise ValueError(f'duplicate trail projector {entry.name!r}')
+      entries[entry.name] = entry
+    return entries
+
+  def get(self, record: Record) -> Projector | None:
+    name = record['format']
+    entry = self._entries.get(name)
+    if entry is None:
+      return None
+    if name not in self._projectors:
+      projector = entry.load()
+      if not isinstance(projector, Projector) or projector.format != name:
+        raise TypeError(f'projector entry point {name!r} must load a Projector of the same format')
+      self._projectors[name] = projector
+    projector = self._projectors[name]
+    return projector if record['version'] in projector.versions else None
+
+
+registry = ProjectorRegistry()
+
+
+def empty_fold() -> Fold:
+  return {'usage': {}, 'kinds': {}, 'turns': 0}
+
+
+def stamp_index(projector: Projector, fold: Fold, through: int) -> Index:
+  return {**fold, 'by': projector.by, 'through': through}
+
+
+def index_state(index: Index | None, extent: int, projector: Projector | None) -> IndexState:
+  if index is None:
+    return 'absent'
+  if projector is not None and index['by'] == projector.by and index['through'] == extent:
+    return 'current'
+  return 'behind'
+
+
+def fold_rows(
+  projector: Projector,
+  rows: Iterable[StoredRow],
+  *,
+  emit_entry: Callable[[int, RowEntry], None],
+) -> Index:
+  fold = empty_fold()
+  through = 0
+  for row in rows:
+    if row['step'] != through:
+      raise ValueError(f'expected row at step {through}, got {row["step"]}')
+    fold, entry = projector.fold(fold, through, row['record'])
+    emit_entry(through, entry)
+    through += 1
+  return stamp_index(projector, fold, through)
+
+
+def _not_json(value: str) -> NoReturn:
+  raise ValueError(f'invalid json number {value}')
+
+
+def _finite_float(value: str) -> float:
+  number = float(value)
+  if not math.isfinite(number):
+    _not_json(value)
+  return number
+
+
+def parse_record(record: str) -> dict[str, Any] | None:
+  try:
+    value = json.loads(record, parse_constant=_not_json, parse_float=_finite_float)
+    if '\\u' in record:
+      canonical_json_bytes(value)
+  except (ValueError, RecursionError):
+    return None
+  return value if isinstance(value, dict) else None
+
+
+def count_kind(fold: Fold, kind: str, *, turn: bool = False) -> Fold:
+  kinds = fold['kinds']
+  return {**fold, 'kinds': {**kinds, kind: kinds.get(kind, 0) + 1}, 'turns': fold['turns'] + turn}
+
+
+def add_usage(fold: Fold, model: str, usage: dict) -> Fold | None:
+  totals = fold['usage']
+  try:
+    updated = _add_numeric_leaves(totals.get(model, {}), usage)
+    canonical_json_bytes({'usage': {model: updated}})
+  except (ValueError, RecursionError, OverflowError):
+    return None
+  return {**fold, 'usage': {**totals, model: updated}}
+
+
+def _add_numeric_leaves(left: dict, right: dict) -> dict:
+  result = dict(left)
+  for key, value in right.items():
+    previous = left.get(key)
+    if isinstance(value, dict):
+      result[key] = _add_numeric_leaves(previous if isinstance(previous, dict) else {}, value)
+    elif type(value) in (int, float):
+      result[key] = previous + value if type(previous) in (int, float) else value
+  return result
+
+
+def message(
+  step: int, entry: RowEntry, type: MessageType, index: int = 0, **fields: Any
+) -> Message:
+  return cast(
+    Message, {'type': type, 'ts': entry['ts'], 'source': {'step': step, 'index': index}, **fields}
+  )
+
+
+def raw_message(step: int, record: str, entry: RowEntry) -> list[Message]:
+  return [message(step, entry, 'harness_event', raw=record)]
+
+
+def decode_response(wire: str, response: dict) -> DecodedCall | None:
+  try:
+    decoder = wires.registry.get(wire)
+  except wires.WireUnavailable:
+    return None
+  try:
+    return decoder.decode(response)
+  except (KeyError, TypeError, ValueError, RecursionError, OverflowError):
+    return None
+
+
+def _decoded_part_messages(step: int, entry: RowEntry, decoded: DecodedCall) -> list[Message]:
+  messages: list[Message] = []
+  for part in decoded.parts:
+    if isinstance(part, Reasoning):
+      messages.append(message(step, entry, 'reasoning', part.index, content=part.text))
+    elif isinstance(part, TextPart):
+      messages.append(
+        message(
+          step,
+          entry,
+          'assistant',
+          part.index,
+          content=part.text,
+          terminal=decoded.terminal and not part.commentary,
+        )
+      )
+    elif isinstance(part, Call):
+      messages.append(
+        message(
+          step,
+          entry,
+          'tool_call',
+          part.index,
+          tool_name=part.name,
+          call_id=part.call_id,
+          arguments=part.arguments,
+        )
+      )
+    elif isinstance(part, Unknown):
+      messages.append(message(step, entry, 'harness_event', part.index, raw=part.raw))
+  return messages
+
+
+def llm_messages(
+  step: int, entry: RowEntry, decoded: DecodedCall, *, usage: dict | None
+) -> list[Message]:
+  events: list[Message] = []
+  if usage is not None:
+    fields: dict[str, Any] = {'model': decoded.model, 'usage': usage}
+    if decoded.service_tier is not None:
+      fields['service_tier'] = decoded.service_tier
+    if decoded.stop != 'completed':
+      fields['stop'] = decoded.stop
+    events.append(message(step, entry, 'llm_call', **fields))
+  events.extend(_decoded_part_messages(step, entry, decoded))
+  return events
+
+
+def serializable_messages(
+  project: Callable[[int, str, RowEntry], list[Message]],
+) -> Callable[[int, str, RowEntry], list[Message]]:
+  @wraps(project)
+  def checked(step: int, record: str, entry: RowEntry) -> list[Message]:
+    events = project(step, record, entry)
+    try:
+      canonical_json_bytes(events)
+    except (ValueError, RecursionError):
+      return raw_message(step, record, entry)
+    return events
+
+  return checked
