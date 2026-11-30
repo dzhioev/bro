@@ -78,6 +78,7 @@ docker run --rm -i \
     test -z "${VIRTUAL_ENV:-}"
     test "$UV_LINK_MODE" = copy
     aws --version
+    python -c 'from ctypes import CDLL; CDLL("libxml2.so.2")'
     test -r /home/ride/.bro/creds.json
     grep -q smoke_seed "$CLAUDE_CONFIG_DIR/.claude.json"
     echo '{"modified_by_container":true}' > "$CLAUDE_CONFIG_DIR/.claude.json"
