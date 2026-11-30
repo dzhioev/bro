@@ -215,11 +215,22 @@ def tools_sha256(tools: list) -> str:
   return hashlib.sha256(_canonical_request_bytes(tools, 'tool list')).hexdigest()
 
 
-def trail_sha256(digests: Iterable[str]) -> str:
-  digest = hashlib.sha256()
-  for record_digest in digests:
+class TrailDigest:
+  def __init__(self) -> None:
+    self._digest = hashlib.sha256()
+
+  def update(self, record_digest: str) -> None:
     _require(is_sha256(record_digest), 'record digest must be a lowercase sha256')
-    digest.update(bytes.fromhex(record_digest))
+    self._digest.update(bytes.fromhex(record_digest))
+
+  def hexdigest(self) -> str:
+    return self._digest.hexdigest()
+
+
+def trail_sha256(digests: Iterable[str]) -> str:
+  digest = TrailDigest()
+  for record_digest in digests:
+    digest.update(record_digest)
   return digest.hexdigest()
 
 
@@ -272,7 +283,7 @@ def validate_header(value: object) -> Header:
   elif end is not None:
     _validate_end(end)
   if header['index'] is not None:
-    _validate_index(header['index'], extent=header['extent'], format=header['record']['format'])
+    validate_index(header['index'], extent=header['extent'], format=header['record']['format'])
   return cast(Header, header)
 
 
@@ -285,9 +296,9 @@ def serve_header(header: StoredHeader, index: Index | None, *, now: datetime) ->
   return {**header, 'end': end, 'index': index}
 
 
-def validate_stored_row(value: object) -> StoredRow:
+def validate_stored_row(value: object, *, verify_digest: bool = True) -> StoredRow:
   row = _object(value, 'row', StoredRow.__required_keys__, frozenset())
-  _validate_row_fields(row)
+  _validate_row_fields(row, verify_digest=verify_digest)
   return cast(StoredRow, row)
 
 
@@ -461,7 +472,7 @@ def _validate_extent_tools(value: dict) -> None:
   _require(len(tools) == len(set(tools)), 'tools must not contain duplicate digests')
 
 
-def _validate_index(value: object, *, extent: int, format: str) -> None:
+def validate_index(value: object, *, extent: int, format: str) -> Index:
   index = _object(value, 'index', Index.__required_keys__)
   by = index['by']
   if not isinstance(by, str):
@@ -486,10 +497,13 @@ def _validate_index(value: object, *, extent: int, format: str) -> None:
   )
   if 'subject' in index:
     _require(_nonempty(index['subject']), 'index subject must be non-empty text')
+  return cast(Index, index)
 
 
-def _validate_row_fields(row: dict) -> None:
+def _validate_row_fields(row: dict, *, verify_digest: bool = True) -> None:
   _require(is_trail_id(row['trail_id']), 'invalid row trail id')
   _require(_ordinal(row['step']), 'step must be a non-negative integer')
   _require(is_sha256(row['sha256']), 'row digest must be a lowercase sha256')
-  _require(row['sha256'] == record_sha256(row['record']), 'row digest does not match record')
+  _require(isinstance(row['record'], str), 'record must be text')
+  if verify_digest:
+    _require(row['sha256'] == record_sha256(row['record']), 'row digest does not match record')

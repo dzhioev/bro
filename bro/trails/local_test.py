@@ -1,0 +1,300 @@
+import errno
+import fcntl
+import json
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from threading import Event
+from typing import BinaryIO
+
+import pytest
+
+from bro.trails import directory, transfer
+from bro.trails.contract_test import Projection, start_request
+from bro.trails.directory import Boundary
+from bro.trails.local import LocalStore
+from bro.trails.model import (
+  InvalidRequest,
+  StoredHeader,
+  StoredRow,
+  TrailCollision,
+  TrailHasForks,
+  canonical_json_bytes,
+  tools_sha256,
+)
+from bro.trails.store import ExportSnapshot
+from bro.trails.transfer import exported_header
+
+
+def test_next_append_cuts_back_uncommitted_bytes(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  store = LocalStore(tmp_path)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['committed'])
+
+  def fail(*args: object) -> None:
+    raise OSError('header not published')
+
+  with monkeypatch.context() as patch:
+    patch.setattr(Boundary, 'write', fail)
+    with pytest.raises(OSError, match='header not published'):
+      store.append_records(trail, 1, ['uncommitted row long enough to leave a tail'])
+  path = tmp_path / 'trails' / trail
+  assert b'uncommitted row' in (path / 'rows.jsonl').read_bytes()
+  assert [row['record'] for row in store.get_rows(trail)['rows']] == ['committed']
+  store.append_records(trail, 1, ['next'])
+  content = (path / 'rows.jsonl').read_bytes()
+  assert b'uncommitted' not in content
+  assert len(content) == json.loads((path / 'header.json').read_bytes())['bytes']
+  assert [row['record'] for row in store.get_rows(trail)['rows']] == ['committed', 'next']
+
+
+def test_reads_the_committed_prefix_while_writer_holds_lock(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  store = LocalStore(tmp_path, projector_for=Projection().get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['first'])
+  written = Event()
+  publish = Event()
+  write_rows = directory.write_rows
+
+  def pause_after_rows(stream: BinaryIO, rows: Iterable[StoredRow]) -> int:
+    length = write_rows(stream, rows)
+    written.set()
+    assert publish.wait(10), 'header publication was not released'
+    return length
+
+  monkeypatch.setattr(directory, 'write_rows', pause_after_rows)
+
+  @contextmanager
+  def paused_writer(executor: ThreadPoolExecutor):
+    future = executor.submit(store.append_records, trail, 1, ['second', 'third'])
+    try:
+      assert written.wait(10), 'writer did not sync the rows'
+      yield
+    finally:
+      publish.set()
+      future.result(timeout=10)
+
+  with ThreadPoolExecutor(max_workers=2) as executor, paused_writer(executor):
+    page = executor.submit(store.get_rows, trail).result(timeout=10)
+    assert [row['record'] for row in page['rows']] == ['first']
+  assert store.get_trail(trail)['extent'] == 3
+
+
+def test_read_only_index_repair_is_served_but_not_saved(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  projection = Projection()
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['first'])
+  original = store.get_trail(trail)['index']
+  projection.revision += 1
+  replace_json = directory.replace_json
+
+  def reject_index(path: Path, value: object) -> None:
+    if path.name == 'index.json':
+      raise OSError(errno.EROFS, 'read-only filesystem')
+    replace_json(path, value)
+
+  monkeypatch.setattr(directory, 'replace_json', reject_index)
+  assert store.get_trail(trail)['index'] != original
+  assert store.get_messages(trail)['messages'][0].get('content') == 'first'
+  assert store.list_trails()['trails'][0]['index'] == original
+
+
+def test_check_reports_digest_mismatch(tmp_path: Path) -> None:
+  store = LocalStore(tmp_path)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['first'])
+  good = store.check(trail)[0]
+  rows = tmp_path / 'trails' / trail / 'rows.jsonl'
+  rows.write_bytes(rows.read_bytes().replace(b'first', b'other'))
+  assert store.check(trail) == [{**good, 'ok': False}]
+
+
+def test_rejects_newer_layout(tmp_path: Path) -> None:
+  LocalStore(tmp_path)
+  layout = tmp_path / 'layout.json'
+  schema = json.loads(layout.read_bytes())['schema']
+  layout.write_bytes(canonical_json_bytes({'schema': schema + 1}))
+  with pytest.raises(InvalidRequest, match='unsupported'):
+    LocalStore(tmp_path)
+
+
+def test_import_may_leave_a_fork_parent_in_another_store(tmp_path: Path) -> None:
+  source = LocalStore(tmp_path / 'source')
+  request = start_request(edge={'trail_id': 'external', 'step': 1, 'kind': 'trail'})
+  trail = source.start_trail(request)['id']
+  header = exported_header(source.get_trail(trail))
+  store = LocalStore(tmp_path / 'destination', allow_external_parents=True)
+  answer = store.begin_import(header)
+  store.seal_import(trail, answer['digest'])
+  served = store.get_trail(trail)
+  assert 'forked_from' in served and served['forked_from']['trail_id'] == 'external'
+
+
+def test_strict_import_holds_the_parent_until_the_fork_is_published(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  source = LocalStore(tmp_path / 'source')
+  store = LocalStore(tmp_path / 'destination')
+  parent = store.start_trail(start_request())['id']
+  request = start_request(edge={'trail_id': parent, 'step': 0, 'kind': 'resume'})
+  child = source.start_trail(request)['id']
+  header = exported_header(source.get_trail(child))
+  create = store._create
+  publishing = Event()
+  publish = Event()
+
+  def pause_before_create(document: StoredHeader) -> bool:
+    assert document['id'] == child
+    publishing.set()
+    assert publish.wait(10), 'import was not allowed to publish'
+    return create(document)
+
+  monkeypatch.setattr(store, '_create', pause_before_create)
+  with ThreadPoolExecutor(max_workers=2) as executor, ExitStack() as signals:
+    imported = executor.submit(store.begin_import, header)
+    signals.callback(publish.set)
+    assert publishing.wait(10), 'import did not reach publication'
+    with (tmp_path / 'destination' / 'trails' / parent / '.lock').open('rb') as lock:
+      with pytest.raises(BlockingIOError):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    deleted = executor.submit(store.delete_trail, parent)
+    publish.set()
+    assert imported.result(timeout=10)['created']
+    with pytest.raises(TrailHasForks) as refused:
+      deleted.result(timeout=10)
+    assert refused.value.forks == [child]
+
+
+def test_export_refuses_replacement_before_opening_its_snapshot(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  store = LocalStore(tmp_path / 'source')
+  request = start_request()
+  trail = store.start_trail(request)['id']
+  store.append_records(trail, 0, ['original record'])
+  snapshot = store.export_snapshot
+
+  @contextmanager
+  def replace_before_open(trail_id: str) -> Iterator[ExportSnapshot]:
+    store.delete_trail(trail_id)
+    store.start_trail({**request, 'run': {**request['run'], 'bro': 'replacement'}})
+    store.append_records(trail_id, 0, ['replacement record'])
+    with snapshot(trail_id) as captured:
+      yield captured
+
+  monkeypatch.setattr(store, 'export_snapshot', replace_before_open)
+  output = tmp_path / 'export'
+  with pytest.raises(TrailCollision):
+    transfer.export_trails(store, [trail], output)
+  assert not (output / 'trails' / trail).exists()
+
+
+def test_export_keeps_the_prefix_its_snapshot_counted_when_the_source_appends(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  store = LocalStore(tmp_path / 'source')
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['original'])
+  original = store.check(trail)
+  snapshot = store.export_snapshot
+
+  @contextmanager
+  def append_after_capture(trail_id: str) -> Iterator[ExportSnapshot]:
+    with snapshot(trail_id) as captured:
+      store.append_records(trail_id, 1, ['late row'])
+      yield captured
+
+  monkeypatch.setattr(store, 'export_snapshot', append_after_capture)
+  output = tmp_path / 'export'
+  assert transfer.export_trails(store, [trail], output)[0]['extent'] == 1
+  with LocalStore(tmp_path / 'copy') as destination:
+    transfer.import_layout(output, destination)
+    assert destination.check(trail) == original
+  assert store.check(trail)[0]['extent'] == 2
+
+
+def test_list_uses_the_same_header_for_filtering_and_serving(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  store = LocalStore(tmp_path)
+  request = start_request()
+  trail = store.start_trail(request)['id']
+  read_boundary = directory.read_boundary
+  replaced = False
+
+  def replace_after_header(descriptor: int) -> Boundary:
+    nonlocal replaced
+    boundary = read_boundary(descriptor)
+    if not replaced:
+      replaced = True
+      store.delete_trail(trail)
+      store.start_trail({**request, 'run': {**request['run'], 'bro': 'replacement'}})
+    return boundary
+
+  monkeypatch.setattr(directory, 'read_boundary', replace_after_header)
+  assert [header['run'].get('bro') for header in store.list_trails(bro='dev')['trails']] == ['dev']
+  assert store.list_trails(bro='dev')['trails'] == []
+  assert [header['id'] for header in store.list_trails(bro='replacement')['trails']] == [trail]
+
+
+def test_list_skips_an_entry_that_disappeared_but_refuses_a_non_directory(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  store = LocalStore(tmp_path)
+  entry = tmp_path / 'trails' / 'vanishing'
+  entry.mkdir()
+  lstat = Path.lstat
+
+  def remove_before_stat(path: Path):
+    if path == entry:
+      path.rmdir()
+    return lstat(path)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(Path, 'lstat', remove_before_stat)
+    assert not store.list_trails()['trails']
+  entry.touch()
+  with pytest.raises(ValueError, match='invalid trail directory'):
+    store.list_trails()
+
+
+def test_export_releases_snapshot_before_fetching_tools(tmp_path: Path) -> None:
+  class SingleReader(LocalStore):
+    pinned = False
+
+    @contextmanager
+    def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:
+      with super().export_snapshot(trail_id) as snapshot:
+        self.pinned = True
+        try:
+          yield snapshot
+        finally:
+          self.pinned = False
+
+    def get_tool(self, digest: str) -> list:
+      assert not self.pinned, 'tool read would wait for the only available connection'
+      return super().get_tool(digest)
+
+  tools = [{'name': 'tool'}]
+  digest = tools_sha256(tools)
+  store = SingleReader(tmp_path / 'source')
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['row'], tools={digest: tools})
+  output = tmp_path / 'export'
+  transfer.export_trails(store, [trail], output)
+  with LocalStore(tmp_path / 'copy') as destination:
+    transfer.import_layout(output, destination)
+    assert destination.get_tool(digest) == tools

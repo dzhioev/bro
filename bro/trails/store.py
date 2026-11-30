@@ -1,0 +1,358 @@
+"""The synchronous trail store contract."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from pathlib import Path
+from types import TracebackType
+from typing import Any, NotRequired, TypedDict
+
+from bro.base import credentials
+from bro.trails.model import (
+  AppendConflict as AppendConflict,
+  Header,
+  InvalidRequest as InvalidRequest,
+  NoProjector as NoProjector,
+  PermissionDenied as PermissionDenied,
+  Row,
+  StartRequest,
+  StoredHeader,
+  StoredRow,
+  ToolNotFound as ToolNotFound,
+  TrailCollision as TrailCollision,
+  TrailHasForks as TrailHasForks,
+  TrailNotFound as TrailNotFound,
+  TransientUnavailable as TransientUnavailable,
+  is_trail_id,
+  record_sha256,
+  tools_sha256,
+  trail_sha256,
+)
+from bro.trails.projectors import MESSAGE_TYPES, Message, MessageType
+from bro.workspace import paths
+
+LIST_PAGE_SIZE = 100
+ROW_PAGE_SIZE = 100
+MAX_LIST_PAGE_SIZE = 100
+MAX_ROW_PAGE_SIZE = 500
+
+
+class Started(TypedDict):
+  id: str
+  started_at: str
+  extent: int
+  created: bool
+
+
+class Appended(TypedDict):
+  extent: int
+  appended: int
+  duplicate: NotRequired[bool]
+
+
+class TrailExtent(TypedDict):
+  trail_id: str
+  extent: int
+
+
+class ImportStarted(TrailExtent):
+  digest: str
+  created: bool
+
+
+class ImportSealed(TrailExtent):
+  duplicate: NotRequired[bool]
+
+
+class Reindexed(TypedDict):
+  trail_id: str
+  by: str
+  through: int
+
+
+class Checked(TrailExtent):
+  digest: str
+  ok: bool
+
+
+class TrailPage(TypedDict):
+  trails: list[Header]
+  next: str | None
+
+
+class RowWindow(TypedDict):
+  next: int | None
+  last: int | None
+
+
+class RowPage(RowWindow):
+  rows: list[Row]
+
+
+class MessagePage(RowWindow):
+  messages: list[Message]
+
+
+ExportSnapshot = tuple[StoredHeader, Iterator[StoredRow]]
+
+
+class TrailsStore(ABC):
+  @abstractmethod
+  def start_trail(self, request: StartRequest) -> Started: ...
+
+  @abstractmethod
+  def append_records(
+    self, trail_id: str, offset: int, records: list[str], *, tools: dict[str, list] | None = None
+  ) -> Appended: ...
+
+  @abstractmethod
+  def end_trail(self, trail_id: str, reason: str, detail: str | None = None) -> None: ...
+
+  @abstractmethod
+  def keepalive(self, trail_id: str) -> None: ...
+
+  @abstractmethod
+  def get_trail(self, trail_id: str) -> Header: ...
+
+  @abstractmethod
+  def list_trails(
+    self,
+    *,
+    harness: str | None = None,
+    bro: str | None = None,
+    forked_from: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = None,
+  ) -> TrailPage: ...
+
+  @abstractmethod
+  def get_rows(
+    self, trail_id: str, *, after: int | None = None, limit: int | None = None
+  ) -> RowPage: ...
+
+  @abstractmethod
+  def get_row(self, trail_id: str, step: int) -> Row: ...
+
+  @abstractmethod
+  def get_messages(
+    self,
+    trail_id: str,
+    *,
+    types: Iterable[MessageType] | None = None,
+    after: int | None = None,
+    limit: int | None = None,
+  ) -> MessagePage: ...
+
+  @abstractmethod
+  def get_tool(self, digest: str) -> list: ...
+
+  @abstractmethod
+  def begin_import(self, header: StoredHeader) -> ImportStarted: ...
+
+  @abstractmethod
+  def import_rows(
+    self, trail_id: str, offset: int, records: list[str], *, tools: dict[str, list] | None = None
+  ) -> Appended: ...
+
+  @abstractmethod
+  def seal_import(self, trail_id: str, digest: str) -> ImportSealed: ...
+
+  @abstractmethod
+  def delete_trail(self, trail_id: str) -> TrailExtent: ...
+
+  @abstractmethod
+  def reindex(self, trail_id: str) -> Reindexed: ...
+
+  @abstractmethod
+  def reindex_stale(self) -> list[Reindexed]: ...
+
+  @abstractmethod
+  def check(self, trail_id: str | None = None) -> list[Checked]: ...
+
+  def iter_trails(self, **selectors: Any) -> Iterator[Header]:
+    cursor = None
+    while True:
+      page = self.list_trails(cursor=cursor, **selectors)
+      yield from page['trails']
+      cursor = page['next']
+      if cursor is None:
+        return
+
+  @abstractmethod
+  def export_snapshot(self, trail_id: str) -> AbstractContextManager[ExportSnapshot]:
+    """Pin a stored header and its counted row prefix to one trail lifetime, across pages."""
+
+  def collect_rows(self, trail_id: str, *, extent: int) -> list[Row]:
+    def fetch(after: int | None, limit: int) -> tuple[list[Row], int | None]:
+      page = self.get_rows(trail_id, after=after, limit=limit)
+      return page['rows'], page['last']
+
+    return _collect_windows(extent, fetch)
+
+  def collect_messages(
+    self, trail_id: str, *, extent: int, types: Iterable[MessageType] | None = None
+  ) -> list[Message]:
+    selected = message_types(types)
+
+    def fetch(after: int | None, limit: int) -> tuple[list[Message], int | None]:
+      page = self.get_messages(trail_id, types=selected, after=after, limit=limit)
+      return page['messages'], page['last']
+
+    return _collect_windows(extent, fetch)
+
+  @abstractmethod
+  def close(self) -> None: ...
+
+  def __enter__(self) -> 'TrailsStore':
+    return self
+
+  def __exit__(
+    self,
+    exception_type: type[BaseException] | None,
+    exception: BaseException | None,
+    traceback: TracebackType | None,
+  ) -> None:
+    self.close()
+
+
+def _collect_windows[Item](
+  extent: int, fetch: Callable[[int | None, int], tuple[list[Item], int | None]]
+) -> list[Item]:
+  require_ordinal(extent, 'extent')
+
+  def collect(start: int) -> list[Item]:
+    stop = min(start + ROW_PAGE_SIZE, extent)
+    items: list[Item] = []
+    while start < stop:
+      page, last = fetch(None if start == 0 else start - 1, stop - start)
+      if last is None or not start <= last < stop:
+        raise ValueError(f'page ended at {last}, expected a step from {start} to {stop - 1}')
+      items.extend(page)
+      start = last + 1
+    return items
+
+  with ThreadPoolExecutor(max_workers=8) as executor:
+    return [
+      item for window in executor.map(collect, range(0, extent, ROW_PAGE_SIZE)) for item in window
+    ]
+
+
+def require_trail_id(trail_id: str) -> None:
+  if not is_trail_id(trail_id):
+    raise InvalidRequest('invalid trail id')
+
+
+def require_ordinal(value: int, name: str) -> None:
+  if type(value) is not int or value < 0:
+    raise InvalidRequest(f'{name} must be a non-negative integer')
+
+
+def page_size(limit: int | None, *, default: int, maximum: int) -> int:
+  if limit is None:
+    return default
+  if type(limit) is not int or not 1 <= limit <= maximum:
+    raise InvalidRequest(f'limit must be between 1 and {maximum}')
+  return limit
+
+
+def row_bounds(after: int | None, limit: int | None) -> tuple[int, int]:
+  if after is not None:
+    require_ordinal(after, 'after')
+  start = 0 if after is None else after + 1
+  return start, start + page_size(limit, default=ROW_PAGE_SIZE, maximum=MAX_ROW_PAGE_SIZE)
+
+
+def row_window(start: int, stop: int, extent: int) -> RowWindow:
+  end = min(stop, extent)
+  last = end - 1 if start < end else None
+  return {'last': last, 'next': last if end < extent else None}
+
+
+def message_types(types: Iterable[MessageType] | None) -> frozenset[MessageType] | None:
+  if types is None:
+    return None
+  selected = frozenset(types)
+  if not selected <= MESSAGE_TYPES:
+    raise InvalidRequest('unknown message type')
+  return selected
+
+
+def prepare_append(
+  trail_id: str, offset: int, records: list[str], tools: dict[str, list] | None
+) -> tuple[list[StoredRow], dict[str, list]]:
+  require_trail_id(trail_id)
+  require_ordinal(offset, 'offset')
+  if not isinstance(records, list):
+    raise InvalidRequest('records must be an array')
+  if tools is None:
+    tools = {}
+  elif not isinstance(tools, dict):
+    raise InvalidRequest('tools must be an object')
+  for digest, tool_list in tools.items():
+    if tools_sha256(tool_list) != digest:
+      raise InvalidRequest(f'tool list does not match digest {digest!r}')
+  rows = [
+    StoredRow(trail_id=trail_id, step=step, sha256=record_sha256(record), record=record)
+    for step, record in enumerate(records, offset)
+  ]
+  return rows, tools
+
+
+def appended(extent: int, count: int) -> Appended:
+  return {'extent': extent, 'appended': count}
+
+
+def duplicate_append(
+  offset: int, extent: int, rows: list[StoredRow], stored: Iterable[StoredRow]
+) -> Appended:
+  if (
+    rows
+    and offset + len(rows) == extent
+    and all(sent['sha256'] == saved['sha256'] for sent, saved in zip(rows, stored, strict=True))
+  ):
+    return {'extent': extent, 'appended': 0, 'duplicate': True}
+  raise AppendConflict(offset, extent)
+
+
+def check_rows(trail_id: str, extent: int, rows: Iterable[StoredRow]) -> Checked:
+  count = 0
+  ok = True
+
+  def digests() -> Iterator[str]:
+    nonlocal count, ok
+    for row in rows:
+      if (
+        row['trail_id'] != trail_id
+        or row['step'] != count
+        or row['sha256'] != record_sha256(row['record'])
+      ):
+        ok = False
+      count += 1
+      yield row['sha256']
+
+  digest = trail_sha256(digests())
+  return {'trail_id': trail_id, 'extent': extent, 'digest': digest, 'ok': ok and extent == count}
+
+
+def local_root() -> Path:
+  return paths.trails_dir() / 'store'
+
+
+def resolve_config(store: credentials.Store) -> dict[str, Any]:
+  if not store.available('trails'):
+    return {'backend': 'local'}
+  return store.get_json('trails')
+
+
+def build_store(config: dict[str, Any]) -> TrailsStore:
+  backend = config.get('backend')
+  if backend == 'local':
+    from bro.trails.local import LocalStore
+
+    if config.keys() != {'backend'}:
+      raise InvalidRequest('local trails config takes no other members')
+    return LocalStore(local_root())
+  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local')
