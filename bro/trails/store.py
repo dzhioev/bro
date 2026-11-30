@@ -1,12 +1,14 @@
 """The synchronous trail store contract."""
 
+import base64
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from pathlib import Path
 from types import TracebackType
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, Self, TypedDict
 
 from bro.base import credentials
 from bro.trails.model import (
@@ -24,6 +26,7 @@ from bro.trails.model import (
   TrailHasForks as TrailHasForks,
   TrailNotFound as TrailNotFound,
   TransientUnavailable as TransientUnavailable,
+  canonical_json_bytes,
   is_trail_id,
   record_sha256,
   tools_sha256,
@@ -206,7 +209,7 @@ class TrailsStore(ABC):
   @abstractmethod
   def close(self) -> None: ...
 
-  def __enter__(self) -> 'TrailsStore':
+  def __enter__(self) -> Self:
     return self
 
   def __exit__(
@@ -271,6 +274,25 @@ def row_window(start: int, stop: int, extent: int) -> RowWindow:
   return {'last': last, 'next': last if end < extent else None}
 
 
+def list_cursor(key: tuple[str, str]) -> str:
+  return base64.urlsafe_b64encode(canonical_json_bytes(key)).decode('ascii')
+
+
+def decode_list_cursor(cursor: str) -> tuple[str, str]:
+  try:
+    value = json.loads(base64.b64decode(cursor, altchars=b'-_', validate=True))
+  except ValueError as error:
+    raise InvalidRequest('invalid trails cursor') from error
+  if (
+    not isinstance(value, list)
+    or len(value) != 2
+    or not isinstance(value[0], str)
+    or not is_trail_id(value[1])
+  ):
+    raise InvalidRequest('invalid trails cursor')
+  return value[0], value[1]
+
+
 def message_types(types: Iterable[MessageType] | None) -> frozenset[MessageType] | None:
   if types is None:
     return None
@@ -306,12 +328,14 @@ def appended(extent: int, count: int) -> Appended:
 
 
 def duplicate_append(
-  offset: int, extent: int, rows: list[StoredRow], stored: Iterable[StoredRow]
+  offset: int, extent: int, rows: list[StoredRow], stored_digests: Callable[[int], Iterable[str]]
 ) -> Appended:
   if (
     rows
     and offset + len(rows) == extent
-    and all(sent['sha256'] == saved['sha256'] for sent, saved in zip(rows, stored, strict=True))
+    and all(
+      sent['sha256'] == digest for sent, digest in zip(rows, stored_digests(offset), strict=True)
+    )
   ):
     return {'extent': extent, 'appended': 0, 'duplicate': True}
   raise AppendConflict(offset, extent)
@@ -355,4 +379,8 @@ def build_store(config: dict[str, Any]) -> TrailsStore:
     if config.keys() != {'backend'}:
       raise InvalidRequest('local trails config takes no other members')
     return LocalStore(local_root())
-  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local')
+  if backend == 'postgres':
+    from bro.trails.server.postgres import PostgresStore
+
+    return PostgresStore.from_config(config)
+  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres')

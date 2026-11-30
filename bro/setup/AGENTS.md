@@ -187,7 +187,10 @@ Common material paths and shapes:
   omitting `repo` derives it from the workspace's origin remote.
 - `creds/trails.cred` — trail storage selection.
   Absent means local storage;
-  `{"backend": "service", "base_url": ..., "token": ...}` selects the service, and the DynamoDB/S3 shape belongs to a trails-server scope.
+  `{"backend": "service", "base_url": ..., "token": ...}` selects the legacy service, and the DynamoDB/S3 shape belongs to a legacy trails-server scope.
+  `{"backend": "postgres", "connection": {...}}` selects the PostgreSQL store;
+  the connection holds libpq keywords including `host`, `dbname` and `user` (see [Running your own PostgreSQL store](../trails/AGENTS.md#running-your-own-postgresql-store)).
+  Optional `iam_region` selects RDS IAM authentication and requires the `aws` extra, `sslmode: verify-full` and no `password` keyword.
 - `creds/trails_tokens.cred` — tokens accepted by a trails server.
 - `creds/openai.cred`, `creds/anthropic.cred`, and `creds/brave.cred` — JSON objects carrying each service's `api_key`.
 - `creds/claude_code.cred` — the scalar long-lived OAuth token `claude-setup-token` mints and stores.

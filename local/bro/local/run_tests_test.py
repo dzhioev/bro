@@ -508,6 +508,7 @@ def rosters(repository, monkeypatch):
     'LLM_PYTEST_FILES',
     'CONFORMANCE_PYTEST_FILES',
     'BENCHMARK_E2E_PYTEST_FILES',
+    'POSTGRES_PYTEST_FILES',
   ):
     monkeypatch.setattr(run_tests, name, [])
   return repository
@@ -736,6 +737,28 @@ def test_github_expands_two_native_sandbox_runners_not_an_augmented_axis_row():
     (entry['arch'], entry['runner']) for entry in matrix['include'] if entry['stage'] == 'sandbox'
   ]
   assert sorted(runners) == [('arm64', 'ubuntu-24.04-arm'), ('x86_64', 'ubuntu-latest')]
+
+
+@pytest.mark.parametrize('on_ci', [False, True])
+def test_postgres_startup_failure_skips_only_off_ci(monkeypatch, capsys, on_ci):
+  monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
+  if on_ci:
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+  monkeypatch.setattr(
+    subprocess,
+    'run',
+    lambda command, **kwargs: subprocess.CompletedProcess(
+      command, 77, stdout='', stderr='missing shared library\n'
+    ),
+  )
+  monkeypatch.setattr(run_tests, 'roster_problems', list)
+  monkeypatch.setattr(
+    run_tests, 'STAGES', [run_tests.Stage('postgres', run_tests.postgres_stage, 'probe')]
+  )
+  assert run_tests.main(['run-tests', '--rerun']) == (1 if on_ci else None)
+  written = capsys.readouterr().err
+  assert 'missing shared library' in written
+  assert ('postgres FAILED' if on_ci else 'postgres skipped') in written
 
 
 def test_the_host_docker_stage_verifies_the_trails_server_image(invocations):

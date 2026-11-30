@@ -306,14 +306,19 @@ def validate_row(value: object) -> Row:
   row = _object(value, 'row', Row.__required_keys__, frozenset())
   _validate_row_fields(row)
   if row['index'] is not None:
-    entry = _object(row['index'], 'row index', RowEntry.__required_keys__)
-    for key in RowEntry.__required_keys__:
-      _require(
-        entry[key] is None or isinstance(entry[key], str), f'row index {key} must be text or null'
-      )
-    if 'usage' in entry:
-      _require(isinstance(entry['usage'], dict), 'row index usage must be an object')
+    validate_row_entry(row['index'])
   return cast(Row, row)
+
+
+def validate_row_entry(value: object) -> RowEntry:
+  entry = _object(value, 'row index', RowEntry.__required_keys__)
+  for key in RowEntry.__required_keys__:
+    _require(
+      entry[key] is None or isinstance(entry[key], str), f'row index {key} must be text or null'
+    )
+  if 'usage' in entry:
+    _require(isinstance(entry['usage'], dict), 'row index usage must be an object')
+  return cast(RowEntry, entry)
 
 
 def _require(condition: bool, message: str) -> None:
