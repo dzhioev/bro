@@ -399,6 +399,9 @@ Messages are computed when they are read and never stored.
    A store that answers requests gives the attempt a deadline, which covers the projector's own work as well as the store's (§8.5).
    When the attempt fails or passes its deadline, a header or a rows read is answered with the index as stored,
    and a messages read is refused as transiently unavailable, naming `trails reindex`.
+   A messages read computes a page only from one state of the trail in which the stamp names the store's projector and covers the page's rows.
+   An append can leave the index behind, or another server rebuild it under another revision, between the attempt and the read;
+   where the state the read sees is such a one, the read makes the attempt again, within the same deadline.
 4. **A list** serves every header with its index as stored, and computes nothing.
 5. **`reindex`** rebuilds a trail's index from step 0 under no time bound (§5.7).
 6. **Without the projector for the trail** a store computes nothing.
@@ -554,29 +557,45 @@ An import stores a trail recorded elsewhere, with its recorded times and outcome
 It needs the administer permission.
 
 1. `begin_import(header)` takes an exported header:
-   the declared members and the store members, without `index`.
+   the declared members and the store members as stored, without `index`.
    The store validates it as a start's request, except that the id is any trail id
    and that `run` may lack `version`, `bro`, `hold` and `recipe` (§3.2),
    and requires `started_at` and `last_alive_at`, an `end` that is null or one §5.3 accepts with its `at`, an `extent`, and `tools`.
+   §3.2's inferred end is a read's and never a stored outcome:
+   an export writes null in its place (§13.4), and a begin refuses a header that carries one.
    The trail its `forked_from` names must be stored already, unless the store was opened to accept edges into other stores (§7.3).
    - Where the id is free, the store creates the trail with the declared members, `started_at` and `last_alive_at` as recorded,
      `extent` 0, `end` null, no tool list, and the **import mark** `importing: {extent, end, tools}` holding the recorded values.
-     It answers `{trail_id, extent: 0, created: true}`.
+     It answers `{trail_id, extent: 0, digest, created: true}`.
    - Where the id holds a trail with the same declared members and `started_at`,
      and either the same import mark or no mark and the same `extent`, `end` and `tools`,
-     it answers `{trail_id, extent, created: false}` with the stored extent.
+     it answers `{trail_id, extent, digest, created: false}` with the stored extent.
    - Any other trail under the id is a collision.
+
+   `digest` is the trail digest of the rows the store holds for the trail (§5.7), that of no rows for a new one.
 2. The rows travel through `append` (§5.2), with the trail's tool lists.
-   On a trail that carries an import mark, an append leaves `last_alive_at` alone and refuses rows past the mark's extent.
-3. `seal_import(trail_id)` answers `{trail_id, extent, duplicate: true}` for a trail without a mark.
-   It refuses while the stored extent is not the mark's, or a tool digest the mark lists is not attached.
-   Otherwise it sets `end` to the mark's and removes the mark, and answers `{trail_id, extent}`.
+   On a trail that carries an import mark, an append needs the administer permission, leaves `last_alive_at` alone, and refuses rows past the mark's extent.
+3. `seal_import(trail_id, digest)` takes the trail digest of every row the trail was recorded with.
+   A trail whose stored rows have another digest is a collision, with or without a mark.
+   For a trail without a mark it otherwise answers `{trail_id, extent, duplicate: true}`.
+   For one with a mark it refuses while the stored extent is not the mark's, or a tool digest the mark lists is not attached;
+   otherwise it sets `end` to the mark's and removes the mark, and answers `{trail_id, extent}`.
+
+An importer proves that the rows it does not send are the rows it holds:
+
+- where a begin answers an extent above 0, it computes the trail digest of its own first rows up to that extent and stops on a difference, which is a collision;
+- it sends the rows from that extent on;
+- it seals every trail, one the begin found complete included, so the store compares the whole trail with the digest of the source.
 
 A start under the id of a trail that carries an import mark is a collision (§5.1), and a transfer refuses to read such a trail as its source.
-An import that died is run again:
-the begin answers the stored extent, the importer sends the rows from there on, and the seal finishes it.
+An import that died is run again, by the same three steps.
 The destination computes its own index (§4.4);
 none travels.
+
+For example, an import of a trail of 300 rows dies after 200.
+Run again, its begin answers `{extent: 200, digest: d200, created: false}`;
+the importer finds d200 to be the digest of its first 200 rows, sends rows 200 to 299, and seals with the digest of all 300.
+Had the directory been another conversion of the same header, its first 200 rows would have another digest, and the importer would stop there.
 
 ### 5.6 Delete
 
@@ -633,7 +652,7 @@ Bearer tokens and their three independent permissions are unchanged (`bro/trails
 | `POST /v2/trails/{id}/keepalive` | write | keepalive |
 | `GET /v2/tools/{digest}` | read | one tool list |
 | `POST /v2/admin/trails/{id}/import` | admin | begin an import, with `{header}` |
-| `POST /v2/admin/trails/{id}/import/seal` | admin | seal |
+| `POST /v2/admin/trails/{id}/import/seal` | admin | seal, with `{digest}` |
 | `DELETE /v2/admin/trails/{id}` | admin | delete |
 | `POST /v2/admin/trails/{id}/reindex`, `POST /v2/admin/reindex` | admin | `reindex`, `reindex_stale` |
 | `POST /v2/admin/check` | admin | check, with an optional `trail_id` |
@@ -641,8 +660,8 @@ Bearer tokens and their three independent permissions are unchanged (`bro/trails
 - A request carries a record as a JSON string.
 - A request body over 1 KiB travels gzip-compressed, and the server compresses a response over 1 KiB for a client that accepts it.
 - The request cap stays 64 MiB;
-  an import and the native recorder send at most 100 records or 8 MiB in one append, and a larger record travels alone.
-- The routes of `check`, `reindex`, `reindex_stale` and `delete_trail` stream their answer, with a heartbeat while they work, as today's `check` does.
+  an import and both recorders send at most 100 records or 8 MiB in one append, and a larger record travels alone.
+- The routes of `check`, `reindex`, `reindex_stale` and `delete_trail`, and those of the transition's commands (§10.1), stream their answer, with a heartbeat while they work, as today's `check` does.
 - `/health` stays an unauthenticated liveness answer that touches no store.
 - `NetworkStore` retries a start, an append, an end and the import requests three times over about 2.6 seconds, and a keepalive once, as today;
   every one of them is safe to send again.
@@ -805,7 +824,8 @@ CREATE TABLE row_index (
   Two writers of one trail therefore run one after the other, and writers of different trails never wait for each other.
   An append's rows, the new extent and the advanced index commit together.
 - A read runs in one read-only `REPEATABLE READ` transaction.
-  The index a read of one trail brings current (§4.4) is written first, in a write transaction of its own.
+  The index a read of one trail brings current (§4.4) is written first, in a write transaction of its own,
+  and a messages read checks the stamp again inside its read transaction, which is the one state §4.4 asks for.
 - A rebuild deletes the trail's `trail_index` row, which removes its `row_index` rows, and writes both again, in one transaction.
 - Writes run at `READ COMMITTED`.
 - A store operation never holds one pooled connection while it waits for another.
@@ -974,12 +994,25 @@ Three tables hold everything the transition keeps, and nothing else in the datab
 - `transition_starts` holds, for a trail a named start created over `/v1`, the digest the legacy store computes for that request (§10.2).
 - `transition_pointers` holds, for a trail whose summon pointer awaits its summoner's row, the step and the message index its recorder sent (§10.2).
 
-Every write request, on either wire and for either store, runs inside a PostgreSQL transaction that first takes a shared advisory lock under one fixed key and reads the row.
+Every write request, on either wire and for either store, runs inside a PostgreSQL transaction that first takes a shared advisory lock under one fixed key and reads the row;
+an operation of several transactions takes the lock in each.
 A command that changes the row takes the same lock exclusively.
 PostgreSQL grants locks in the order they were asked for once a conflicting request waits,
 so a command waits for the writes in flight, later writes wait for the command, and a command that has returned is seen by every write that follows.
-A command takes the lock without the lock timeout of §8.5, so it waits as long as the writes in flight take;
-a write that waits behind it is answered 503 when its own lock timeout passes.
+
+- A command takes the lock under neither the lock timeout nor the statement timeout of §8.5, so it waits as long as the writes in flight take,
+  and its route answers through a heartbeat, as §6's long routes do, so its client waits with it.
+- A write that waits behind a command is answered 503 when its own lock timeout passes.
+- A command whose connection is lost is run again:
+  each one either repeats without harm or is refused by its requirement (§10.4).
+  The row says `frozen` only once a freeze held the lock, which is once every write that began before it had finished,
+  so `trails transition` tells whether the barrier stands.
+
+A write is of one of two kinds:
+
+- **recording** — a start, an append, an end or a keepalive, on either wire, and every other write of `/v1`;
+- **import and administration** — the routes under `/v2/admin`, and an append to a trail that carries an import mark (§5.5).
+  All of them need the administer permission.
 
 | Request | `serving` is `legacy` | `serving` is `postgres` |
 |---|---|---|
@@ -987,10 +1020,12 @@ a write that waits behind it is answered 503 when its own lock timeout passes.
 | `/v1` start, append, end or keepalive | the legacy store, inside the state transaction | the adapter (§10.2) |
 | any other `/v1` write | the legacy store, inside the state transaction | 410 |
 | `/v2` read | PostgreSQL | PostgreSQL |
-| `/v2` write, token with the administer permission | PostgreSQL | PostgreSQL |
-| `/v2` write, any other token | 503 | PostgreSQL |
+| `/v2` import and administration | PostgreSQL | PostgreSQL |
+| `/v2` recording | 503 | PostgreSQL |
 
-While `frozen` is true, every write from a token without the administer permission answers 503, whatever `serving` says.
+While `frozen` is true, every recording write answers 503, whatever `serving` says and whatever its token may do:
+a token that also administers records no more than any other, and no repair of the legacy store runs.
+Import and administration go on, which is how the window fills PostgreSQL.
 A write whose state transaction cannot be opened answers 503:
 the server never guesses which store is live.
 A read consults the row without the lock.
@@ -1102,13 +1137,26 @@ A pointer still waiting when the transition's tables are dropped names its summo
 
 `trails snapshot --all -o DIR` copies the legacy store through `/v1`, with the read permission, as the service serves it:
 
-- every header the listing returns, as served;
+- the **inventory**: the id of every trail the legacy store holds;
+- for each of them its header, as served by the read of that one trail;
 - for each, exactly the rows its `extent` counts, as served, spilled bodies inline;
 - every tool list a row names.
 
-It writes them in the earlier local layout (`trails/<id>/header.json`, `steps.jsonl`, `trails/tools/`), validating nothing, a trail at a time and without holding a trail in memory.
+The listing of `/v1` cannot be the inventory.
+It reads an index of the DynamoDB table that follows the table with a delay,
+so a trail started just before a freeze can be missing from it, and a header it serves can count fewer rows than the trail holds.
+The transition's image therefore adds one read to `/v1`, `GET /v1/inventory`, under the read permission:
+a strongly consistent scan of the table itself, in pages of ids.
+The read of one trail's header and the read of its rows are strongly consistent already.
+
+So a snapshot taken while the store is frozen holds every trail and every row that any write was answered for.
+It fails on a trail whose rows are fewer than its header counts.
+
+It writes `inventory.json` and, in the earlier local layout, the trails (`trails/<id>/header.json`, `steps.jsonl`, `trails/tools/`),
+validating nothing else, a trail at a time and without holding a trail in memory.
 `--jobs N` copies N trails at once.
-A snapshot that was interrupted is run again and skips the trails it completed.
+A snapshot that was interrupted is run again:
+it takes the inventory anew and skips the trails it completed.
 
 Today's `trails export` cannot make this copy:
 it imports into a local store, whose validation refuses about 290 of the stored trails (§22).
@@ -1220,7 +1268,7 @@ The move proceeds only when it shows:
 
 | Check | For | Requirement |
 |---|---|---|
-| every trail converted | all | none refused (§11.2, §11.3) |
+| every trail converted | all | every trail of the snapshot's inventory is in the converted directory, and none was refused (§11.2, §11.3) |
 | byte equality | Claude rows and native line rows | the record is the legacy `body`; for a line that gained `session_at`, the record without that member is |
 | legacy digest | every row | the legacy `payload_sha256` verified again from the snapshot's row; a mismatch is listed, and blocks for Claude rows and line rows |
 | index equality | every trail | `usage`, `turns` and `kinds` computed by the new projector equal the legacy `native.usage`, `turn_count` and `native.step_counts_by_kind`; each row's entry has the legacy row's `kind`, and a row is billed exactly where the legacy row carries `usage` |
@@ -1288,7 +1336,7 @@ in the window no trail is written.
 | Step | Command | What it does |
 |---|---|---|
 | 1 | `trails freeze` | recorders are answered 503 and keep their sessions running on their record files |
-| 2 | `trails snapshot --all -o A` | the legacy store, which nothing writes to now |
+| 2 | `trails snapshot --all -o A` | the legacy store, which nothing writes to now, from its inventory |
 | 3 | `trails convert A -o B` | the converted directory, its transition file, and its report, read against §11.5 |
 | 4 | `trails import B/store` | every trail of the converted directory into PostgreSQL through `/v2`, after a check that it lists no trail |
 | 5 | `trails check --against B/store` | extent and trail digest of every trail equal between the directory and the store, and the same number of trails |
@@ -1304,6 +1352,11 @@ in the window no trail is written.
   and the store answers by §5.2:
   the trail it writes to is the one the conversion carried over, with the same rows under the same steps.
   A session started during the window starts its trail after step 7 and records from its first line.
+- That recorder's Claude variant sends everything it holds in one request, where the native one sends bounded appends.
+  A Claude session whose transcript grew by more than the request cap of §6 while the store was frozen is refused at every pass after step 7.
+  Its transcript holds the conversation whole:
+  the session's next lifetime on the clients landing, whose recorder sends bounded appends, records what is missing (§13.1).
+  The window's duration bounds the case, and the rehearsal gives it.
 - An older recorder is refused from step 7 on (§10.3).
 
 ### 12.4 Rollback
@@ -1334,9 +1387,19 @@ The snapshot is in the earlier local layout, so a checkout from before the clien
 
 The deletions of §14.1 follow the period, and they remove `/v1` whole:
 after them a request to `/v1` is answered 404, like any path the server does not route.
-A recorder of #1303's landing 2 writes to `/v1` at least once a minute while its session lives, an append or a keepalive.
-So the deletions are deployed once the server's log has shown no `/v1` write for 24 hours and the operator accepts the refusals it logged (§10.3):
-by then no session that records through the adapter is alive.
+What a session was promised is its recording through the window and until the deletions, not past them.
+So the deletions wait for a boundary the operator establishes, on every installation that records to the hosted store:
+
+1. the installation is re-synced to the clients landing, so every root it launches from then on speaks `/v2`;
+2. no root launched before that re-sync is still running.
+   Such a root keeps the runtime it froze, as does every child it starts, whenever it starts it;
+   the operator ends it, or accepts that its recording ends with the deletions.
+
+The server's log of `/v1` writes since the cutover names the sessions that recorded through the adapter, by host and workspace, and is the operator's list for the second point.
+Silence in that log establishes nothing:
+a recorder that waits for its session's first record sends no request, and a failing one need not either.
+A workspace whose record names an earlier runtime bundle and that is resumed after the deletions is not supported:
+its recorder is answered 404 (§19).
 
 ## 13. Clients
 
@@ -1350,14 +1413,16 @@ by then no session that records through the adapter is alive.
 - The Claude recorder starts a trail with `record` `{format: "claude", version: 1, id: <the transcript's id>}`
   and `run` holding `harness` `claude`, the framework `version`, the session's `bro` and `hold`, `interactive` true, `surface` `ride`, the launch `recipe`,
   `harness_version` from the pinned Claude Code release (`bro.claude.provisioning.claude_code_version`), and the session facts.
-- Both append record texts: step lines and transcript lines as their files hold them.
+- Both append record texts, step lines and transcript lines as their files hold them, in appends of at most 100 records or 8 MiB (§6).
+  The Claude recorder sends everything it holds in one request today.
 - What #1303 specified of a recorder stands:
   the recording map, the settling of entries through the extent probe and the duplicate answer, ids minted before the start is sent.
   The duplicate answer now compares the digest of the text itself.
 - The native recorder's recovery of a batch the store kept in part goes with the clients landing:
   an append is all or nothing in every store the recorder then writes to.
 - The Claude recorder finds a terminal `raise` by folding and projecting what it sends through the `claude` projector, where it uses the trail format today.
-  The Claude usage publisher bills through the same `fold`.
+  The Claude usage publisher bills through the same `fold`, with a state of its own for each transcript it reads, the session's and each of its subagents', and publishes the sum over them.
+  One state over several files would bill a response twice whenever another file's response came between two of its lines.
 
 ### 13.2 The summon path
 
@@ -1388,7 +1453,7 @@ A root and its children run one runtime bundle, so the two ends of the request c
 
 | Command | What it does |
 |---|---|
-| `trails export [--all] [--jobs N] -o DIR [ID…]` | writes the named trails and their fork ancestry, or every trail, into a store directory; each trail is the rows its header counted when it was read |
+| `trails export [--all] [--jobs N] -o DIR [ID…]` | writes the named trails and their fork ancestry, or every trail, into a store directory; each trail is the rows its header counted when it was read, and its header as stored, with null where a read serves §3.2's inferred end |
 | `trails import [--jobs N] DIR` | imports every trail of a store directory, parents first |
 | `trails delete ID…` | deletes trails, in passes until no more can go |
 | `trails reindex [--stale] [ID…]` | rebuilds indexes |
@@ -1406,7 +1471,7 @@ The commands of §10.4 and §11 exist from the store landing to the deletions la
 |---|---|---|
 | the store landing — the new store beside the old | the legacy modules moved aside, below; the model, the projectors, the contract and its three stores (the local store of §7, the PostgreSQL store, `NetworkStore` over `/v2`), the server's `/v2`, the transition (§10), the snapshot, the converter and the move's commands, the cluster and its bootstrap, the test PostgreSQL. Recorders, readers and the store that sessions record to are untouched | deploy the stack and the image; the service goes on serving `/v1` from the legacy store. Then the rehearsal (§12.2) and the window (§12.3) |
 | the clients landing | every consumer moves to the new modules: recorders, the summon path, `rewind` and the display, `ride`, the benchmark's tools, the `trails` commands of §13.4; a session without a `trails` credential records to the local store of §7 | built before the window and merged after it; re-sync each installation |
-| the deletions landing | the legacy store and everything that served it (§18.2), and the revision that drops the transition's tables | merged after the verification period (§12.5); deploy the image and the stack |
+| the deletions landing | the legacy store and everything that served it (§18.2), and the revision that drops the transition's tables | merged after the verification period, once the adapter's recorders are retired (§12.5); deploy the image and the stack |
 | the squash | the schema revisions as one baseline (§8.3) | merged once the hosted database has taken the deletions landing's revision; nothing to deploy |
 
 - The legacy generation of the store's code lives in `bro/trails/legacy/` from the store landing's first change to the deletions landing.
@@ -1429,7 +1494,7 @@ Each contract below is shared by processes that are deployed or started separate
 
 | Contract | Between | Mixed versions |
 |---|---|---|
-| `/v1` | recorders and readers of installations up to #1303's landing 2, and the server | served from the legacy store until the cutover; after it, writes of landing-2 recorders through the adapter, and everything else refused (§10); gone with the deletions landing, which is deployed once no recorder writes to it (§12.5) |
+| `/v1` | recorders and readers of installations up to #1303's landing 2, and the server | served from the legacy store until the cutover; after it, writes of landing-2 recorders through the adapter, and everything else refused (§10); gone with the deletions landing, which is deployed once the roots that record through the adapter have ended (§12.5) |
 | `/v2` | clients from the clients landing on, and the server | mounted from the store landing's deployment; a later change that an older client cannot read needs a new prefix |
 | the store configuration | the stack that writes it and the image that reads it | the store landing writes the new configuration under a new parameter and leaves today's parameter as it is, so the previous image still starts; the deletions landing removes the old one |
 | schema revisions | servers of two releases during a rolling deployment or a rollback | the floor rule (§8.3) |
@@ -1474,7 +1539,7 @@ What they stand on:
 | a session that ends while the store is frozen | — | its trail lacks its last lines until a later lifetime of the workspace records them |
 | a session on a runtime older than #1303's landing 2, after the cutover | records | its recording ends with a message; its record files keep the conversation |
 | `rewind` on an installation not yet re-synced, after the cutover | reads | refused until the installation is re-synced |
-| a recorder of #1303's landing 2, after the deletions landing | records through the adapter | every pass fails on a 404; the landing is deployed once no such recorder writes (§12.5) |
+| a recorder of #1303's landing 2, after the deletions landing | records through the adapter | every pass fails on a 404; the landing is deployed once the roots launched before the re-sync have ended (§12.5) |
 | `trails migrate`, `relink`, delete manifests | exist | gone |
 
 ## 17. Testing
@@ -1492,7 +1557,9 @@ What they stand on:
   It covers every operation of §5 with its refusals;
   a record with a NUL character, with U+2028, and with a line feed, each read back as sent;
   the index states and each rule of §4.4;
-  an import that is interrupted and run again;
+  an import that is interrupted and run again, one resumed from a directory whose first rows differ, and a seal with another digest;
+  a header exported from a trail that reads as unreported, and imported again;
+  a messages read whose index an append left behind between the attempt and the read;
   and a round trip through `trails export` and `trails import` between any two stores, compared by `check`.
 - **PostgreSQL tests** cover:
   two appenders at one offset, and two starts of one id;
@@ -1517,6 +1584,8 @@ What they stand on:
   a write that arrives while the freeze waits, answered 503;
   each row of §10.1's table;
   the refusals of §10.4's requirements, the undo refused after the first unfreeze among them;
+  a recording write refused while the store is frozen and before the cutover under a token that also administers, and an import's writes accepted;
+  a snapshot that takes from the inventory a trail the listing does not show;
   a pass of the sweep that does nothing while the store is frozen and after the cutover;
   a cutover that loads the transition file, and an undo that empties its tables;
   the adapter's mapping, with a repeated start across the cutover answered by its digest;
@@ -1530,7 +1599,8 @@ What they stand on:
   and, after the unfreeze, a landing-2 recorder's repeated start and held batch.
   A second test aborts before the unfreeze and finds the legacy store serving as before.
 - **Recorder tests** drive both recorders against the local store and a loopback server:
-  the start request of §13.1, appended texts equal to the file's lines, and a trail settled across two lifetimes.
+  the start request of §13.1, appended texts equal to the file's lines, a backlog sent as bounded appends, and a trail settled across two lifetimes.
+  A publisher test interleaves a transcript's response with a subagent's and counts each once.
 - **Server tests** cover each route's permission, the 501 answer with its body, the 503 answers, and gzip in both directions.
 - **CDK tests** assert the cluster's properties, the security group rule, the grant, the custom resource's statements, its trigger and the service's dependency on it, the backup plan and both configuration parameters.
 - **The image check** records and projects through the image over `/v2` against a PostgreSQL container, with cases for both record formats,
@@ -1610,6 +1680,8 @@ both harness references ("Session recording");
   and no Claude Code release until `trails complete` reads one from the trail's lines (§10.4).
 - A session that ends while the store is frozen records its last lines only when a later lifetime of its workspace runs (§12.1).
 - After the deletions landing a recorder of #1303's landing 2 fails every pass on a 404 that says nothing of the cause (§12.5).
+- A landing-2 Claude session whose transcript outgrew the request cap during the window records again only in its next lifetime (§12.3).
+- The usage publisher's count rests on a response's lines being adjacent within one transcript, which the conversion verifies for recorded transcripts and nothing verifies for a subagent's (§13.1).
 - A session started while the store is frozen starts its trail after the window, so its summons in that time carry no `summoned_by`, as during any outage of the store.
 - Between the cutover and its re-sync to the clients landing, an installation's `rewind` cannot read the hosted store (§14.1).
 - A local store rewrites a trail's `index.json` whole at each append, which costs more as the trail grows.
@@ -1649,7 +1721,7 @@ The owner settled these on 2026-11-29, in the design review, with the two goals 
 | 18 | The launch contexts stay in the store, as `run.launch_context`, and `native.legacy_summoner` as `run.summoner_session` | §3.2, §11.2 |
 | 19 | A subject is read from the records alone; the 322 stored subjects no record names are dropped | §11.2 |
 | 20 | The first unfreeze after a cutover makes it final | §10.4 |
-| 21 | `/v1` goes with the deletions landing, with no stub left behind; the landing waits until no recorder writes to it | §12.5, §18.2 |
+| 21 | `/v1` goes with the deletions landing, with no stub left behind; the landing waits until the roots launched before each installation's re-sync have ended | §12.5, §18.2 |
 | 22 | The clients landing is built before the window and merged after it | §12.1, §14.1 |
 | 23 | The legacy modules move to `bro/trails/legacy/` in the store landing's first change, and new code takes its final paths at once | §14.1 |
 | 24 | The transition keeps its state in tables of its own, and the schema revisions are squashed once it is dropped | §8.1, §8.3, §10.1 |
@@ -1724,6 +1796,14 @@ The design review added these, which the owner approves with the revised file:
 - After the cutover a `/v1` route the adapter does not serve answers 410 (§10.1).
 - A read's attempt on an index has a deadline of 15 seconds, and the operations that walk a whole trail run without the statement timeout (§8.5).
 - The baseline rule of the schema revisions (§8.3).
+- The snapshot's inventory, a strongly consistent scan behind `GET /v1/inventory` (§11.1).
+- A freeze stops recording under every token, and passes import and administration alone (§10.1).
+- An import proves its rows by the trail digest: at a resumed begin and at every seal (§5.5).
+- An export writes null for an inferred end (§5.5, §13.4).
+- A messages read checks the stamp in its own read (§4.4).
+- A transition command's route answers through a heartbeat, and a lost command is run again (§10.1).
+- The usage publisher keeps one fold state per transcript, and both recorders send bounded appends (§13.1).
+- The deletions wait for the roots launched before each installation's re-sync to end, not for a silent log (§12.5).
 - One Data API call per bootstrap statement, and the service's dependency on the bootstrap (§9.2).
 - The summon request and the child's environment name the row `step`, as the header does (§13.2).
 - The local store's implementation lands with the store, and its use by sessions with the clients (§14.1).
@@ -1823,6 +1903,10 @@ Read in the code:
 - both recorders split their files at line feeds alone (`Reader.read` in `run_log.py`, `read_lines_after` in `transcripts.py`), so a record holds none,
   and both decode strictly, so a record is valid UTF-8;
 - the legacy store's sweep writes the `unreported` mark every ten minutes, outside any request (`sweep_unreported` in `dynamo.py`);
+- the legacy listing queries the `all-index` index, which DynamoDB reads with eventual consistency, while a trail's header and its rows are read with `ConsistentRead` (`_list_trails`, `_optional_header`, `_query_rows` in `dynamo.py`);
+- the landing-2 Claude recorder appends everything it holds in one request (`_StretchRecorder.tick`), and the native one in bounded batches;
+- the usage publisher reads the session's transcript and its subagents' in one pass and keeps one set of billed ids over them (`SessionUsage` in `usage_publisher.py`);
+- a recorder sends no request before its session's first record: the native one waits for the log's `open`, and the Claude one for a transcript to follow;
 - a landing-2 recorder writes at least once a minute, an append or a keepalive (`KEEPALIVE_INTERVAL_SECONDS` in `record/spine.py`),
   and names every trail it starts (`MappedStart.prepare`);
 - the native recorder gives every edge the kind `resume`, and the Claude recorder `resume` or `branch` by whether the transcript is one its map knows;
