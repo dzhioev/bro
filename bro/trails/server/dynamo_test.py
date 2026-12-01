@@ -34,6 +34,7 @@ from bro.trails.legacy.store import (
   TrailNotFound,
   TransientUnavailable,
 )
+from bro.trails.local import LocalStore as RecordStore
 from bro.trails.server import dynamo as dynamo_store, dynamo_types
 from bro.trails.server.auth import TokenTable
 from bro.trails.server.server import create_app
@@ -1693,3 +1694,33 @@ async def test_snapshot_pages_only_the_extent_of_the_served_header(
   assert header['extent'] == len(bodies) + 1
   assert [row['body'] for row in _snapshot_rows(directory)] == ['prompt', *bodies]
   assert served_header(trail_id)['extent'] == header['extent'] + 1
+
+
+@pytest.mark.asyncio
+async def test_convert_a_legacy_service_snapshot(snapshot_server, tmp_path, monkeypatch):
+  client = await snapshot_server
+  request = replace(
+    _bro_start_request(),
+    body={
+      'records': [
+        {'kind': 'system_prompt', 'turn_index': 0, 'body': 'hello from the legacy service'},
+        {'kind': 'user_input', 'turn_index': 1, 'body': 'hello from a user'},
+      ]
+    },
+  )
+  with _snapshot_network(client, 'recorder') as recorder:
+    trail_id = (await asyncio.to_thread(recorder.start_trail, request))['id']
+  source = tmp_path / 'snapshot'
+  await _run_snapshot(client, source, monkeypatch)
+
+  output = tmp_path / 'converted'
+  status = admin.main(['trails', 'convert', str(source), '-o', str(output)])
+
+  report = json.loads((output / 'report.json').read_bytes())
+  assert status == 0, report
+  assert report['inventory_count'] == report['converted_count'] == 1
+  assert all(not findings for findings in report['blocking'].values())
+  with RecordStore(output / 'store') as store:
+    [checked] = store.check()
+    assert checked['ok'] and checked['trail_id'] == trail_id and checked['extent'] == 2
+    assert store.get_messages(trail_id)['messages'][1].get('content') == 'hello from a user'

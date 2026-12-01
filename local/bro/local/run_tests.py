@@ -280,6 +280,7 @@ PYTEST_FILES = [
   'bro/trails/legacy/backends_test.py',
   'bro/trails/legacy/network_test.py',
   'bro/trails/legacy/contract_test.py',
+  'bro/trails/legacy/conversion_test.py',
   'bro/trails/cost_test.py',
   'bro/trails/legacy/model_test.py',
   'bro/trails/model_test.py',

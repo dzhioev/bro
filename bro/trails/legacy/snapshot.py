@@ -2,23 +2,28 @@
 
 import fcntl
 import json
-import os
 import shutil
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bro.trails.directory import open_directory
 from bro.trails.legacy.model import canonical_json_bytes, is_sha256
 from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import InvalidRequest
+from bro.trails.model import timestamp
+
+_METADATA = 'snapshot.json'
 
 
 def snapshot(client: NetworkStore, root: Path, *, jobs: int) -> int:
   if jobs < 1:
     raise InvalidRequest('jobs must be positive')
   with _snapshot_root(root):
+    taken_at = timestamp(datetime.now(UTC))
     trail_ids = _inventory(client)
     trails = root / 'trails'
     (trails / 'tools').mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -35,26 +40,45 @@ def snapshot(client: NetworkStore, root: Path, *, jobs: int) -> int:
       for trail in trails.iterdir():
         if trail.name != 'tools' and trail.name not in trail_ids and trail.is_dir():
           trail.replace(retired / trail.name)
+      metadata = staging / _METADATA
+      metadata.write_bytes(canonical_json_bytes({'taken_at': taken_at}))
+      metadata.replace(root / _METADATA)
       staged_inventory = staging / inventory.name
       staged_inventory.write_bytes(_json_bytes(sorted(trail_ids)))
       staged_inventory.replace(inventory)
     return len(trail_ids)
 
 
+def capture_time(root: Path) -> datetime:
+  metadata = json.loads((root / _METADATA).read_bytes())
+  if not isinstance(metadata, dict) or metadata.keys() != {'taken_at'}:
+    raise ValueError('snapshot metadata must contain taken_at')
+  value = metadata['taken_at']
+  if not isinstance(value, str):
+    raise ValueError('snapshot taken_at must be a utc timestamp')
+  moment = datetime.fromisoformat(value)
+  if timestamp(moment) != value:
+    raise ValueError('snapshot taken_at must be a utc timestamp with microseconds')
+  return moment
+
+
+@contextmanager
+def locked(root: Path, *, exclusive: bool) -> Iterator[None]:
+  with open_directory(root) as descriptor:
+    fcntl.flock(descriptor, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    yield
+
+
 @contextmanager
 def _snapshot_root(root: Path) -> Iterator[None]:
   root.mkdir(mode=0o700, parents=True, exist_ok=True)
-  descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-  try:
-    fcntl.flock(descriptor, fcntl.LOCK_EX)
+  with locked(root, exclusive=True):
     marker = root / '.trails-snapshot'
     if marker.is_symlink() or not marker.is_file():
       if any(root.iterdir()):
         raise InvalidRequest(f'snapshot destination is not empty and not a snapshot: {root}')
       marker.touch(mode=0o600, exist_ok=False)
     yield
-  finally:
-    os.close(descriptor)
 
 
 @contextmanager
