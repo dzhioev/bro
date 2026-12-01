@@ -13,7 +13,8 @@ from typing import Any, Optional, get_args
 from bro.base import configs, log
 from bro.base.lulid import lulid
 from bro.llm.tracker import EndReason, RunFork, StepKind, Tracker
-from bro.trails.legacy.model import Step, tools_sha256, validate_end
+from bro.llm.wire import HistoryStep
+from bro.trails.model import canonical_tools_sha256, validate_end_outcome
 from bro.workspace.paths import runtime_base
 
 FORMAT = 2
@@ -98,7 +99,9 @@ class _State:
       tools = value.get('tools')
       digest = value.get('sha256')
       if (
-        not isinstance(tools, list) or not isinstance(digest, str) or digest != tools_sha256(tools)
+        not isinstance(tools, list)
+        or not isinstance(digest, str)
+        or digest != canonical_tools_sha256(tools)
       ):
         raise ValueError('tools digest does not match its list')
       if digest in self.tools:
@@ -108,7 +111,7 @@ class _State:
     if kind == 'end':
       if self.steps == 0:
         raise ValueError('end before system_prompt')
-      validate_end(value.get('reason'), value.get('detail'))
+      validate_end_outcome(value.get('reason'), value.get('detail'))
       self.ended = True
       return None
     if kind not in STEP_KINDS:
@@ -219,7 +222,7 @@ class RunLog(Tracker):
         tools = request.get('tools')
         if not isinstance(tools, list):
           raise ValueError('llm_call body.request.tools must be a list')
-        digest = tools_sha256(tools)
+        digest = canonical_tools_sha256(tools)
         if digest not in self._state.tools:
           self._write('tools', sha256=digest, tools=tools)
         body = {**body, 'request': {key: value for key, value in request.items() if key != 'tools'}}
@@ -301,12 +304,11 @@ class Snapshot:
     return self.entries[0].value
 
   @property
-  def steps(self) -> list[Step]:
+  def steps(self) -> list[HistoryStep]:
     return [
-      Step(
-        trail_id=self.path.stem,
-        step_id=entry.step_number,
-        ts=entry.value['at'],
+      HistoryStep(
+        number=entry.step_number,
+        at=entry.value['at'],
         kind=entry.value['kind'],
         body=entry.value['body'],
         extras={

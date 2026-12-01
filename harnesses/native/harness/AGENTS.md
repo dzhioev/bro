@@ -52,6 +52,7 @@ regenerate its scripts and committed `bro/native/_entrypoints.py` with `sync-scr
 - `bro/launch/{run,call,call_tui,resume}.py` — native one-shot and interactive launch surfaces
 - `bro/fork.py` — continuation of a local run-log chain through its selected consistent point.
   It checks every replayed call's wire, retains the recorded prompt when its session part matches the launch, and seeds a server chain or restores the prefix.
+  A replay prefix keeps each ancestor's own step numbers.
 - `bro/native/run_log.py` — the format-2 append-only run log, tracker, bounded validating reader, snapshots and bounded ancestor chains.
 - `bro/native/trail_recorder.py` (`bro.native.trail-recorder`) — mapped lifetime trails, predecessor completion, bounded line-row recording, health and trail publication.
 - `bro/native/recorder.py` — recorder readiness and context-managed lifetime.

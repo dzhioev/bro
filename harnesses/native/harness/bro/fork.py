@@ -8,12 +8,11 @@ from bro.llm.llm import Recipe
 from bro.llm.providers import require_admitted
 from bro.llm.resolved import IN_PROCESS_SOURCE, ResolvedRecipe
 from bro.llm.tracker import NullTracker, RunFork, Tracker
-from bro.llm.wire import Prefix
+from bro.llm.wire import HistoryStep, Prefix
 from bro.native.harness import BRO
 from bro.native.run_log import RunLog, Snapshot, chain, new_path, read
 from bro.native.runner import Runner
 from bro.registry import create_bro
-from bro.trails.legacy.model import Step
 
 
 def replay_prefix(log: Snapshot, up_to_step_id: int) -> Prefix:
@@ -33,28 +32,28 @@ def latest_fork_point(log: Snapshot) -> int:
   for step in log.steps:
     if step.kind == 'system_prompt':
       if log.opened.get('forked_from') is not None and last_good is None:
-        last_good = step.step_id
+        last_good = step.number
     elif step.kind in {'user_input', 'notification'}:
       if len(pending) == 0:
-        last_good = step.step_id
+        last_good = step.number
     elif step.kind == 'llm_call':
       if 'stopped' in step.extras:
         continue
       response = step.body.get('response') if isinstance(step.body, dict) else None
       if not isinstance(response, dict):
-        raise ValueError(f'llm_call step {step.step_id} has no response object')
+        raise ValueError(f'llm_call step {step.number} has no response object')
       decoded = wires.decode(step.extras.get('wire'), response)
       pending = set()
       for call in decoded.calls:
         if not call.call_id:
-          raise ValueError(f'llm_call step {step.step_id} has a tool call without an id')
+          raise ValueError(f'llm_call step {step.number} has a tool call without an id')
         pending.add(call.call_id)
       if len(pending) == 0:
-        last_good = step.step_id
+        last_good = step.number
     elif step.kind == 'tool_result':
       pending.discard(step.extras.get('call_id'))
       if len(pending) == 0:
-        last_good = step.step_id
+        last_good = step.number
   if last_good is None:
     raise ValueError(f'run log {str(log.path)!r} has no step to resume from')
   return last_good
@@ -148,7 +147,7 @@ def _server_side_eligible(
   *,
   forked_from_recipe: dict,
   recipe: Recipe,
-  fork_step: Step,
+  fork_step: HistoryStep,
   system_prompt_override: Optional[str],
 ) -> bool:
   if wires.registry.get(recipe.WIRE).CHAINING != 'server':

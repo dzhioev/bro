@@ -9,8 +9,16 @@ from pydantic import BaseModel, ValidationError
 from bro.deepseek.declaration import Recipe
 from bro.llm.llm import LLMStopped, UnsupportedContent
 from bro.llm.mcp import FunctionTool, Tool
-from bro.llm.wire import File, Notification, Prefix, SystemPrompt, Text, ToolOutput, UserMessage
-from bro.trails.legacy.model import Step
+from bro.llm.wire import (
+  File,
+  HistoryStep,
+  Notification,
+  Prefix,
+  SystemPrompt,
+  Text,
+  ToolOutput,
+  UserMessage,
+)
 from bro.wire_chat.client import Chat
 from bro.wire_chat.fixtures_test_helper import call, response
 
@@ -170,8 +178,8 @@ async def test_silent_completion_ends_the_turn_and_replays_as_sent_live(
 
 
 def step(kind, body, **extras):
-  return Step(
-    trail_id='test', step_id=1, ts='2026-01-01T00:00:00Z', kind=kind, body=body, extras=extras
+  return HistoryStep(
+    number=1, at='2026-01-01T00:00:00.000000Z', kind=kind, body=body, extras=extras
   )
 
 
