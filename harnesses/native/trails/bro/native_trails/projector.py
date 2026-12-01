@@ -54,6 +54,7 @@ def _fold(index: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
   if line is None:
     return index, {'ts': None, 'kind': None}
   kind = line['kind']
+  entry: RowEntry = {'ts': line['at'], 'kind': kind}
   if kind == 'llm_call':
     response = line['body']['response']
     usage = response.get('usage')
@@ -63,7 +64,8 @@ def _fold(index: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
       if updated is None:
         return index, {'ts': None, 'kind': None}
       index = updated
-  return count_kind(index, kind, turn=kind == 'user_input'), {'ts': line['at'], 'kind': kind}
+      entry['usage'] = usage
+  return count_kind(index, kind, turn=kind == 'user_input'), entry
 
 
 @serializable_messages
@@ -76,7 +78,7 @@ def _messages(step: int, record: str, entry: RowEntry) -> list[Message]:
     decoded = decode_response(line['wire'], line['body']['response'])
     if decoded is None:
       return raw_message(step, record, entry)
-    return llm_messages(step, entry, decoded, usage=decoded.usage)
+    return llm_messages(step, entry, decoded, usage=entry.get('usage', decoded.usage))
   fields = {
     key: line[key] for key in ('tool_name', 'arguments', 'call_id', 'is_error') if key in line
   }
@@ -89,7 +91,7 @@ def _owner(header: Declared) -> str | None:
 
 BRO_PROJECTOR = Projector(
   format='bro',
-  revision=1,
+  revision=2,
   versions=frozenset({2}),
   fold=_fold,
   messages=_messages,

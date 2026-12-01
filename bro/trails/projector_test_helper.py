@@ -30,7 +30,6 @@ def assert_legacy_parity(
   payloads: list[Any],
   *,
   time_field: str,
-  row_billing: bool = False,
 ) -> None:
   state = AggregateState.replaying({}, legacy)
   rows = build_rows(
@@ -60,8 +59,7 @@ def assert_legacy_parity(
     at = json.loads(record).get(time_field)
     assert entry['ts'] == at
     assert entry['kind'] == row['kind']
-    if row_billing:
-      assert entry.get('usage') == row.get('usage')
+    assert entry.get('usage') == row.get('usage')
     messages = projector.messages(step, record, entry)
     assert {event['type'] for event in messages} <= projector.message_types
     assert [_without_harness_raw(dict(event)) for event in messages] == [

@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 from psycopg import Connection, errors
 from psycopg.rows import DictRow
 
+from bro.trails.legacy import pointers
 from bro.trails.model import (
   CallPointer,
   Index,
@@ -149,9 +150,7 @@ class TransitionStore(PostgresStore):
     start, digest = legacy_adapter.named_start(payload)
     trail_id = start.id
     assert trail_id is not None
-    pointer = (
-      None if start.summoned_by is None else legacy_adapter.pending_pointer(start.summoned_by)
-    )
+    pointer = None if start.summoned_by is None else pointers.pending_pointer(start.summoned_by)
     if self._start_digest(database, trail_id) is not None:
       return self._repeat_start(database, trail_id, digest)
     request = legacy_adapter.declaration(start)
@@ -238,7 +237,7 @@ class TransitionStore(PostgresStore):
       }
     )
     if projector is not None:
-      call_id = legacy_adapter.summon_call(projector, row['record'].decode('utf-8'), pointer)
+      call_id = pointers.summon_call(projector, row['record'].decode('utf-8'), pointer)
       if call_id is not None:
         return {'trail_id': trail_id, 'step': pointer['step'], 'call_id': call_id}, False
     return None, False

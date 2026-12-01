@@ -309,7 +309,13 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   Freeze writers for a complete point-in-time copy.
   The command reads each trail's served header, streams its counted row prefix with inline bodies, and copies its referenced tool lists into the legacy local layout.
   A rerun reads the inventory and headers again, reuses completed copies with byte-identical headers, and prunes trails absent from the new inventory.
-  A successful run publishes `inventory.json`, a sorted JSON array of trail ids.
+  A successful run publishes `snapshot.json` with the inventory capture time and then `inventory.json`, a sorted JSON array of trail ids.
+- `trails convert DIR -o OUT` reads a completed legacy snapshot without contacting the service.
+  Run it with an empty destination outside the snapshot, where it writes `store/`, `report.json` and `transition.json`.
+  A conversion holds a shared snapshot lock so a snapshot refresh cannot replace its inputs between passes.
+  `report.json` separates blocking findings from legacy fills and other differences that do not stop the move;
+  the command returns nonzero after writing the report if a blocking check failed.
+  Rerun `snapshot` before converting a copy that lacks capture metadata.
 - `legacy/contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
   `legacy/transfer_test.py` round-trips layouts between local stores;
   `harnesses/claude/trails/bro/claude_trails/lineage_test.py` drives the Claude resolver over a real store.

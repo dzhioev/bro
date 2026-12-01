@@ -99,6 +99,7 @@ def test_start_requires_all_seven_run_members(start, field):
     ('git', 'main'),
     ('recipe', []),
     ('launch_context', []),
+    ('summoner_session', {}),
     ('extension', {1: 'value'}),
   ],
 )
@@ -113,6 +114,7 @@ def test_import_accepts_earlier_run_facts_without_inventing_any(stored):
     'harness': 'claude',
     'interactive': True,
     'surface': 'ride',
+    'summoner_session': 'earlier-session',
     'launch_context': [
       {'kind': 'system', 'subtype': 'prompt', 'title': 'Prompt', 'content': 'hello'}
     ],
