@@ -1,12 +1,15 @@
 """Run a real HTTP server for synchronous store tests."""
 
 import asyncio
+import http.client
+import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
@@ -28,6 +31,32 @@ TOKENS = TokenTable(
 )
 
 
+@contextmanager
+def http_connection(url: str) -> Iterator[http.client.HTTPConnection]:
+  parsed = urlsplit(url)
+  assert parsed.hostname is not None
+  with closing(http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)) as connection:
+    yield connection
+
+
+def http_request(
+  connection: http.client.HTTPConnection,
+  method: str,
+  path: str,
+  *,
+  token: str = ALL_PERMISSIONS,
+  payload: object = None,
+  headers: dict[str, str] | None = None,
+) -> http.client.HTTPResponse:
+  connection.request(
+    method,
+    path,
+    None if payload is None else json.dumps(payload).encode(),
+    {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', **(headers or {})},
+  )
+  return connection.getresponse()
+
+
 @asynccontextmanager
 async def _serving(app: web.Application) -> AsyncIterator[str]:
   runner = web.AppRunner(app, shutdown_timeout=10)
@@ -42,11 +71,13 @@ async def _serving(app: web.Application) -> AsyncIterator[str]:
 
 
 @contextmanager
-def serve(app: web.Application) -> Iterator[str]:
+def serve(app: web.Application, *, workers: int | None = None) -> Iterator[str]:
   ready: Future[str] = Future()
   stopped: Future[None] = Future()
 
   async def run() -> None:
+    if workers is not None:
+      asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(workers))
     async with _serving(app) as url:
       ready.set_result(url)
       await asyncio.wrap_future(stopped)

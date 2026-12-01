@@ -6,7 +6,8 @@ import contextlib
 import functools
 import json
 import sys
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -14,6 +15,7 @@ from aiohttp import web
 
 import bro.base.args as base_args
 from bro.base import credentials, log
+from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.legacy.model import (
   MESSAGE_TYPES,
   StartRequest,
@@ -31,9 +33,10 @@ from bro.trails.legacy.store import (
   TrailNotFound,
   TrailsStore,
   TransientUnavailable,
-  configured_store,
+  build_store,
 )
-from bro.trails.server import v2
+from bro.trails.model import TransientUnavailable as TransitionUnavailable
+from bro.trails.server import v2, workers
 from bro.trails.server.auth import (
   Permission,
   TokenTable,
@@ -44,6 +47,8 @@ from bro.trails.server.auth import (
 )
 from bro.trails.server.dynamo import BodyTooLarge, DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
+from bro.trails.server.postgres import PostgresStore
+from bro.trails.server.transition import LegacyGone, TransitionStore
 from bro.trails.store import TrailsStore as TrailsStoreV2
 
 __cli_name__ = 'trails-server'
@@ -59,8 +64,32 @@ TOKENS_KEY = web.AppKey[Optional[TokenTable]]('tokens')
 ADMIN_KEY = web.AppKey[Optional[DynamoStore]]('admin')
 
 
-async def _dispatch[Result](operation: Callable[..., Result], *args: Any, **kwargs: Any) -> Result:
-  return await asyncio.to_thread(operation, *args, **kwargs)
+async def _legacy_write[Result](
+  request: web.Request, operation: Callable[..., Result], *args: Any, **kwargs: Any
+) -> Result:
+  transition = request.app.get(v2.TRANSITION_KEY)
+  if transition is None:
+    return await workers.dispatch(request.app, operation, *args, **kwargs)
+  adapter_route = request.match_info.handler in _ADAPTER_ROUTES
+
+  def run() -> Result:
+    return transition.legacy_write(partial(operation, *args, **kwargs), adapter_route=adapter_route)
+
+  return await workers.dispatch(request.app, run)
+
+
+@web.middleware
+async def _legacy_transition(request: web.Request, handler):
+  if not request.path.startswith('/v1/') or request.match_info.http_exception is not None:
+    return await handler(request)
+  try:
+    if request.method in {'GET', 'HEAD'}:
+      await workers.dispatch(request.app, request.app[v2.TRANSITION_KEY].legacy_read)
+    return await handler(request)
+  except LegacyGone as error:
+    return _error(str(error), 410)
+  except (TransitionUnavailable, TransientUnavailable) as error:
+    return _error(str(error), 503)
 
 
 @web.middleware
@@ -96,25 +125,33 @@ def _trail_not_found(trail_id: str) -> web.Response:
 
 
 async def _stream_json_with_heartbeats(
-  request: web.Request,
-  operation: Coroutine[Any, Any, dict],
+  request: web.Request, operation: Callable[[], dict]
 ) -> web.StreamResponse:
-  response = web.StreamResponse(status=200)
-  response.content_type = 'application/json'
-  await response.prepare(request)
-  async with asyncio.TaskGroup() as task_group:
-    operation_task = task_group.create_task(operation)
+  loop = asyncio.get_running_loop()
+  admitted = loop.create_future() if v2.TRANSITION_KEY in request.app else None
+
+  def run() -> dict:
+    if admitted is not None:
+      loop.call_soon_threadsafe(admitted.set_result, None)
+    return operation()
+
+  with contextlib.ExitStack() as cleanup:
+    task = asyncio.create_task(_legacy_write(request, run))
+    cleanup.callback(task.cancel)
+    if admitted is not None:
+      await asyncio.wait({task, admitted}, return_when=asyncio.FIRST_COMPLETED)
+      if task.done():
+        return web.json_response(task.result())
+    response = web.StreamResponse(status=200)
+    response.content_type = 'application/json'
+    await response.prepare(request)
     while True:
-      try:
-        result = await asyncio.wait_for(
-          asyncio.shield(operation_task), timeout=CHECK_HEARTBEAT_INTERVAL_SECONDS
-        )
+      done, _ = await asyncio.wait({task}, timeout=CHECK_HEARTBEAT_INTERVAL_SECONDS)
+      if done:
         break
-      except TimeoutError:
-        await response.write(b'\n')
-  await response.write(json.dumps(result, ensure_ascii=False).encode('utf-8'))
-  await response.write_eof()
-  return response
+      await response.write(b'\n')
+    await response.write_eof(json.dumps(task.result(), ensure_ascii=False).encode('utf-8'))
+    return response
 
 
 def _pointer(payload: dict, field: str, *, step_optional: bool) -> Optional[web.Response]:
@@ -157,7 +194,7 @@ async def _handle_start_trail(request: web.Request) -> web.Response:
     return _error(str(exception), 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.start_trail, start_request)
+    result = await _legacy_write(request, store.start_trail, start_request)
   except ValueError as exception:
     return _error(str(exception), 400)
   except TrailCollision as exception:
@@ -187,7 +224,9 @@ async def _handle_append_records(request: web.Request) -> web.Response:
     return _error('tools must be an object', 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.append_records, trail_id, offset, records, tools=tools)
+    result = await _legacy_write(
+      request, store.append_records, trail_id, offset, records, tools=tools
+    )
   except BodyTooLarge as exception:
     return _error(str(exception), 413)
   except TrailNotFound:
@@ -216,7 +255,7 @@ async def _handle_set_subject(request: web.Request) -> web.Response:
     return _error('subject must be a string or null', 400)
   store = request.app[STORE_KEY]
   try:
-    updated = await _dispatch(store.set_subject, trail_id, subject)
+    updated = await _legacy_write(request, store.set_subject, trail_id, subject)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -236,7 +275,7 @@ async def _handle_end_trail(request: web.Request) -> web.Response:
   store = request.app[STORE_KEY]
   try:
     reason, detail = validate_end(payload.get('reason'), payload.get('detail'))
-    await _dispatch(store.end_trail, trail_id, reason, detail)
+    await _legacy_write(request, store.end_trail, trail_id, reason, detail)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -249,7 +288,7 @@ async def _handle_keepalive(request: web.Request) -> web.Response:
   trail_id = request.match_info['trail_id']
   store = request.app[STORE_KEY]
   try:
-    await _dispatch(store.keepalive, trail_id)
+    await _legacy_write(request, store.keepalive, trail_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   return web.Response(status=204)
@@ -260,7 +299,7 @@ async def _handle_get_trail(request: web.Request) -> web.Response:
   trail_id = request.match_info['trail_id']
   store = request.app[STORE_KEY]
   try:
-    trail = await _dispatch(store.get_trail, trail_id)
+    trail = await workers.dispatch(request.app, store.get_trail, trail_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -274,7 +313,7 @@ async def _handle_get_step(request: web.Request) -> web.Response:
   step_id = _parse_ordinal(request.match_info['step_id'], name='step_id')
   store = request.app[STORE_KEY]
   try:
-    step = await _dispatch(store.get_step, trail_id, step_id)
+    step = await workers.dispatch(request.app, store.get_step, trail_id, step_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -289,7 +328,9 @@ async def _handle_get_steps(request: web.Request) -> web.Response:
   limit = _parse_limit(request.query.get('limit'), default=100, ceiling=500)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.get_steps, trail_id, after=after, limit=limit)
+    result = await workers.dispatch(
+      request.app, store.get_steps, trail_id, after=after, limit=limit
+    )
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -308,7 +349,8 @@ async def _handle_get_messages(request: web.Request) -> web.Response:
     return _error(f'unknown message types: {sorted(unknown)}', 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(
+    result = await workers.dispatch(
+      request.app,
       store.get_messages,
       trail_id,
       after=after,
@@ -327,7 +369,7 @@ async def _handle_get_tool(request: web.Request) -> web.Response:
   sha256 = request.match_info['sha256']
   store = request.app[STORE_KEY]
   try:
-    tool = await _dispatch(store.get_tool, sha256)
+    tool = await workers.dispatch(request.app, store.get_tool, sha256)
   except ToolNotFound:
     return web.json_response(tool_not_found_body(sha256), status=404)
   except ValueError as exception:
@@ -355,7 +397,7 @@ async def _handle_begin_import(request: web.Request) -> web.Response:
     return _error('header id must name the trail of the path', 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.begin_import, header)
+    result = await _legacy_write(request, store.begin_import, header)
   except TrailCollision as exception:
     return _collision(exception)
   except ValueError as exception:
@@ -383,7 +425,7 @@ async def _handle_import_rows(request: web.Request) -> web.Response:
     return _error('tools must be an object', 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.import_rows, trail_id, offset, rows, tools=tools)
+    result = await _legacy_write(request, store.import_rows, trail_id, offset, rows, tools=tools)
   except BodyTooLarge as exception:
     return _error(str(exception), 413)
   except TrailNotFound:
@@ -408,7 +450,7 @@ async def _handle_seal_import(request: web.Request) -> web.Response:
     return _error('body must be empty', 400)
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.seal_import, trail_id)
+    result = await _legacy_write(request, store.seal_import, trail_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -421,7 +463,7 @@ async def _handle_migrate_trail(request: web.Request) -> web.Response:
   trail_id = request.match_info['trail_id']
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.migrate_trail, trail_id)
+    result = await _legacy_write(request, store.migrate_trail, trail_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -434,7 +476,7 @@ async def _handle_delete_trail(request: web.Request) -> web.Response:
   trail_id = request.match_info['trail_id']
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(store.delete_trail, trail_id)
+    result = await _legacy_write(request, store.delete_trail, trail_id)
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except TrailHasForks as exception:
@@ -454,7 +496,9 @@ def _administered(
   async def guarded(request: web.Request) -> web.StreamResponse:
     admin = request.app[ADMIN_KEY]
     if admin is None:
-      return _error('this trails backend has no administration surface', 501)
+      return await _legacy_write(
+        request, lambda: _error('this trails backend has no administration surface', 501)
+      )
     return await handler(request, admin)
 
   return guarded
@@ -465,7 +509,7 @@ def _administered(
 async def _handle_recompute(request: web.Request, admin: DynamoStore) -> web.Response:
   trail_id = request.match_info['trail_id']
   try:
-    return web.json_response(await _dispatch(admin.recompute, trail_id))
+    return web.json_response(await _legacy_write(request, admin.recompute, trail_id))
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -484,9 +528,9 @@ async def _handle_check(request: web.Request, admin: DynamoStore) -> web.StreamR
   if trail_id is not None and (not isinstance(trail_id, str) or len(trail_id) == 0):
     return _error('trail_id must be a non-empty string', 400)
   if trail_id is None:
-    return await _stream_json_with_heartbeats(request, _dispatch(admin.check))
+    return await _stream_json_with_heartbeats(request, admin.check)
   try:
-    return web.json_response(await _dispatch(admin.check, trail_id))
+    return web.json_response(await _legacy_write(request, admin.check, trail_id))
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -508,7 +552,9 @@ async def _handle_relink(request: web.Request, admin: DynamoStore) -> web.Respon
   if not isinstance(delete_count, int) or isinstance(delete_count, bool) or delete_count < 0:
     return _error('delete_count must be a non-negative int', 400)
   try:
-    result = await _dispatch(admin.relink, trail_id, payload['forked_from'], delete_count)
+    result = await _legacy_write(
+      request, admin.relink, trail_id, payload['forked_from'], delete_count
+    )
     return web.json_response(result)
   except TrailNotFound:
     return _trail_not_found(trail_id)
@@ -522,7 +568,8 @@ async def _handle_inventory(request: web.Request) -> web.Response:
   if not isinstance(store, DynamoStore):
     return _error('this trails backend has no inventory surface', 501)
   try:
-    page = await _dispatch(
+    page = await workers.dispatch(
+      request.app,
       store.inventory,
       cursor=request.query.get('cursor'),
       limit=_parse_limit(request.query.get('limit'), default=100, ceiling=100),
@@ -536,7 +583,8 @@ async def _handle_inventory(request: web.Request) -> web.Response:
 async def _handle_list_trails(request: web.Request) -> web.Response:
   store = request.app[STORE_KEY]
   try:
-    result = await _dispatch(
+    result = await workers.dispatch(
+      request.app,
       store.list_trails,
       harness=request.query.get('harness'),
       bro=request.query.get('bro'),
@@ -576,11 +624,25 @@ def _parse_limit(raw: Optional[str], *, default: int, ceiling: int) -> int:
   return value
 
 
-async def _sweep_loop(admin: DynamoStore, interval_seconds: float) -> None:
-  while True:
-    await asyncio.sleep(interval_seconds)
+_ADAPTER_ROUTES = (
+  _handle_start_trail,
+  _handle_append_records,
+  _handle_end_trail,
+  _handle_keepalive,
+)
+
+
+async def _sweep_loop(
+  app: web.Application, sweep: Callable[[], list[str]], interval_seconds: float, stop: asyncio.Event
+) -> None:
+  while not stop.is_set():
     try:
-      swept = await _dispatch(admin.sweep_unreported)
+      await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
+      return
+    except TimeoutError:
+      pass
+    try:
+      swept = await workers.dispatch(app, sweep)
       if len(swept) > 0:
         log.info('sweep inferred %d trails as unreported: %s', len(swept), ', '.join(swept))
     except Exception as exception:
@@ -588,7 +650,7 @@ async def _sweep_loop(admin: DynamoStore, interval_seconds: float) -> None:
 
 
 def create_app(
-  store: TrailsStore,
+  store: TrailsStore | None,
   tokens: Optional[TokenTable],
   *,
   admin: Optional[DynamoStore] = None,
@@ -600,9 +662,31 @@ def create_app(
   if sweep_interval_seconds is not None and admin is None:
     raise ValueError('a trails sweep requires a DynamoStore admin surface')
   app = web.Application(middlewares=[_auth_middleware], client_max_size=MAX_REQUEST_BYTES)
-  app[STORE_KEY] = store
+  transition = v2_store if isinstance(v2_store, TransitionStore) else None
   app[TOKENS_KEY] = tokens
   app.router.add_get(HEALTH_PATH, _handle_health)
+  if transition is not None:
+    if not isinstance(store, (DynamoStore, LegacyLocalStore)):
+      raise ValueError('the transition requires a dynamo or local legacy trails store')
+    app.middlewares.append(_legacy_transition)
+  if isinstance(v2_store, PostgresStore):
+    workers.mount(app, v2_store.workers, v2_store.lock_timeout_seconds)
+  if store is not None:
+    _mount_legacy(app, store, admin, sweep_interval_seconds, transition)
+  if v2_store is not None:
+    v2.mount(app, v2_store, transition=transition)
+    app.on_cleanup.append(v2.close_store)
+  return app
+
+
+def _mount_legacy(
+  app: web.Application,
+  store: TrailsStore,
+  admin: DynamoStore | None,
+  sweep_interval_seconds: float | None,
+  transition: TransitionStore | None,
+) -> None:
+  app[STORE_KEY] = store
   app.router.add_post('/v1/trails', _handle_start_trail)
   app.router.add_get('/v1/trails', _handle_list_trails)
   app.router.add_get('/v1/inventory', _handle_inventory)
@@ -627,23 +711,23 @@ def create_app(
   if sweep_interval_seconds is not None:
     assert admin is not None
 
+    sweep = admin.sweep_unreported
+    if transition is not None:
+      sweep = partial(transition.sweep_legacy, sweep)
+
     async def _sweep_context(_: web.Application):
-      task = asyncio.create_task(_sweep_loop(admin, sweep_interval_seconds))
+      stop = asyncio.Event()
+      task = asyncio.create_task(_sweep_loop(app, sweep, sweep_interval_seconds, stop))
       yield
-      task.cancel()
-      with contextlib.suppress(asyncio.CancelledError):
-        await task
+      stop.set()
+      await task
 
     app.cleanup_ctx.append(_sweep_context)
 
   async def _close_store(_: web.Application) -> None:
-    await _dispatch(store.close)
+    await asyncio.to_thread(store.close)
 
   app.on_cleanup.append(_close_store)
-  if v2_store is not None:
-    v2.mount(app, v2_store)
-    app.on_cleanup.append(v2.close_store)
-  return app
 
 
 def main(argv: list[str]) -> Optional[int]:
@@ -651,35 +735,51 @@ def main(argv: list[str]) -> Optional[int]:
   parser.add_argument('--host', default='0.0.0.0')
   parser.add_argument('--port', type=int, default=DEFAULT_PORT)
   parser.add_argument('--trails-allow-no-auth', action='store_true')
-  parser.add_argument('--entries', type=Path, help='JSON declaration of required formats and wires')
+  parser.add_argument('--entries', type=Path, help='JSON declaration of required server entries')
   args = parser.parse(argv)
   if args['entries'] is not None:
     resolve_entries(read_entries(args['entries']))
-  tokens = resolve_auth(
-    credentials.default_store(),
-    allow_no_auth=args['trails_allow_no_auth'],
-    host=args['host'],
-  )
-  store = configured_store()
-  admin = store if isinstance(store, DynamoStore) else None
+  secrets = credentials.default_store()
+  tokens = resolve_auth(secrets, allow_no_auth=args['trails_allow_no_auth'], host=args['host'])
+  config = secrets.get_json('trails')
+  if not isinstance(config, dict):
+    raise ValueError('the trails credential must be an object')
+  with contextlib.ExitStack() as cleanup:
+    legacy = None
+    current = None
+    if config.get('backend') != 'postgres':
+      legacy = cleanup.enter_context(build_store(config))
+    elif 'legacy' in config:
+      legacy_config = config['legacy']
+      if not isinstance(legacy_config, dict):
+        raise ValueError('legacy trails config must be an object')
+      current = cleanup.enter_context(
+        TransitionStore.from_config(
+          {name: value for name, value in config.items() if name != 'legacy'}
+        )
+      )
+      legacy = cleanup.enter_context(build_store(legacy_config))
+    else:
+      current = cleanup.enter_context(PostgresStore.from_config(config))
+    admin = legacy if isinstance(legacy, DynamoStore) else None
+    app = create_app(
+      legacy,
+      tokens,
+      admin=admin,
+      v2_store=current,
+      sweep_interval_seconds=SWEEP_INTERVAL_SECONDS if admin is not None else None,
+    )
+    cleanup.pop_all()
   auth_description = 'NO AUTH' if tokens is None else f'tokens {", ".join(tokens.names())}'
+  backends = ', '.join(type(store).__name__ for store in (legacy, current) if store is not None)
   log.info(
     'starting trails server on %s:%s with %s (%s)',
     args['host'],
     args['port'],
-    type(store).__name__,
+    backends,
     auth_description,
   )
-  web.run_app(
-    create_app(
-      store,
-      tokens,
-      admin=admin,
-      sweep_interval_seconds=SWEEP_INTERVAL_SECONDS if admin is not None else None,
-    ),
-    host=args['host'],
-    port=args['port'],
-  )
+  web.run_app(app, host=args['host'], port=args['port'])
 
 
 if __name__ == '__main__':

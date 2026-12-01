@@ -3,11 +3,9 @@ import gzip
 import http.client
 import json
 import zlib
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack
 from threading import Event
-from urllib.parse import urlsplit
 
 import pytest
 from aiohttp import web
@@ -29,36 +27,16 @@ from bro.trails.model import (
 from bro.trails.network import HTTPStatusError, NetworkStore
 from bro.trails.server import v2
 from bro.trails.server.auth import Permission
-from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, serve, serve_store
+from bro.trails.server.loopback_test_helper import (
+  ALL_PERMISSIONS,
+  http_connection as _connection,
+  http_request as _request,
+  serve,
+  serve_store,
+)
 from bro.trails.server.server import create_app
 from bro.trails.store import build_store
 from bro.trails.transfer import IMPORT_CHUNK_BYTES, exported_header
-
-
-@contextmanager
-def _connection(url: str) -> Iterator[http.client.HTTPConnection]:
-  parsed = urlsplit(url)
-  assert parsed.hostname is not None
-  with closing(http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)) as connection:
-    yield connection
-
-
-def _request(
-  connection: http.client.HTTPConnection,
-  method: str,
-  path: str,
-  *,
-  token: str = ALL_PERMISSIONS,
-  payload: object = None,
-  headers: dict[str, str] | None = None,
-) -> http.client.HTTPResponse:
-  connection.request(
-    method,
-    path,
-    None if payload is None else json.dumps(payload).encode(),
-    {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', **(headers or {})},
-  )
-  return connection.getresponse()
 
 
 @pytest.mark.parametrize(
