@@ -155,10 +155,17 @@ def test_unreported_end_is_inferred_only_at_the_hour_and_never_stored(stored):
 
 
 @pytest.mark.parametrize(
-  ('reason', 'detail'), [('raised', None), ('error', ''), ('ok', False), ('other', 'reason')]
+  ('reason', 'detail', 'message'),
+  [
+    ('raised', None, 'non-empty text'),
+    ('error', '', 'non-empty text'),
+    ('ok', '', 'non-empty text'),
+    ('ok', False, 'text or null'),
+    ('other', 'reason', 'end reason'),
+  ],
 )
-def test_end_refuses_invalid_outcomes(stored, reason, detail):
-  with pytest.raises(model.InvalidRequest):
+def test_end_refuses_invalid_outcomes(stored, reason, detail, message):
+  with pytest.raises(model.InvalidRequest, match=message):
     model.make_end(stored['last_alive_at'], reason, detail)
 
 

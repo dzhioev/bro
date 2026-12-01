@@ -67,7 +67,7 @@ The bro-native loop lives in `bro.native`; wire clients implement the core port.
   runners emit turn boundaries.
   `NullObserver` is the explicit no-op.
 - `records.py` — SDK-free response meanings: ordered reasoning, messages, calls and unknown parts, with derived reply and terminal status.
-- `wire.py` — the `Wire` client port, `Leg`, replay `Prefix`, and neutral inputs (`SystemPrompt`, `UserMessage`, `Notification`, `ToolOutput`).
+- `wire.py` — the `Wire` client port, `Leg`, replay `Prefix` with `HistoryStep` entries, and neutral inputs (`SystemPrompt`, `UserMessage`, `Notification`, `ToolOutput`).
   `Text` and `File` are validated content items; `EXTENSION_TYPES` types file paths and `require_accepted` enforces the model gate.
   A leg carries the recorded exchange and its decoded parts, stop, reply and billed counts.
   `UnusableResponse` retains a received leg when reply extraction fails and explicitly reports whether the wire accepted the exchange.
