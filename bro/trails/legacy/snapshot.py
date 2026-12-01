@@ -115,15 +115,6 @@ def _inventory(client: NetworkStore) -> set[str]:
 def _copy_trail(client: NetworkStore, trails: Path, staging: Path, trail_id: str) -> None:
   header = client.served_header(trail_id)
   destination = trails / trail_id
-  header_path = destination / 'header.json'
-  rows_path = destination / 'steps.jsonl'
-  if (
-    not destination.is_symlink()
-    and rows_path.is_file()
-    and header_path.is_file()
-    and header_path.read_bytes() == header
-  ):
-    return
   extent = json.loads(header)['extent']
   if type(extent) is not int or extent < 0:
     raise InvalidRequest(f'trail {trail_id} has an invalid extent')
@@ -131,14 +122,13 @@ def _copy_trail(client: NetworkStore, trails: Path, staging: Path, trail_id: str
     work = Path(temporary)
     copy = work / 'trail'
     copy.mkdir(mode=0o700)
-    staged_rows = copy / rows_path.name
-    with staged_rows.open('wb') as stream:
+    with (copy / 'steps.jsonl').open('wb') as stream:
       for row in _counted_rows(client, trail_id, extent):
         stream.write(_json_bytes(row) + b'\n')
         digest = row.get('tools_sha256')
         if digest is not None:
           _copy_tool(client, trails / 'tools', work, digest)
-    (copy / header_path.name).write_bytes(header)
+    (copy / 'header.json').write_bytes(header)
     if destination.exists() or destination.is_symlink():
       destination.replace(work / 'previous')
     copy.replace(destination)
