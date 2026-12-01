@@ -18,7 +18,7 @@ the `trails` credential selects its concrete backend, and a process without that
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
-- `transfer.py` exports committed prefixes without their indexes and imports store directories in fork order.
+- `transfer.py` exports committed prefixes without their indexes and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
   their own test modules cover file and database mechanics.
@@ -101,6 +101,29 @@ Run it before retiring the adapter to recover declarations the recorders could n
 For the retirement check, read the service's `trails /v1 recorder start trail_id=… host=… workspace=…` and `trails /v1 recorder update-required trail_id=… host=… workspace=…` log lines since cutover.
 Values are quoted when present and `None` when unavailable.
 These lines identify installations still on `/v1` but do not prove every older session has ended.
+
+### Moving the hosted store
+
+Use a `trails` service credential with read and administer permissions throughout the move.
+Rehearse with recording running: time a full snapshot, then convert, import, check and sample the `/v2` reads before `trails reset`.
+A rehearsal can see legacy headers and rows from different moments;
+review the conversion report and resolve unexplained differences before the window.
+
+During the window:
+
+1. Run `trails freeze` and confirm `trails transition` reports the store frozen and serving legacy.
+2. Run `trails snapshot --all -o A` and `trails convert A -o B`.
+   Take the snapshot during the freeze even if `A` already holds a rehearsal copy.
+   Stop if conversion fails; keep the snapshot unchanged for verification and repairs.
+3. Run `trails check` and confirm it finds no trails, then run `trails import B/store`.
+4. Run `trails check --against B/store` and sample the converted trails through `/v2`, including a Claude fork chain, a synthesized native trail, a native run-log trail and the largest trail.
+5. Run `trails cutover B/transition.json` and confirm `trails transition` reports PostgreSQL serving while the store is still frozen.
+6. Run `trails unfreeze` and confirm the cutover is final and a recorder that held rows during the freeze has caught up.
+
+To abort before unfreezing, run `trails cutover --undo` if the cutover ran, then `trails unfreeze`.
+The PostgreSQL copy remains until reset.
+After unfreezing there is no rollback: fix the service forward, rebuild a faulty index with `trails reindex`, or convert the source snapshot again and replace the affected trails.
+If a trail has grown since the snapshot, use the corrected snapshot rows followed by all the newer rows from an export, and replace while frozen.
 
 With no `legacy` member a PostgreSQL server listens on `/v2` alone and does not read transition state.
 A legacy credential without PostgreSQL keeps serving `/v1` alone.
@@ -303,12 +326,14 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   `steps` prints every stored record whole.
   `tree` shows each edge's kind beside its step, and `show` names it at each chain boundary when present.
 - `admin.py` (`trails`) is the operator CLI beside it.
-  Export reads under the read permission and writes a store layout, import and migration reach every backend through the store contract and the administer-permission routes.
+  `export`, `delete` and `migrate` operate on the legacy store; `import`, `check` and `reindex` use the service's `/v2` routes.
 - `trails snapshot --all -o DIR [--jobs N]` copies the legacy service's inventory under the read permission, without importing into a local store.
   Start in an empty output directory or reuse a directory owned by an earlier snapshot attempt.
   Freeze writers for a complete point-in-time copy.
   The command reads each trail's served header, streams its counted row prefix with inline bodies, and copies its referenced tool lists into the legacy local layout.
-  A rerun reads the inventory and headers again, reuses completed copies with byte-identical headers, and prunes trails absent from the new inventory.
+  Every run reads the inventory, headers and counted rows afresh:
+  equal headers do not prove equal rows.
+  Reruns reuse content-addressed tool blobs and prune trails absent from the new inventory.
   A successful run publishes `snapshot.json` with the inventory capture time and then `inventory.json`, a sorted JSON array of trail ids.
 - `trails convert DIR -o OUT` reads a completed legacy snapshot without contacting the service.
   Run it with an empty destination outside the snapshot, where it writes `store/`, `report.json` and `transition.json`.
@@ -316,6 +341,17 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   `report.json` separates blocking findings from legacy fills and other differences that do not stop the move;
   the command returns nonzero after writing the report if a blocking check failed.
   Rerun `snapshot` before converting a copy that lacks capture metadata.
+- `trails import [--replace] [--jobs N] DIR` streams the whole store directory under the administer permission.
+  A child trail starts importing after its in-directory fork parent has sealed.
+  Rerun an interrupted import against the same directory to verify the stored prefix and resume at its end.
+  `--replace` discards existing rows, index and tool attachments in PostgreSQL before transferring a trail anew, and refuses a trail whose stored extent exceeds the incoming extent.
+  If the replacing begin loses its reply, first try a plain import; explicitly request replacement again if the old trail is still there.
+- `trails check [--against DIR] [ID…]` verifies row order, extent and record digests under the administer permission.
+  With a directory it also compares trail digests and extents;
+  without ids it checks the whole store, reports the count, and requires matching inventories when comparing.
+- `trails reindex [--stale] [ID…]` rebuilds indexes under the administer permission.
+  Use `--stale` on its own to rebuild only stale indexes, or give ids to rebuild those trails from the start.
+  With neither, it rebuilds every trail returned by the store check.
 - `legacy/contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
   `legacy/transfer_test.py` round-trips layouts between local stores;
   `harnesses/claude/trails/bro/claude_trails/lineage_test.py` drives the Claude resolver over a real store.

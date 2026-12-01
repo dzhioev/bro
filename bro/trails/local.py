@@ -493,7 +493,9 @@ class LocalStore(TrailsStore):
     importing.require_digest(digest)
     return self._layout.get_tool(digest)
 
-  def begin_import(self, header: StoredHeader) -> ImportStarted:
+  def begin_import(self, header: StoredHeader, *, replace: bool = False) -> ImportStarted:
+    if replace:
+      raise InvalidRequest('replacing imports require a postgres store')
     source = importing.begin_header(header)
     parent = importing.import_parent(source)
     if parent is None or self._allow_external_parents:

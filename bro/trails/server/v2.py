@@ -367,12 +367,17 @@ async def _tool(request: web.Request) -> web.Response:
 
 @requires(Permission.ADMIN)
 async def _begin_import(request: web.Request) -> web.StreamResponse:
-  payload = await _payload(request, required=frozenset({'header'}))
+  payload = await _payload(request, required=frozenset({'header'}), optional=frozenset({'replace'}))
+  replace = payload.get('replace', False)
+  if not isinstance(replace, bool):
+    raise InvalidRequest('replace must be a boolean')
   header = validate_exported_header(payload['header'])
   if _trail_id(request) != header['id']:
     raise InvalidRequest('path trail id does not match import header')
   importing.import_parent(header)
-  return await _long_answer(request, partial(request.app[_STORE].begin_import, header))
+  return await _long_answer(
+    request, partial(request.app[_STORE].begin_import, header, replace=replace)
+  )
 
 
 @requires(Permission.ADMIN)

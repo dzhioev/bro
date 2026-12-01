@@ -8,9 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
-import boto3
 import pytest
-from moto import mock_aws
 
 from bro.base.args import CLIError
 from bro.base.lulid import lulid
@@ -37,14 +35,15 @@ from bro.trails.legacy.store import (
 from bro.trails.local import LocalStore as RecordStore
 from bro.trails.server import dynamo as dynamo_store, dynamo_types
 from bro.trails.server.auth import TokenTable
+from bro.trails.server.dynamo_test_helper import (
+  BUCKET as _BUCKET,
+  STEPS_TABLE as _STEPS_TABLE,
+  TRAILS_TABLE as _TRAILS_TABLE,
+  emulated_dynamo,
+)
 from bro.trails.server.server import create_app
 
-# moto validates the region against the real partition, so the fixture names one
-_REGION = 'eu-west-1'
-_TRAILS_TABLE = 'headers'
-_STEPS_TABLE = 'steps'
 _UUID_INDEX = dynamo_store.UUID_INDEX
-_BUCKET = 'bucket'
 _LEGACY_CONTEXT = [
   {
     'kind': 'system_prompt',
@@ -53,54 +52,6 @@ _LEGACY_CONTEXT = [
     'content': 'prompt',
   }
 ]
-
-
-def _attribute_type(attribute: dynamo_store.DynamoAttribute) -> str:
-  return {'string': 'S', 'number': 'N'}[attribute.type]
-
-
-def _key_schema(
-  partition_key: dynamo_store.DynamoAttribute,
-  sort_key: Optional[dynamo_store.DynamoAttribute],
-) -> list[dict]:
-  keys = [{'AttributeName': partition_key.name, 'KeyType': 'HASH'}]
-  if sort_key is not None:
-    keys.append({'AttributeName': sort_key.name, 'KeyType': 'RANGE'})
-  return keys
-
-
-def _create_table(dynamo, name: str, schema: dynamo_store.DynamoTable) -> None:
-  attributes = {
-    attribute.name: attribute
-    for index in schema.indexes
-    for attribute in (index.partition_key, index.sort_key)
-    if attribute is not None
-  }
-  attributes[schema.partition_key.name] = schema.partition_key
-  if schema.sort_key is not None:
-    attributes[schema.sort_key.name] = schema.sort_key
-  dynamo.create_table(
-    TableName=name,
-    KeySchema=_key_schema(schema.partition_key, schema.sort_key),
-    AttributeDefinitions=[
-      {'AttributeName': attribute.name, 'AttributeType': _attribute_type(attribute)}
-      for attribute in attributes.values()
-    ],
-    GlobalSecondaryIndexes=[
-      {
-        'IndexName': index.name,
-        'KeySchema': _key_schema(index.partition_key, index.sort_key),
-        'Projection': {'ProjectionType': index.projection.upper()},
-      }
-      for index in schema.indexes
-    ],
-    BillingMode='PAY_PER_REQUEST',
-  )
-
-
-def _create_tables(dynamo) -> None:
-  _create_table(dynamo, _TRAILS_TABLE, dynamo_store.TRAILS_TABLE)
-  _create_table(dynamo, _STEPS_TABLE, dynamo_store.STEPS_TABLE)
 
 
 class _Items(Mapping):
@@ -215,22 +166,8 @@ class Bucket:
 
 @pytest.fixture
 def components():
-  with mock_aws():
-    session = boto3.Session(region_name=_REGION)
-    dynamo = session.client('dynamodb')
-    s3 = session.client('s3')
-    _create_tables(dynamo)
-    s3.create_bucket(Bucket=_BUCKET, CreateBucketConfiguration={'LocationConstraint': _REGION})
-    store = dynamo_store.DynamoStore(
-      dynamo=dynamo,
-      s3=s3,
-      trails_table=_TRAILS_TABLE,
-      steps_table=_STEPS_TABLE,
-      bucket=_BUCKET,
-      uuid_index=_UUID_INDEX,
-    )
-    with store:
-      yield store, Tables(dynamo), Bucket(s3, session.client('s3'))
+  with emulated_dynamo() as (store, dynamo, s3, session):
+    yield store, Tables(dynamo), Bucket(s3, session.client('s3'))
 
 
 def _start_bro(store: dynamo_store.DynamoStore, **overrides) -> str:
@@ -1583,7 +1520,7 @@ async def test_snapshot_copies_all_served_trails_including_one_absent_from_listi
 async def test_snapshot_rerun_copies_growth_and_removes_a_deleted_trail(
   snapshot_server, components, tmp_path, monkeypatch
 ):
-  store, dynamo, _ = components
+  store, _, _ = components
   growing = _start_bro(store)
   unchanged = _start_bro(store)
   deleted = _start_bro(store)
@@ -1592,38 +1529,46 @@ async def test_snapshot_rerun_copies_growth_and_removes_a_deleted_trail(
   await _run_snapshot(client, root, monkeypatch)
   store.append_records(growing, 1, [{'kind': 'user_input', 'body': 'new row'}])
   store.delete_trail(deleted)
-  dynamo.queries.clear()
 
   await _run_snapshot(client, root, monkeypatch)
 
   assert json.loads((root / 'inventory.json').read_bytes()) == sorted([growing, unchanged])
   assert not (root / 'trails' / deleted).exists()
   assert [row['body'] for row in _snapshot_rows(root / 'trails' / growing)] == ['prompt', 'new row']
-  assert dynamo.queries
-  assert all(
-    query['ExpressionAttributeValues'][':trail_id'] == dynamo_types.ddb(growing)
-    for query in dynamo.queries
-  )
 
 
 @pytest.mark.asyncio
-async def test_snapshot_rerun_compares_the_header_bytes(
+async def test_snapshot_rerun_converts_replaced_rows_under_an_identical_header(
   snapshot_server, components, tmp_path, monkeypatch
 ):
-  store, dynamo, _ = components
-  trail_id = _start_bro(store)
+  store, _, _ = components
+  with LocalStore(tmp_path / 'source') as source:
+    trail_id = source.start_trail(_bro_start_request())['id']
+    header = source.get_trail(trail_id)
+    rows = source.get_steps(trail_id)['steps']
+  store.import_trail(header, rows)
   root = tmp_path / 'snapshot'
   client = await snapshot_server
   await _run_snapshot(client, root, monkeypatch)
-  header = root / 'trails' / trail_id / 'header.json'
-  served = header.read_bytes()
-  header.write_bytes(served + b'\n')
-  dynamo.queries.clear()
+  directory = root / 'trails' / trail_id
+  first_header = (directory / 'header.json').read_bytes()
+  assert _snapshot_rows(directory) == rows
+
+  store.delete_trail(trail_id)
+  [row] = rows
+  replacement = {**row, 'body': 'replacement prompt'}
+  store.import_trail(header, [replacement])
+  response = await client.get(f'/v1/trails/{trail_id}', headers={'Authorization': 'Bearer reader'})
+  assert await response.read() == first_header
 
   await _run_snapshot(client, root, monkeypatch)
+  output = tmp_path / 'converted'
+  status = admin.main(['trails', 'convert', str(root), '-o', str(output)])
 
-  assert dynamo.queries
-  assert header.read_bytes() == served
+  assert status == 0, (output / 'report.json').read_text()
+  with RecordStore(output / 'store') as converted:
+    [message] = converted.get_messages(trail_id)['messages']
+    assert message.get('content') == replacement['body']
 
 
 @pytest.mark.asyncio
