@@ -163,13 +163,16 @@ class NetworkStore(TrailsStore):
     require_digest(digest)
     return self._request('GET', f'/tools/{digest}')
 
-  def begin_import(self, header: StoredHeader) -> ImportStarted:
+  def begin_import(self, header: StoredHeader, *, replace: bool = False) -> ImportStarted:
     header = validate_exported_header(header)
+    payload: dict[str, object] = {'header': header}
+    if replace:
+      payload['replace'] = True
     return self._long(
       'POST',
       _trail_path(header['id'], admin=True) + '/import',
-      {'header': header},
-      retries=_WRITE_RETRIES,
+      payload,
+      retries=() if replace else _WRITE_RETRIES,
     )
 
   def import_rows(

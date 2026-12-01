@@ -73,6 +73,7 @@ from bro.trails.store import (
   TrailPage,
   TrailsStore,
   appended,
+  check_rows,
   decode_list_cursor,
   duplicate_append,
   list_cursor,
@@ -931,7 +932,7 @@ class PostgresStore(TrailsStore):
       with closing(self._rows(database, trail_id, 0, header['extent'])) as rows:
         yield header, rows
 
-  def begin_import(self, header: StoredHeader) -> ImportStarted:
+  def begin_import(self, header: StoredHeader, *, replace: bool = False) -> ImportStarted:
     source = importing.begin_header(header)
     trail_id = source['id']
     parent = importing.import_parent(source)
@@ -948,6 +949,17 @@ class PostgresStore(TrailsStore):
       created = self._insert(database, source)
       self._lock(database, trail_id)
       stored, _ = self._header(database, trail_id)
+      if not created and replace:
+        incoming_extent = header['extent']
+        if stored['extent'] > incoming_extent:
+          raise InvalidRequest(
+            f'cannot replace trail {trail_id}: store holds {stored["extent"]} rows, '
+            f'incoming header counts {incoming_extent}'
+          )
+        database.execute('DELETE FROM trails WHERE id = %s', (trail_id,))
+        if not self._insert(database, source):
+          raise RuntimeError(f'cannot recreate locked trail {trail_id}')
+        return importing.begin_answer(source, check_rows(trail_id, 0, ()), created=True)
       importing.require_same_import(stored, source)
       return importing.begin_answer(stored, self._checked(database, trail_id)[0], created=created)
 
