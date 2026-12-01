@@ -16,15 +16,14 @@ from psycopg.conninfo import make_conninfo
 
 from bro.base import args, credentials
 from bro.base.lulid import lulid
-from bro.claude.trail_recorder import Recorder as ClaudeRecorder
 from bro.native.run_log import STEP_KINDS, RunFork, RunLog
-from bro.native.trail_recorder import Recorder as NativeRecorder
 from bro.trails import admin, network, transition_file
 from bro.trails.contract_test_helper import start_request
 from bro.trails.legacy import conversion
 from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.legacy.model import StartRequest
 from bro.trails.legacy.network import NetworkStore as LegacyNetworkStore
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 from bro.trails.legacy.store import (
   AppendConflict as LegacyAppendConflict,
   InvalidRequest as LegacyInvalidRequest,
@@ -41,9 +40,7 @@ from bro.trails.model import (
   trail_sha256,
 )
 from bro.trails.network import NetworkStore
-from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
-from bro.trails.record.spine import Recording
 from bro.trails.server import postgres, server, v2
 from bro.trails.server.dynamo_test_helper import emulated_dynamo
 from bro.trails.server.loopback_test_helper import (
@@ -129,7 +126,7 @@ def test_frozen_legacy_recorder_catches_up_without_unacknowledged_rows(provision
     NetworkStore(url, 'admin') as operator,
     LegacyNetworkStore(url, 'write') as client,
   ):
-    recording = Recording.create(client, StartRequest.from_wire(_legacy_start(trail_id)))
+    recording = LegacyRecording.create(client, StartRequest.from_wire(_legacy_start(trail_id)))
     assert recording.extent == 1
     held = [{'kind': 'user_input', 'body': 'held on freeze'}]
     operator.freeze()
@@ -610,12 +607,53 @@ def _cut_over(operator: NetworkStore, *, starts: dict[str, str] | None = None) -
   operator.unfreeze()
 
 
+def _named_native_start(path: Path, session: ManagedSession, **pointers) -> StartRequest:
+  opened = json.loads(path.read_text().splitlines()[0])
+  return StartRequest.from_wire(
+    _start_payload(
+      lulid(),
+      **{name: opened[name] for name in ('bro', 'version', 'surface', 'hold', 'interactive')},
+      native={'llm': opened['recipe'], 'ride_command': session.ride_command},
+      location=session.location,
+      git=session.git,
+      **pointers,
+    )
+  )
+
+
+def _append_native(recording: LegacyRecording, path: Path, *, tools: list | None = None) -> None:
+  records = [{'run_log': 1, 'body': line} for line in _step_lines(path)[recording.extent :]]
+  recording.append(records, tools={tools_sha256(tools): tools} if tools is not None else None)
+
+
+def _start_claude(client, transcript: Path, line: str, **pointers) -> LegacyRecording:
+  recording = LegacyRecording.create(
+    client,
+    StartRequest.from_wire(
+      _start_payload(
+        lulid(),
+        harness='claude',
+        interactive=True,
+        surface='ride',
+        native={
+          'llm': {'model': 'claude'},
+          'segment': transcript.stem,
+          'ride_command': 'ride along',
+          'harness_version': 'unknown',
+        },
+        **pointers,
+      )
+    ),
+  )
+  recording.append([line])
+  return recording
+
+
 def test_landing_two_recorders_write_through_cutover_adapter(
-  provisioned, tmp_path, monkeypatch, recording_session, caplog, capsys
+  provisioned, tmp_path, recording_session, caplog, capsys
 ):
   session = recording_session
   native_log = tmp_path / 'native.jsonl'
-  native_map = RecordingMap.load(tmp_path / 'session')
   writer = _run_log(native_log)
   tools = [{'name': 'summon', 'description': 'start a session'}]
   first = _call(writer, 'first-call', tools=tools)
@@ -630,16 +668,9 @@ def test_landing_two_recorders_write_through_cutover_adapter(
     ),
   ):
     _cut_over(operator)
-    recorder = NativeRecorder(
-      native_log,
-      recorder_client,
-      session=session,
-      log_path=tmp_path / 'native.log',
-      recording_map=native_map,
-    )
-    assert recorder.tick()
-    [entry] = native_map.records[native_log.stem]
-    native_id = entry.id
+    recorder = LegacyRecording.create(recorder_client, _named_native_start(native_log, session))
+    _append_native(recorder, native_log, tools=tools)
+    native_id = recorder.trail_id
     assert reader.get_tool(tools_sha256(tools)) == tools
     native_header = reader.get_trail(native_id)
     assert native_header['record'] == {'format': 'bro', 'version': 2, 'id': native_id}
@@ -658,17 +689,18 @@ def test_landing_two_recorders_write_through_cutover_adapter(
     child_log = tmp_path / 'fork.jsonl'
     child_writer = _run_log(child_log, fork=RunFork(run=native_log.stem, step=first))
     child_writer.end('ok')
-    monkeypatch.setenv('RIDE_SUMMONER', json.dumps(summoned_at(first, 2)))
-    child = NativeRecorder(
-      child_log,
+    child = LegacyRecording.create(
       recorder_client,
-      session=session,
-      log_path=tmp_path / 'native.log',
-      recording_map=native_map,
+      _named_native_start(
+        child_log,
+        session,
+        forked_from={'trail_id': native_id, 'step_id': first, 'kind': 'resume'},
+        summoned_by=summoned_at(first, 2),
+      ),
     )
-    assert child.tick(final=True)
-    [child_entry] = native_map.records[child_log.stem]
-    child_header = reader.get_trail(child_entry.id)
+    _append_native(child, child_log)
+    child.end('ok')
+    child_header = reader.get_trail(child.trail_id)
     assert child_header.get('forked_from') == {
       'trail_id': native_id,
       'step': first,
@@ -686,19 +718,10 @@ def test_landing_two_recorders_write_through_cutover_adapter(
     lines = [
       json.dumps({'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hi'}})
     ]
-    transcript.write_text(lines[0] + '\n')
-    monkeypatch.setenv('RIDE_SUMMONER', json.dumps(summoned_at(first + 1, 2)))
-    claude = ClaudeRecorder(
-      projects,
-      recorder_client,
-      llm={'model': 'claude'},
-      session=session,
-      started_after=0,
-      recording_map=native_map,
+    claude = _start_claude(
+      recorder_client, transcript, lines[0], summoned_by=summoned_at(first + 1, 2)
     )
-    assert claude.tick()
-    [claude_entry] = native_map.records[transcript.stem]
-    claude_id = claude_entry.id
+    claude_id = claude.trail_id
     assert reader.get_trail(claude_id)['record'] == {
       'format': 'claude',
       'version': 1,
@@ -712,7 +735,8 @@ def test_landing_two_recorders_write_through_cutover_adapter(
     second = _call(writer, 'late-call', tools=tools)
     assert second == first + 1
     writer.end('ok')
-    assert recorder.tick(final=True)
+    _append_native(recorder, native_log)
+    recorder.end('ok')
     release = '2.3.45'
     lines += [
       json.dumps(
@@ -725,8 +749,8 @@ def test_landing_two_recorders_write_through_cutover_adapter(
       )
       for i, version in enumerate((release, '3.4.56'), 2)
     ]
-    transcript.write_text('\n'.join(lines) + '\n')
-    assert claude.finalize()
+    claude.append(lines[1:])
+    claude.end('ok')
 
     dropped = lulid()
     assert (
@@ -794,10 +818,8 @@ def test_running_recorder_retries_start_by_digest_and_sends_held_batch(
     NetworkStore(url, 'read') as reader,
     NetworkStore(url, 'admin') as operator,
   ):
-    recorder = NativeRecorder(
-      log, client, session=recording_session, log_path=tmp_path / 'recorder.log'
-    )
-    assert recorder.tick()
+    recorder = LegacyRecording.create(client, _named_native_start(log, recording_session))
+    _append_native(recorder, log)
     [request] = requests
     trail_id = request.id
     assert trail_id is not None
@@ -806,7 +828,8 @@ def test_running_recorder_retries_start_by_digest_and_sends_held_batch(
     [first] = _step_lines(log)
     operator.freeze()
     writer.step('user_input', 'held through the cutover', turn_index=1)
-    assert not recorder.tick()
+    with pytest.raises(LegacyTransientUnavailable, match='HTTP 503'):
+      _append_native(recorder, log)
     assert legacy.get_trail(trail_id)['extent'] == 1
 
     converted = start_request()
@@ -834,7 +857,7 @@ def test_running_recorder_retries_start_by_digest_and_sends_held_batch(
     }
     with pytest.raises(LegacyCollision):
       client.start_trail(replace(request, surface='different'))
-    assert recorder.tick()
+    _append_native(recorder, log)
     assert legacy.get_trail(trail_id)['extent'] == 1
     assert reader.get_trail(trail_id)['run'].get('version') == 'conversion-fill'
     assert [row['record'] for row in reader.get_rows(trail_id)['rows']] == _step_lines(log)
@@ -1016,16 +1039,10 @@ def _trails(*arguments: str | Path) -> int | None:
   return args.run_cli('bro.trails.admin', ['trails', *map(str, arguments)])
 
 
-def _migration_recorder(root, session, client, *, name='native', fork=None, recording_map=None):
+def _migration_recorder(root, session, client, *, name='native', fork=None, **pointers):
   path = root / f'{name}.jsonl'
   writer = _run_log(path, fork=fork)
-  recorder = NativeRecorder(
-    path,
-    client,
-    session=session,
-    log_path=root / 'recorder.log',
-    recording_map=RecordingMap.load(root / 'session') if recording_map is None else recording_map,
-  )
+  recorder = LegacyRecording.create(client, _named_native_start(path, session, **pointers))
   return path, writer, recorder
 
 
@@ -1052,35 +1069,26 @@ def test_move_preserves_recorders_and_projects_converted_trails(
     return answer
 
   monkeypatch.setattr(legacy, 'start_trail', capture_start)
-  session_map = RecordingMap.load(tmp_path / 'session')
-  log, writer, recorder = _migration_recorder(
-    tmp_path, recording_session, legacy, recording_map=session_map
-  )
+  log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
   tools = [{'name': 'summon', 'description': 'start a session'}]
   parent_step = _call(writer, 'summon-call', tools=tools)
-  assert recorder.tick()
-  assert recorder.recording is not None
-  parent_id = recorder.recording.trail_id
+  _append_native(recorder, log, tools=tools)
+  parent_id = recorder.trail_id
 
-  monkeypatch.setenv(
-    'RIDE_SUMMONER', json.dumps({'trail_id': parent_id, 'step_id': parent_step, 'index': 2})
-  )
   child_log, child_writer, child = _migration_recorder(
     tmp_path,
     recording_session,
     legacy,
     name='native-fork',
-    fork=RunFork(run=log.stem, step=parent_step),
-    recording_map=session_map,
+    forked_from={'trail_id': parent_id, 'step_id': parent_step, 'kind': 'resume'},
+    summoned_by={'trail_id': parent_id, 'step_id': parent_step, 'index': 2},
   )
   child_writer.end('ok')
-  assert child.tick(final=True)
-  assert child.recording is not None
-  child_id = child.recording.trail_id
+  _append_native(child, child_log)
+  child.end('ok')
+  child_id = child.trail_id
 
-  projects = tmp_path / 'projects'
-  projects.mkdir()
-  transcript = projects / 'claude.jsonl'
+  transcript = tmp_path / 'claude.jsonl'
   claude_line = json.dumps(
     {
       'type': 'user',
@@ -1089,22 +1097,13 @@ def test_move_preserves_recorders_and_projects_converted_trails(
       'message': {'role': 'user', 'content': 'claude prompt'},
     }
   )
-  transcript.write_text(claude_line + '\n')
-  claude = ClaudeRecorder(
-    projects,
-    legacy,
-    llm={'model': 'claude'},
-    session=recording_session,
-    started_after=0,
-    recording_map=session_map,
-  )
-  assert claude.tick()
-  [claude_entry] = session_map.records[transcript.stem]
+  claude = _start_claude(legacy, transcript, claude_line)
   frozen_lines = _step_lines(log)
   assert _trails('freeze') == 0
   writer.step('user_input', 'queued during the freeze', turn_index=1)
-  assert not recorder.tick()
-  assert recorder.recording.extent == len(frozen_lines)
+  with pytest.raises(LegacyTransientUnavailable, match='HTTP 503'):
+    _append_native(recorder, log)
+  assert recorder.extent == len(frozen_lines)
 
   _stage_move(tmp_path / 'snapshot', tmp_path / 'converted', capsys)
 
@@ -1113,7 +1112,7 @@ def test_move_preserves_recorders_and_projects_converted_trails(
 
   assert records(parent_id) == frozen_lines
   assert records(child_id) == _step_lines(child_log)
-  assert records(claude_entry.id) == [claude_line]
+  assert records(claude.trail_id) == [claude_line]
   assert reader.get_tool(tools_sha256(tools)) == tools
   child_header = reader.get_trail(child_id)
   assert child_header.get('forked_from') == {
@@ -1126,13 +1125,13 @@ def test_move_preserves_recorders_and_projects_converted_trails(
     'step': parent_step,
     'call_id': 'summon-call',
   }
-  assert reader.get_messages(claude_entry.id)['messages'][0].get('content') == 'claude prompt'
+  assert reader.get_messages(claude.trail_id)['messages'][0].get('content') == 'claude prompt'
 
   assert _trails('unfreeze') == 0
   repeated = legacy.start_trail(starts[parent_id])
   assert repeated['id'] == parent_id and repeated['created'] is False
   assert repeated['extent'] == len(frozen_lines)
-  assert recorder.tick()
+  _append_native(recorder, log)
   assert records(parent_id) == _step_lines(log)
   assert reader.get_messages(parent_id)['messages'][-1].get('content') == 'queued during the freeze'
 
@@ -1231,9 +1230,8 @@ def test_move_normalises_legacy_header_times_in_parallel(moving_store, tmp_path)
 def test_move_can_be_undone_before_unfreeze(moving_store, recording_session, tmp_path, capsys):
   legacy, reader = moving_store
   log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
-  assert recorder.tick()
-  assert recorder.recording is not None
-  trail_id = recorder.recording.trail_id
+  _append_native(recorder, log)
+  trail_id = recorder.trail_id
   before = _step_lines(log)
   original = list(legacy.iter_steps(trail_id))
   assert _trails('freeze') == 0
@@ -1244,7 +1242,7 @@ def test_move_can_be_undone_before_unfreeze(moving_store, recording_session, tmp
 
   assert list(legacy.iter_steps(trail_id)) == original
   writer.step('user_input', 'written to dynamo again', turn_index=1)
-  assert recorder.tick()
+  _append_native(recorder, log)
   assert [row['body'] for row in legacy.iter_steps(trail_id)] == _step_lines(log)
   assert [row['record'] for row in reader.get_rows(trail_id)['rows']] == before
 
@@ -1256,9 +1254,8 @@ def test_move_repairs_a_conversion_but_cannot_replace_new_rows(
   log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
   tools = [{'name': 'summon'}]
   _call(writer, 'repair-call', tools=tools)
-  assert recorder.tick()
-  assert recorder.recording is not None
-  trail_id = recorder.recording.trail_id
+  _append_native(recorder, log, tools=tools)
+  trail_id = recorder.trail_id
   snapshot = tmp_path / 'snapshot'
   correct = tmp_path / 'correct'
   expected = _step_lines(log)
@@ -1300,7 +1297,7 @@ def test_move_repairs_a_conversion_but_cannot_replace_new_rows(
   assert reader.get_tool(tools_sha256(tools)) == tools
 
   writer.step('user_input', 'recorded after cutover', turn_index=1)
-  assert recorder.tick()
+  _append_native(recorder, log)
   current = reader.get_rows(trail_id)
   assert _trails('import', '--replace', correct / 'store') == 1
   assert f'cannot replace trail {trail_id}' in capsys.readouterr().err

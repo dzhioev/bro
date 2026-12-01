@@ -332,11 +332,14 @@ def test_summoned_child_env_is_what_the_child_reads_back(monkeypatch):
   [
     '{"unknown":"value"}',
     '{"trail_id":"T1","unknown":true}',
+    '{"trail_id":"T1","step":0}',
+    '{"trail_id":"T1","call_id":"tool"}',
+    '{"trail_id":"T1","step":0,"call_id":null}',
   ],
 )
 def test_summoner_provenance_refuses_an_unknown_shape(monkeypatch, value):
   monkeypatch.setenv(summon.SUMMONER_ENV, value)
-  with pytest.raises(ValueError, match='invalid summoned_by shape'):
+  with pytest.raises(ValueError, match='RIDE_SUMMONER: summoned_by'):
     summon.summoned_by_from_env()
 
 

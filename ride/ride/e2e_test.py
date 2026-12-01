@@ -604,17 +604,6 @@ sys.exit(12)
 
 _DO_RIDE_WRAPPER = 'exec "$@"\n'
 
-_TRAIL_HEADER_WRAPPER = """
-set +e
-"$@"
-status=$?
-set -e
-headers=(/var/ride/trails/trails/*/header.json)
-[ "${#headers[@]}" -eq 1 ]
-cp "${headers[0]}" /tree/.e2e-trail-header.json
-exit "$status"
-"""
-
 # the launcher driver: one subprocess per live-path scenario, running the exact
 # `ride solo|along` seam (`run_started_party`) under the isolated HOME/project root
 _DRIVER = """
@@ -1530,10 +1519,6 @@ def test_a_launched_native_session_records_the_git_header(
       env,
       name,
       [
-        'bash',
-        '-ec',
-        _TRAIL_HEADER_WRAPPER,
-        'ride-e2e-trail-wrapper',
         'do-ride',
         'solo',
         '--workspace',
@@ -1557,11 +1542,21 @@ def test_a_launched_native_session_records_the_git_header(
     run = LiveRun(exit_code=driver.wait(300), output=driver.output())
 
   assert run.exit_code == 0, run.output
-  header = json.loads((env.tree(name) / '.e2e-trail-header.json').read_text())
+  from bro.native.run_log import read
+  from bro.trails.local import LocalStore
+
+  workspace = env.workspaces_dir / name
+  with LocalStore(workspace / 'trails' / 'store') as store:
+    [header] = list(store.iter_trails(harness='bro'))
+    snapshot = read(workspace / 'session' / 'bro' / 'runs' / f'{header["record"]["id"]}.jsonl')
+    rows = store.collect_rows(header['id'], extent=header['extent'])
+    assert [row['record'] for row in rows] == [
+      entry.line for entry in snapshot.entries if entry.step_number is not None
+    ]
   base_sha = subprocess.check_output(
     ['git', '-C', str(env.project), 'rev-parse', 'HEAD'], text=True
   ).strip()
-  assert header['git'] == {
+  assert header['run'].get('git') == {
     'repo': str(env.project),
     'url': 'https://example.test/dzhioev/bro.git',
     'branch': f'workspace-{name}',
@@ -2545,6 +2540,18 @@ assert channel is not None
 channel.trail('trail-' + prompt)
 mint_directory = Path(os.environ['RIDE_MINT_DIR'])
 if prompt == 'boxed-member':
+  from bro.monitor import session_dir
+  from bro.native.recorder import session_recorder
+  from bro.native.run_log import RunLog
+
+  records = session_dir()
+  assert records is not None
+  run_path = records / 'boxed-member.jsonl'
+  with session_recorder(run_path, records / 'recorder.log', os.environ):
+    writer = RunLog(run_path)
+    writer.start('bro', {{'type': 'echo', 'model': 'echo'}}, 'joined member record', None, False, 'test')
+    writer.end('ok')
+if prompt == 'boxed-member':
   assert (mint_directory / 'party-marker').read_text() == 'root'
 elif prompt == 'unboxed-owner':
   (mint_directory / 'party-marker').write_text(prompt)
@@ -2676,7 +2683,11 @@ def test_cross_isolation_summon_chain_uses_both_join_lowerings(
     if spec.prompt is None:
       raise ValueError('cross-isolation member has no prompt')
     launch = original_boxed_member_launch(*arguments, **keywords)
-    return replace(launch, command=_session_broxy_probe(_cross_isolation_member(spec.prompt)))
+    return replace(
+      launch,
+      env={**launch.env, 'RIDE_COMMAND': spec.ride_command},
+      command=_session_broxy_probe(_cross_isolation_member(spec.prompt)),
+    )
 
   monkeypatch.setattr(ride_spawn, 'started_party_launch', started_party_launch)
   monkeypatch.setattr(ride_spawn, 'boxed_member_launch', boxed_member_launch)
@@ -2744,6 +2755,12 @@ time.sleep(2)
   assert report.read_text() == 'boxed-member>unboxed-owner>unboxed-member>boxed-final'
   assert env.live_containers() == []
   assert not party_directory.exists() or list(party_directory.iterdir()) == []
+
+  from bro.trails.local import LocalStore
+
+  with LocalStore(env.runtime_root / 'trails' / 'store') as store:
+    [header] = [trail for trail in store.iter_trails() if trail['record']['id'] == 'boxed-member']
+    assert json.loads(store.get_row(header['id'], 0)['record'])['body'] == 'joined member record'
 
 
 # --- J: native summon-watch routes --------------------------------------------

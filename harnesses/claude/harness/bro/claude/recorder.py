@@ -57,7 +57,7 @@ def start_session_recorder(
   llm: dict,
 ) -> _SessionRecorder:
   """start the recorder daemon over this session's transcripts. `llm` is the
-  launch recipe stored as the trail's `native.llm`. raises RuntimeError when the
+  launch recipe stored as the trail's `run.recipe`. raises RuntimeError when the
   daemon cannot start."""
   projects_dir = claude_projects_dir(workspace)
   session_state = harness_session_dir('claude')

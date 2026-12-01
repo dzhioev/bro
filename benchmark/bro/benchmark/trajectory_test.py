@@ -15,8 +15,8 @@ from bro.benchmark.trajectory import (
 from bro.llm import providers
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import StartRequest
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 from bro.trails.legacy.store import local_root
-from bro.trails.record.spine import Recording
 
 IDENTITY = f'sha256:{"1" * 64}'
 MODEL = 'gpt-5.6-terra'
@@ -65,7 +65,7 @@ def _assistant(text: str) -> dict:
 
 
 def _record_trial(store: LocalStore) -> tuple[str, str]:
-  recording = Recording.create(store, _request())
+  recording = LegacyRecording.create(store, _request())
   call_id = 'call-1'
   recording.append(
     [
@@ -154,7 +154,7 @@ def test_a_recorded_trail_round_trips_through_harbors_validator(tmp_path, monkey
 
 def test_summoned_trails_are_embedded_and_linked_to_their_call(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  parent = Recording.create(store, _request())
+  parent = LegacyRecording.create(store, _request())
   call_id = 'summon-call'
   source_step_id = (
     parent.append(
@@ -172,7 +172,7 @@ def test_summoned_trails_are_embedded_and_linked_to_their_call(tmp_path):
     )
     + 1
   )
-  child = Recording.create(
+  child = LegacyRecording.create(
     store,
     _request(summoned_by={'trail_id': parent.trail_id, 'step_id': source_step_id, 'index': 1}),
   )
@@ -197,9 +197,9 @@ def test_summoned_trails_are_embedded_and_linked_to_their_call(tmp_path):
 
 def test_a_summon_without_a_step_attaches_at_the_trajectory_root(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  parent = Recording.create(store, _request())
+  parent = LegacyRecording.create(store, _request())
   parent.append([{'kind': 'user_input', 'body': 'Delegate outside a tool call.'}])
-  child = Recording.create(
+  child = LegacyRecording.create(
     store,
     _request(summoned_by={'trail_id': parent.trail_id}),
   )
@@ -221,7 +221,7 @@ def test_a_summon_without_a_step_attaches_at_the_trajectory_root(tmp_path):
 
 def test_an_unpriced_model_keeps_atif_costs_optional_but_fails_a_cost_report(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  recording = Recording.create(store, _request(model='unpriced-model'))
+  recording = LegacyRecording.create(store, _request(model='unpriced-model'))
   recording.append(
     [
       {'kind': 'user_input', 'body': 'Do it.'},
@@ -239,7 +239,7 @@ def test_an_unpriced_model_keeps_atif_costs_optional_but_fails_a_cost_report(tmp
 
 def test_the_model_comes_from_the_trails_calls_not_the_launch_recipe(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  recording = Recording.create(store, _request(model=None))
+  recording = LegacyRecording.create(store, _request(model=None))
   recording.append(
     [
       {'kind': 'user_input', 'body': 'Do it.'},
@@ -258,8 +258,8 @@ def test_the_model_comes_from_the_trails_calls_not_the_launch_recipe(tmp_path):
 
 def test_multiple_root_trails_are_rejected(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  Recording.create(store, _request())
-  Recording.create(store, _request())
+  LegacyRecording.create(store, _request())
+  LegacyRecording.create(store, _request())
 
   with pytest.raises(ValueError, match='exactly one root trail, found 2'):
     trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)

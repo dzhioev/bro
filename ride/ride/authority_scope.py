@@ -342,7 +342,7 @@ def option_values(fields: Mapping[str, object], source: object):
 
   reading = _reading(source)
   options = set(reading.installation.declarations['bro'].options)
-  content_names = {'prompt', 'into', 'share', 'step_id', 'index'}
+  content_names = {'prompt', 'into', 'share', 'step', 'call_id'}
   unknown = fields.keys() - options - content_names - {'llm', 'pass', 'manual'}
   if unknown:
     raise ValueError(f'unknown bro fields: {sorted(unknown)}')
@@ -350,13 +350,14 @@ def option_values(fields: Mapping[str, object], source: object):
   content = {name: value for name, value in fields.items() if name in content_names}
   if 'into' in content and (not isinstance(content['into'], str) or not content['into']):
     raise ValueError('content check: bro.into must be a non-empty git ref')
-  for name in ('step_id', 'index'):
-    if name in content:
-      value = content[name]
-      if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise ValueError(f'content check: bro.{name} must be a non-negative int')
-  if 'index' in content and 'step_id' not in content:
-    raise ValueError('content check: bro.index requires step_id')
+  if ('step' in content) != ('call_id' in content):
+    raise ValueError('content check: bro.step and bro.call_id must be supplied together')
+  if 'step' in content:
+    step, call_id = content['step'], content['call_id']
+    if type(step) is not int or step < 0:
+      raise ValueError('content check: bro.step must be a non-negative int')
+    if not isinstance(call_id, str) or not call_id:
+      raise ValueError('content check: bro.call_id must be non-empty text')
   manual = fields.get('manual', False)
   if type(manual) is not bool:
     raise ValueError('manual must be a flag')

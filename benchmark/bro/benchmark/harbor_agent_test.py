@@ -34,7 +34,7 @@ from bro.benchmark.harbor_agent import (
 from bro.benchmark.trial_store import TRAILS_DIRECTORY
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import StartRequest
-from bro.trails.record.spine import Recording
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 from ride.workspace.spawn import PROCESS_TERM_GRACE
 
 CREDENTIAL = 'openai'
@@ -390,7 +390,7 @@ def test_a_transport_failure_still_classifies(tmp_path):
 def _record_trail(agent_directory: Path, calls: list[dict[str, Any]]) -> None:
   """one trail under the agent directory's store, an `llm_call` per usage record."""
   store = LocalStore(agent_directory / TRAILS_DIRECTORY)
-  recording = Recording.create(
+  recording = LegacyRecording.create(
     store,
     StartRequest(
       harness='bro',

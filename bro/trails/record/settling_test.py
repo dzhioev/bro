@@ -4,36 +4,36 @@ from dataclasses import replace
 import pytest
 
 from bro.base.lulid import lulid
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.store import PermissionDenied, TrailNotFound, TransientUnavailable
+from bro.trails.local import LocalStore
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
 from bro.trails.record.settling import settle_record, trail_extent
-
-
-def _request():
-  return StartRequest(
-    harness='bro',
-    version='test',
-    interactive=False,
-    surface='ask',
-    bro='dev',
-    native={'llm': {'type': 'echo', 'model': 'echo'}},
-    body={'records': []},
-  )
+from bro.trails.store import PermissionDenied, TrailNotFound, TransientUnavailable
 
 
 def _items(count):
-  return [
-    {'kind': 'user_input', 'body': f'item {index}', 'turn_index': index} for index in range(count)
-  ]
+  return [f'record {step}' for step in range(count)]
 
 
 def _trail(store, records):
-  started = store.start_trail(_request())
-  if len(records) > 0:
-    store.append_records(started['id'], 0, records)
-  return started['id']
+  trail_id = lulid()
+  store.start_trail(
+    {
+      'id': trail_id,
+      'record': {'format': 'test', 'version': 1, 'id': trail_id},
+      'run': {
+        'harness': 'test',
+        'interactive': False,
+        'surface': 'test',
+        'bro': 'dev',
+        'version': 'test',
+        'hold': 'unattended',
+        'recipe': {},
+      },
+    }
+  )
+  if records:
+    store.append_records(trail_id, 0, records)
+  return trail_id
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def record_only_store(tmp_path, monkeypatch):
   def refuse_read(*args, **kwargs):
     raise PermissionDenied('read is not permitted')
 
-  for method in ('get_trail', 'get_step', 'get_steps', 'get_messages', 'list_trails', 'get_tool'):
+  for method in ('get_trail', 'get_row', 'get_rows', 'get_messages', 'list_trails', 'get_tool'):
     monkeypatch.setattr(store, method, refuse_read)
   with store:
     yield store
@@ -145,7 +145,7 @@ def test_unverified_last_entry_gives_up_all_entries_without_changing_store(
   last = _trail(store, records[2:5])
   entry = TrailEntry(last, (Span(2),))
   if damage == 'different-last-row':
-    records[4] = {**records[4], 'body': 'edited'}
+    records[4] = 'edited'
   elif damage == 'past-closed-spans':
     entry = replace(entry, spans=(Span(2, 4),))
   else:
@@ -188,7 +188,7 @@ def test_verification_uses_the_native_line_payload_verbatim(tmp_path, record_onl
   body = json.dumps(
     {'kind': 'system_prompt', 'body': 'prompt', 'step': 0, 'at': '2026-01-01T00:00:00Z'}
   )
-  records = [{'run_log': 1, 'body': body}]
+  records = [body]
   entry = TrailEntry(_trail(store, records), (Span(0),))
   recording_map = _map(tmp_path, [entry])
   assert settle_record(recording_map, 'record', store, records) is not None

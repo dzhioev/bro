@@ -369,8 +369,8 @@ async def _run_summon_request(
   from bro import summon as summon_client
 
   source = None if live_run is None else live_run.current_tool_step_id
-  step_id = source['step_id'] if source is not None else None
-  index = source['index'] if source is not None else None
+  step = source['step'] if source is not None else None
+  call_id = source['call_id'] if source is not None else None
   if manual:
     launch_owned = {
       'timeout': timeout,
@@ -397,8 +397,8 @@ async def _run_summon_request(
       limit=limit,
       passes=passes,
       talk=talk,
-      step_id=step_id,
-      index=index,
+      step=step,
+      call_id=call_id,
     )
     return {
       'state': 'accepted',
@@ -422,8 +422,8 @@ async def _run_summon_request(
     placement=placement,
     export=export or None,
     talk=talk,
-    step_id=step_id,
-    index=index,
+    step=step,
+    call_id=call_id,
   )
   return {'state': 'accepted', 'quest_id': quest_id}
 

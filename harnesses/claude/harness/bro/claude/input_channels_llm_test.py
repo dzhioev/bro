@@ -15,6 +15,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from bro.claude.claude_argv import STREAM_JSON_ARGS, watch_waiter_hooks
 from bro.claude.claude_config import _SESSION_SETTINGS_JSON
 from bro.claude.interrupt import run_streaming
@@ -27,7 +29,7 @@ from bro.claude.live_claude_test_helper import (
 )
 from bro.claude.system_prompt import session_append_prompt
 from bro.claude.trail_recorder import Recorder
-from bro.trails.legacy.local import LocalStore
+from bro.trails.local import LocalStore
 from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
 
@@ -108,6 +110,7 @@ def _claude_config(config: Path, repository: Path) -> None:
 def _recorded_messages(
   root: Path,
   claude: Path,
+  monkeypatch: pytest.MonkeyPatch,
   *,
   instruction_name: str,
   instruction_text: str,
@@ -196,6 +199,8 @@ def _recorded_messages(
     branch=None,
     base_sha=None,
   )
+  monkeypatch.setenv('RIDE_BRO', 'bro')
+  monkeypatch.setenv('BRO_HOLD', 'unattended')
   recorder = Recorder(
     transcripts[0].parent,
     store,
@@ -206,7 +211,9 @@ def _recorded_messages(
   )
   assert recorder.finalize() is True
   [header] = list(store.iter_trails(harness='claude'))
-  return list(store.iter_messages(header['id']))
+  return [
+    dict(message) for message in store.collect_messages(header['id'], extent=header['extent'])
+  ]
 
 
 def _contains(value: Any, text: str) -> bool:
@@ -243,10 +250,13 @@ def _tool_schema(tool: dict) -> dict | None:
   return None
 
 
-def test_claude_trail_records_every_model_input_channel(tmp_path: Path, claude: Path) -> None:
+def test_claude_trail_records_every_model_input_channel(
+  tmp_path: Path, claude: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
   messages = _recorded_messages(
     tmp_path,
     claude,
+    monkeypatch,
     instruction_name='CLAUDE.md',
     instruction_text=_CLAUDE_INSTRUCTIONS,
     prompt=_USER_INPUT,
@@ -317,11 +327,12 @@ def _strings(value: Any) -> Iterable[str]:
 
 
 def test_claude_trail_records_agents_md_loaded_in_place_of_claude_md(
-  tmp_path: Path, claude: Path
+  tmp_path: Path, claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
   messages = _recorded_messages(
     tmp_path,
     claude,
+    monkeypatch,
     instruction_name='AGENTS.md',
     instruction_text=_AGENTS_INSTRUCTIONS,
     prompt='Reply exactly AGENTS-PROBE-DONE without using a tool.',

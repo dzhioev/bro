@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import time
@@ -6,6 +7,8 @@ from typing import Any, Optional
 
 import pytest
 
+from bro.base.lulid import lulid
+from bro.claude.provisioning import claude_code_version
 from bro.claude.trail_recorder import (
   Recorder,
   _attempt,
@@ -17,12 +20,15 @@ from bro.claude.trail_recorder import (
 )
 from bro.claude.transcripts import read_lines_after
 from bro.monitor import health, session_dir, trail_pointer
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.store import TrailCollision, TransientUnavailable
+from bro.trails import wire
+from bro.trails.local import LocalStore
+from bro.trails.model import StartRequest
+from bro.trails.network import NetworkStore
 from bro.trails.record.recording_map import FILENAME, RecordingMap, Span
 from bro.trails.record.session import managed_session
 from bro.trails.record.spine import Recording
+from bro.trails.server.loopback_test_helper import serve_store
+from bro.trails.store import Appended, Started, TrailCollision, TrailsStore, TransientUnavailable
 
 
 class _Store(LocalStore):
@@ -33,11 +39,12 @@ class _Store(LocalStore):
   def __init__(self, root: Path):
     super().__init__(root)
     self.starts: list[StartRequest] = []
+    self.appends: list[tuple[str, int, list[str]]] = []
     self.keepalives: list[str] = []
     self.refusals = 0
     self.lost_replies = 0
 
-  def start_trail(self, request: StartRequest) -> dict:
+  def start_trail(self, request: StartRequest) -> Started:
     self.starts.append(request)
     response = super().start_trail(request)
     if self.lost_replies > 0:
@@ -49,11 +56,14 @@ class _Store(LocalStore):
     self.keepalives.append(trail_id)
     super().keepalive(trail_id)
 
-  def append_records(self, trail_id: str, offset: int, records: list[Any], **kwargs: Any) -> dict:
+  def append_records(
+    self, trail_id: str, offset: int, records: list[str], *, tools: dict[str, list] | None = None
+  ) -> Appended:
+    self.appends.append((trail_id, offset, list(records)))
     if self.refusals > 0:
       self.refusals -= 1
       raise RuntimeError('store is down')
-    return super().append_records(trail_id, offset, records, **kwargs)
+    return super().append_records(trail_id, offset, records, tools=tools)
 
 
 def _record(**fields: Any) -> str:
@@ -167,7 +177,7 @@ def _session_dir() -> Path:
   return directory
 
 
-def _recorder(projects: Path, store: LocalStore, *, started_after: float = 0.0) -> Recorder:
+def _recorder(projects: Path, store: TrailsStore, *, started_after: float = 0.0) -> Recorder:
   """a recorder lifetime over the session's recording map as it stands."""
   session = managed_session()
   assert session is not None
@@ -181,7 +191,7 @@ def _recorder(projects: Path, store: LocalStore, *, started_after: float = 0.0) 
   )
 
 
-def _lifetime(projects: Path, store: LocalStore) -> None:
+def _lifetime(projects: Path, store: TrailsStore) -> None:
   """one recorder lifetime that records the session's transcript and ends."""
   recorder = _recorder(projects, store)
   recorder.tick()
@@ -201,24 +211,27 @@ def _entries(record_id: str) -> list[dict]:
 
 
 def _rows(store: LocalStore, trail_id: str) -> list[str]:
-  return [step['body'] for step in store.iter_steps(trail_id)]
+  return [
+    row['record']
+    for row in store.collect_rows(trail_id, extent=store.get_trail(trail_id)['extent'])
+  ]
 
 
 def _worker(store: LocalStore, path: Path) -> _StretchRecorder:
   """a stretch recorder over the whole of `path`, on a trail started as its own root."""
-  request = StartRequest(
-    harness='claude',
-    version='test',
-    interactive=True,
-    surface='ride',
-    native={
-      'llm': {},
-      'segment': path.stem,
-      'ride_command': 'ride along',
-      'harness_version': 'test',
+  request: StartRequest = {
+    'id': lulid(),
+    'record': {'format': 'claude', 'version': 1, 'id': path.stem},
+    'run': {
+      'harness': 'claude',
+      'version': 'test',
+      'hold': 'unattended',
+      'bro': 'dev',
+      'interactive': True,
+      'surface': 'ride',
+      'recipe': {},
     },
-    body={'records': []},
-  )
+  }
   lines, byte_extent = read_lines_after(path, 0)
   signature = _signature(path)
   assert signature is not None
@@ -227,6 +240,44 @@ def _worker(store: LocalStore, path: Path) -> _StretchRecorder:
     Recording.create(store, request),
     pending=_compose(lines, [Span(0)]),
     position=_Position(signature, byte_extent),
+  )
+
+
+@pytest.mark.parametrize('network', [False, True], ids=['local', 'loopback'])
+def test_backlog_is_bounded_and_resume_keeps_exact_lines(environment, store, monkeypatch, network):
+  monkeypatch.setattr(wire, 'APPEND_MAX_RECORDS', 3)
+  monkeypatch.setattr(wire, 'APPEND_MAX_BYTES', 800)
+  lines = [_user('"雪"' * 20, f'u{index}') for index in range(8)]
+  path = _write(environment, 'segment', lines)
+  with contextlib.ExitStack() as lifetime:
+    writer = store
+    if network:
+      url = lifetime.enter_context(serve_store(store))
+      writer = lifetime.enter_context(NetworkStore(url, 'write'))
+    _lifetime(environment, writer)
+    [previous] = _entries(path.stem)
+    assert _rows(store, previous['id']) == lines
+    tool = _raise_call('terminal failure')
+    with path.open('a') as stream:
+      stream.write(tool + '\n')
+    _lifetime(environment, writer)
+  previous, current = _entries(path.stem)
+  header = store.get_trail(current['id'])
+  assert header['forked_from'] == {
+    'trail_id': previous['id'],
+    'step': len(lines) - 1,
+    'kind': 'resume',
+  }
+  assert _rows(store, current['id']) == [tool]
+  assert header['end']['reason'] == 'raised'
+  assert header['end']['detail'] == 'terminal failure'
+  appends = [records for _, _, records in store.appends if len(records) > 0]
+  assert len(appends) > 3
+  assert all(len(records) <= 3 for records in appends)
+  assert all(
+    len(records) == 1
+    or len(wire.canonical_json_bytes({'offset': offset, 'records': records})) <= 800
+    for _, offset, records in store.appends
   )
 
 
@@ -241,22 +292,23 @@ class TestFollowing:
     assert entry['spans'] == [[0, None]]
     assert entry['forked_from'] is None
     [request] = store.starts
-    assert request.id == entry['id']
-    assert request.lineage is None
+    assert request['id'] == entry['id']
+    assert 'lineage' not in request
     header = store.get_trail(entry['id'])
-    assert header['harness'] == 'claude'
-    assert header['surface'] == 'ride'
-    assert header['interactive'] is True
-    assert header['bro'] == 'dev'
-    assert header['hold'] == 'attended'
+    assert header['run']['harness'] == 'claude'
+    assert header['run']['surface'] == 'ride'
+    assert header['run']['interactive'] is True
+    assert header['run']['bro'] == 'dev'
+    assert header['run']['hold'] == 'attended'
     assert 'forked_from' not in header
-    assert header['native']['segment'] == 'seg-1'
-    assert header['native']['ride_command'] == 'ride along ws'
-    assert header['native']['llm'] == {'model': 'claude-fable-5'}
+    assert header['record'] == {'format': 'claude', 'version': 1, 'id': 'seg-1'}
+    assert header['run']['harness_version'] == claude_code_version()
+    assert header['run']['launch'] == 'ride along ws'
+    assert header['run']['recipe'] == {'model': 'claude-fable-5'}
     session = managed_session()
     assert session is not None
-    assert header['location'] == session.location
-    assert header['git'] == session.git
+    assert header['run']['location'] == session.location
+    assert header['run']['git'] == session.git
     assert _rows(store, entry['id']) == lines
 
   def test_a_detached_session_records_no_git_state(self, environment, store, monkeypatch):
@@ -269,7 +321,7 @@ class TestFollowing:
     assert _recorder(environment, store).tick() is True
 
     [entry] = _entries('seg-1')
-    assert 'git' not in store.get_trail(entry['id'])
+    assert 'git' not in store.get_trail(entry['id'])['run']
 
   def test_transcripts_older_than_the_launch_are_not_followed(self, environment, store):
     path = _write(environment, 'seg-old', [_user('old', 'u1')])
@@ -295,7 +347,7 @@ class TestFollowing:
     assert trail_pointer.read(_pointer()) == entry['id']
 
   def test_summoner_attribution_stamps_the_started_trail(self, environment, store, monkeypatch):
-    monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id": "t-parent", "step_id": 3}')
+    monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id": "t-parent", "step": 3, "call_id": "call-3"}')
     _write(environment, 'seg-1', [_user('hello', 'u1'), _assistant('hi', 'a1')])
 
     recorder = _recorder(environment, store)
@@ -304,7 +356,11 @@ class TestFollowing:
     recorder.tick()
 
     [entry] = _entries('seg-1')
-    assert store.get_trail(entry['id'])['summoned_by'] == {'trail_id': 't-parent', 'step_id': 3}
+    assert store.get_trail(entry['id'])['summoned_by'] == {
+      'trail_id': 't-parent',
+      'step': 3,
+      'call_id': 'call-3',
+    }
 
   def test_a_stale_pointer_is_cleared_at_start(self, environment, store):
     trail_pointer.publish('STALE')
@@ -404,7 +460,11 @@ class TestResume:
     assert current['spans'] == [[2, None]]
     edge = {'trail_id': first['id'], 'step_id': 1, 'kind': 'resume'}
     assert current['forked_from'] == edge
-    assert store.get_trail(current['id'])['forked_from'] == edge
+    assert store.get_trail(current['id'])['forked_from'] == {
+      'trail_id': edge['trail_id'],
+      'step': edge['step_id'],
+      'kind': edge['kind'],
+    }
     assert _rows(store, current['id']) == appended
     assert _rows(store, first['id']) == lines
     assert store.get_trail(first['id'])['end']['reason'] == 'ok'
@@ -476,7 +536,7 @@ class TestResume:
 class TestCopies:
   """a transcript the map does not know, which copies one it knows."""
 
-  def _recorded(self, projects: Path, store: LocalStore, record_id: str, lines: list[str]) -> str:
+  def _recorded(self, projects: Path, store: TrailsStore, record_id: str, lines: list[str]) -> str:
     _write(projects, record_id, lines)
     _lifetime(projects, store)
     return _entries(record_id)[-1]['id']
@@ -493,7 +553,11 @@ class TestCopies:
     assert entry['spans'] == [[0, 1], [3, None]]
     edge = {'trail_id': origin, 'step_id': 1, 'kind': 'branch'}
     assert entry['forked_from'] == edge
-    assert store.get_trail(entry['id'])['forked_from'] == edge
+    assert store.get_trail(entry['id'])['forked_from'] == {
+      'trail_id': edge['trail_id'],
+      'step': edge['step_id'],
+      'kind': edge['kind'],
+    }
     assert _rows(store, entry['id']) == [_EPHEMERA, *own]
 
   def test_a_forked_session_is_found_by_its_record_uuids(self, environment, store):
@@ -575,7 +639,7 @@ class TestCopies:
     assert _rows(store, entry['id']) == own
     assert _rows(store, middle) == [*head, _user('second', 'v1')]
 
-  def _resumed(self, projects: Path, store: LocalStore, first: list[str], then: list[str]) -> str:
+  def _resumed(self, projects: Path, store: TrailsStore, first: list[str], then: list[str]) -> str:
     """record `first` and then, in a later lifetime, `then` into one transcript,
     returning the first trail's id."""
     earlier = self._recorded(projects, store, 'seg-1', first)
@@ -758,7 +822,7 @@ class TestStarts:
 
     assert recorder.tick() is True
 
-    assert [request.id for request in store.starts] == [entry['id'], entry['id']]
+    assert [request['id'] for request in store.starts] == [entry['id'], entry['id']]
     assert [header['id'] for header in store.iter_trails(harness='claude')] == [entry['id']]
     assert _entries('seg-1') == [entry]
     assert _rows(store, entry['id']) == lines
@@ -784,7 +848,7 @@ class TestStarts:
     assert recorder.tick() is True
 
     [entry] = _entries('seg-1')
-    assert [request.id for request in store.starts] == [entry['id']]
+    assert [request['id'] for request in store.starts] == [entry['id']]
     assert _rows(store, entry['id']) == lines
 
   def test_a_collision_on_the_minted_id_ends_the_recording(self, environment, store, monkeypatch):
@@ -975,7 +1039,7 @@ def test_a_malformed_recording_map_ends_the_daemon_with_its_health(
   (_session_dir() / FILENAME).write_text('{"format": 2, "records": {}}')
   monkeypatch.setattr(trail_recorder, 'default_store', lambda: pytest.fail('store opened'))
 
-  assert trail_recorder.record_session(environment, log_path=LOG) == 1
+  assert trail_recorder.record_session(environment, log_path=LOG, llm='{}') == 1
 
   beat = json.loads(health_file.read_text())
   assert beat['status'] == 'error'
@@ -1001,6 +1065,6 @@ def test_missing_indexed_config_reports_health_without_requesting_a_material_pat
     trail_recorder.health, 'write', lambda *args, **kwargs: events.append((args, kwargs))
   )
   with credentials.as_default_store(store):
-    assert trail_recorder.record_session(environment, log_path=tmp_path / 'log') == 1
+    assert trail_recorder.record_session(environment, log_path=tmp_path / 'log', llm='{}') == 1
   assert events[0][0][0] == 'error'
   assert 'config not found: trails' in caplog.text

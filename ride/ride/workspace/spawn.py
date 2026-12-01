@@ -30,6 +30,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
@@ -405,32 +406,57 @@ class _HeadlessProcess(ChildHandle):
     return ''
 
 
-def _adopt_member_trails(records: Path) -> bool:
-  """import a boxed member's local trails into the ride's own host store before
-  its records settle, and remove the member's copy; returns whether the records
-  are safe to drop. A boxed member records its local trails under
-  `<records>/trails` (the party mount, since the first session's `/var/ride/trails`
-  bind belongs to that session and its scope may lack one), so without this a
-  local-recording member's trail would vanish with its records rather than
-  surviving and being discoverable like any other. A member that did not record
-  locally leaves no such layout and needs no adoption; an unboxed member records
-  straight to the host store and never reaches here."""
-  from bro.trails.legacy.local import LocalStore
-  from bro.trails.legacy.store import local_root
-  from bro.trails.legacy.transfer import import_layout
+def _remove_member_directory(parent: int, name: str, descriptor: int) -> None:
+  original = os.fstat(descriptor)
 
-  member_root = records / 'trails'
-  if not (member_root / 'trails').is_dir():
-    return True
+  def check_identity() -> None:
+    if not os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), original):
+      raise ValueError(f'{name} changed during member settlement')
+
+  check_identity()
+  with os.scandir(descriptor) as entries:
+    for entry in entries:
+      if stat.S_ISDIR(entry.stat(follow_symlinks=False).st_mode):
+        shutil.rmtree(entry.name, dir_fd=descriptor)
+      else:
+        os.unlink(entry.name, dir_fd=descriptor)
+  check_identity()
+  os.rmdir(name, dir_fd=parent)
+
+
+def _adopt_member_trails(records: int, *, keep_records: bool) -> None:
+  from bro.trails.directory import open_directory
+  from bro.trails.local import LocalStore
+  from bro.trails.store import local_root
+  from bro.trails.transfer import import_layout
+
+  with contextlib.ExitStack() as stack:
+    try:
+      trails = stack.enter_context(open_directory('trails', parent=records))
+      source = stack.enter_context(open_directory('store', parent=trails))
+    except FileNotFoundError:
+      return
+    with LocalStore(local_root(), allow_external_parents=True) as store:
+      import_layout(source, store)
+    if keep_records:
+      _remove_member_directory(trails, 'store', source)
+
+
+def _settle_member_records(records: Path, *, keep_records: bool) -> None:
+  from bro.trails.directory import open_directory
+  from bro.trails.store import ToolNotFound, TrailCollision, TrailNotFound
+
   try:
-    # the member's trail is summoned by its summoner's, which lives in the ride's
-    # backend, not necessarily this local store
-    import_layout(member_root, LocalStore(local_root(), external_parents_ok=True))
-  except (OSError, ValueError, RuntimeError) as error:
-    log.warning('could not adopt party member trails from %s: %s', member_root, error)
-    return False
-  shutil.rmtree(member_root)
-  return True
+    with (
+      open_directory(records.parent.parent) as workspace,
+      open_directory(records.parent.name, parent=workspace) as party,
+      open_directory(records.name, parent=party) as member,
+    ):
+      _adopt_member_trails(member, keep_records=keep_records)
+      if not keep_records:
+        _remove_member_directory(party, records.name, member)
+  except (OSError, ValueError, RuntimeError, ToolNotFound, TrailCollision, TrailNotFound) as error:
+    log.warning('could not settle party member records %s: %s', records, error)
 
 
 async def _settle_member(
@@ -446,14 +472,10 @@ async def _settle_member(
     party_members.remove(party_workspace, member)
   if records is None:
     return
-  adopted = await asyncio.to_thread(_adopt_member_trails, records)
-  if code == 0 and adopted:
-    await asyncio.to_thread(shutil.rmtree, records)
-  elif code == 0:
-    log.warning('keeping records %s: its local trail could not be adopted', records)
-  elif code is None:
+  await asyncio.to_thread(_settle_member_records, records, keep_records=code != 0)
+  if code is None:
     log.info('party member killed; keeping records %s', records)
-  else:
+  elif code != 0:
     log.info('party member exited with code %d; keeping records %s', code, records)
 
 

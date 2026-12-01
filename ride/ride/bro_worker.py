@@ -650,11 +650,8 @@ class BroType(WorkerType):
     if trail_id is None:
       return None
     value: dict[str, Any] = {'trail_id': trail_id}
-    step_id = args.get('step_id')
-    if step_id is not None:
-      value['step_id'] = step_id
-      if args.get('index') is not None:
-        value['index'] = args['index']
+    if 'step' in args:
+      value.update(step=args['step'], call_id=args['call_id'])
     return value
 
   def subscribers(self) -> Sequence[Callable[[Event, Record], None]]:

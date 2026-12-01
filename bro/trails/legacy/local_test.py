@@ -13,13 +13,13 @@ import pytest
 from bro.trails.legacy import backends, local
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import StartRequest, canonical_json_bytes, payload_sha256
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 from bro.trails.legacy.store import (
   AppendConflict,
   TrailCollision,
   TrailNotFound,
   fetch_recorded_trail,
 )
-from bro.trails.record.spine import Recording
 
 
 def _bro_request(*, bro: str = 'dev', forked_from: dict | None = None) -> StartRequest:
@@ -68,7 +68,7 @@ def _read_only_tree(root: Path) -> Iterator[None]:
 
 def test_records_and_replays_bro_trails(tmp_path):
   store = LocalStore(tmp_path)
-  recording = Recording.create(store, _bro_request())
+  recording = LegacyRecording.create(store, _bro_request())
   trail_id = recording.trail_id
   assert recording.append([{'kind': 'user_input', 'body': 'hello', 'turn_index': 0}]) == 1
   recording.end('ok')

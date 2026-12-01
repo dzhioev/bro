@@ -5,21 +5,21 @@ The publisher follows the newest segment the session wrote since it started,
 plus the transcripts of the subagents that segment spawned, reading on every
 transcript write, and replaces the file whenever the totals grow. Claude writes
 one record per content block of a response, each repeating the response's
-usage, so a message is billed once, by the Claude trail format's own
-classification.
+usage, so a response is billed once by the transcript projector.
 """
 
 import contextlib
 import threading
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from bro.base import log
 from bro.claude.claude_config import latest_jsonl, transcript_clock_now
 from bro.claude.transcripts import read_lines_after, subagent_transcripts, watching
-from bro.claude_trails.format import CLAUDE_FORMAT
+from bro.claude_trails.projector import CLAUDE_PROJECTOR
 from bro.llm.usage import (
   Counts,
   Usage,
@@ -31,9 +31,18 @@ from bro.llm.usage import (
   write_usage_pending,
   zero,
 )
+from bro.trails.model import Fold
+from bro.trails.projectors import empty_fold, parse_record
 
 # a read without a write to wake it, for one the watch missed
 _IDLE_READ_SECONDS = 3.0
+
+
+@dataclass
+class _TranscriptUsage:
+  offset: int = 0
+  step: int = 0
+  fold: Fold = field(default_factory=empty_fold)
 
 
 class SessionUsage:
@@ -43,9 +52,7 @@ class SessionUsage:
     self._projects_dir = projects_dir
     self._started_after = started_after
     self._segment: Optional[Path] = None
-    self._offsets: dict[Path, int] = {}
-    self._billed: set[str] = set()
-    self._per_model: dict[str, Counts] = {}
+    self._transcripts: dict[Path, _TranscriptUsage] = {}
     self._version: Optional[str] = None
 
   def refresh(self) -> Optional[Usage]:
@@ -57,41 +64,29 @@ class SessionUsage:
     if segment != self._segment:
       self._start_segment(segment)
     for path in [segment, *subagent_transcripts(segment)]:
-      lines, self._offsets[path] = read_lines_after(path, self._offsets.get(path, 0))
+      transcript = self._transcripts.setdefault(path, _TranscriptUsage())
+      lines, transcript.offset = read_lines_after(path, transcript.offset)
       for line in lines:
-        self._count(line)
-    if len(self._per_model) == 0:
+        transcript.fold, _ = CLAUDE_PROJECTOR.fold(transcript.fold, transcript.step, line)
+        transcript.step += 1
+        record = parse_record(line)
+        version = record.get('version') if record is not None else None
+        if isinstance(version, str):
+          self._version = version
+    per_model: dict[str, Counts] = {}
+    for transcript in self._transcripts.values():
+      for model, raw in transcript.fold['usage'].items():
+        per_model[model] = add(per_model.get(model, zero()), from_wire_counts('messages', raw))
+    if not per_model:
       return None
     if self._version is None:
       raise ValueError(f'{segment} bills usage but names no Claude Code version')
-    return Usage(
-      agent=f'Claude Code {self._version}',
-      per_model={model: dict(counts) for model, counts in self._per_model.items()},
-    )
+    return Usage(agent=f'Claude Code {self._version}', per_model=per_model)
 
   def _start_segment(self, segment: Path) -> None:
     self._segment = segment
-    self._offsets = {}
-    self._billed = set()
-    self._per_model = {}
+    self._transcripts.clear()
     self._version = None
-
-  def _count(self, line: str) -> None:
-    classification = CLAUDE_FORMAT.classify(CLAUDE_FORMAT.parse(line))
-    version = (classification.native_updates or {}).get('harness_version')
-    if version is not None:
-      self._version = version
-    if classification.usage_model is None or classification.usage is None:
-      return
-    billing_key = classification.billing_key
-    if billing_key is not None:
-      if billing_key in self._billed:
-        return
-      self._billed.add(billing_key)
-    model = classification.usage_model
-    self._per_model[model] = add(
-      self._per_model.get(model, zero()), from_wire_counts('messages', classification.usage)
-    )
 
 
 @contextlib.contextmanager
