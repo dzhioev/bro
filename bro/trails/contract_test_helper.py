@@ -11,6 +11,7 @@ from typing import Protocol, cast
 import pytest
 
 from bro.base.lulid import lulid
+from bro.trails.local import LocalStore
 from bro.trails.model import (
   AppendConflict,
   Edge,
@@ -78,6 +79,28 @@ class StoreFactory(Protocol):
   def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None: ...
 
 
+@dataclass
+class LocalFactory:
+  root: Path
+  projection: Projection
+  clock: Clock
+  patch: pytest.MonkeyPatch
+
+  def __call__(self, name: str) -> TrailsStore:
+    return LocalStore(self.root / name, projector_for=self.projection.get, clock=self.clock)
+
+  def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None:
+    assert isinstance(store, LocalStore)
+    refresh = store._refresh_index
+
+    def after(trail_id: str, projector: Projector) -> bool:
+      result = refresh(trail_id, projector)
+      callback()
+      return result
+
+    self.patch.setattr(store, '_refresh_index', after)
+
+
 @pytest.fixture
 def projection() -> Projection:
   return Projection(folded=[])
@@ -131,16 +154,28 @@ class StoreContract:
       with pytest.raises(InvalidRequest, match='unknown fields'):
         store.start_trail(cast(StartRequest, {**request, 'extent': 0}))
 
+  def test_start_refuses_non_json_declarations(self, stores: StoreFactory) -> None:
+    request = start_request()
+    with stores('store') as store:
+      for recipe in ({'values': ('tuple',)}, {1: 'non-text key'}):
+        with pytest.raises(InvalidRequest):
+          store.start_trail({**request, 'run': {**request['run'], 'recipe': cast(dict, recipe)}})
+      assert store.list_trails()['trails'] == []
+
   def test_append_and_reads(self, stores: StoreFactory, clock: Clock) -> None:
     request = start_request()
     trail = request['id']
     records = ['nul:\x00', 'separator:\u2028', 'feed:\n']
     tools = [{'name': 'example'}]
     digest = tools_sha256(tools)
+    other_tools = [{'name': 'other'}]
+    attachments = dict(
+      sorted({digest: tools, tools_sha256(other_tools): other_tools}.items(), reverse=True)
+    )
     with stores('store') as store:
       started = store.start_trail(request)
       clock.now += timedelta(seconds=1)
-      assert store.append_records(trail, 0, records, tools={digest: tools}) == {
+      assert store.append_records(trail, 0, records, tools=attachments) == {
         'extent': 3,
         'appended': 3,
       }
@@ -185,7 +220,7 @@ class StoreContract:
       }
       assert [event.get('content') for event in store.collect_messages(trail, extent=3)] == records
       assert [row['record'] for row in store.collect_rows(trail, extent=2)] == records[:2]
-      assert store.get_trail(trail)['tools'] == [digest]
+      assert store.get_trail(trail)['tools'] == list(attachments)
       assert store.get_tool(digest) == tools
       assert store.check(trail) == [
         {
@@ -506,3 +541,22 @@ class StoreContract:
       ] == records
       with pytest.raises(TrailCollision):
         import_layout(changed, destination)
+
+
+def transfer_between(source: StoreFactory, destination: StoreFactory, tmp_path: Path) -> None:
+  request = start_request()
+  trail_id = request['id']
+  tools = [{'name': 'transfer tool'}]
+  digest = tools_sha256(tools)
+  output = tmp_path / 'export'
+  with source('source') as original, destination('destination') as restored:
+    original.start_trail(request)
+    original.append_records(
+      trail_id, 0, [f'{step}:\n\x00\u2028' for step in range(215)], tools={digest: tools}
+    )
+    original.end_trail(trail_id, 'ok')
+    export_trails(original, None, output)
+    import_layout(output, restored)
+    assert restored.check() == original.check()
+    assert restored.check(trail_id)[0]['ok']
+    assert restored.get_tool(digest) == tools
