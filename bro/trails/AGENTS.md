@@ -65,6 +65,36 @@ For a server certificate issued by your own CA, pass its trust bundle:
 Backups and failover remain the operator's responsibility.
 The store connects directly through libpq; a connection proxy is outside this setup.
 
+To serve the store over HTTP, keep the PostgreSQL configuration above without a `legacy` member in `$BRO_STORE/creds/trails.cred`.
+In the same private directory, put the server's token table in `$BRO_STORE/creds/trails_tokens.cred`:
+
+```json
+{"tokens":{"recorder":{"token":"<secret>","permissions":["write"]}}}
+```
+
+Start `BRO_STORE=/path/to/store trails-server --host 127.0.0.1` behind a reverse proxy that terminates TLS.
+Give clients the proxy's `https://` base URL and their own token in their `trails` credential, not the database login or the token table.
+The server speaks HTTP to the proxy; certificates and TLS configuration are the operator's responsibility.
+
+## Dual-store transition
+
+A PostgreSQL server credential carrying `legacy` serves both stores and requires the pre-provisioned transition tables.
+The legacy backend must be DynamoDB or a local store, so the transition can fence its writes and sweep.
+`transition_schema.py` holds their creation and removal statements, separately from the PostgreSQL store's schema revisions.
+`transition_file.py` validates and encodes the named-start digests and pending summon pointers carried through the cutover.
+
+Write transactions and the legacy unreported-trail sweep share an advisory lock with the transition commands.
+`trails transition` reports the state; `trails freeze` waits for writes in flight and stops recording on both wires without stopping `/v2` imports or administration.
+`trails cutover FILE` loads the metadata and switches recording to PostgreSQL while frozen.
+`trails cutover --undo` restores legacy service while frozen, until `trails unfreeze` makes the cutover final.
+`trails reset` empties the PostgreSQL store and the transition metadata while legacy is serving.
+The commands require the administer permission and print the resulting state as JSON.
+
+After cutover, `/v1` reads answer 410.
+Once unfrozen, its four recorder routes answer 503 until the adapter serves them and all other writes answer 410.
+With no `legacy` member a PostgreSQL server listens on `/v2` alone and does not read transition state.
+A legacy credential without PostgreSQL keeps serving `/v1` alone.
+
 ## Legacy architecture
 
 ```text
@@ -120,14 +150,12 @@ bro · claude recorders                     readers
 - The local root is the global `bro.workspace.paths.trails_dir` under the runtime state root.
 - `TRAILS_DISABLED` (presence-checked) disables a managed session's recorder on either harness.
   It leaves the harness's local run log or transcript intact.
-- `server/server.py` is an aiohttp proxy over any configured `TrailsStore`;
-  every synchronous store call runs through `asyncio.to_thread`.
-  The process resolves its hosted store with `configured_store()`, whose credential is required
-  — a server states the backend it serves.
-  `--entries <json>` requires the declared format and wire entries to load before listening, with exactly one declared wire claiming untagged records.
+- `server/server.py` serves the backends named by the required `trails` credential.
+  `--entries <json>` loads the declared projectors, legacy formats and wire decoders before listening,
+  with exactly one declared wire claiming untagged records.
   The hosted image supplies its declaration from `oops/trails/server/entries.json`; `/health` remains an unconditional liveness response.
-  `/v1/admin/*` is mounted on every server;
-  the repairs answer 501 where the hosted store has no administration surface, while `DELETE /v1/admin/trails/{id}` reaches the contract method every backend implements.
+  On a server with legacy routes, legacy repairs answer 501 where the backend provides no administration surface,
+  while `DELETE /v1/admin/trails/{id}` reaches the contract method every legacy backend implements.
   The unreported-trail sweep starts only for a `DynamoStore`.
 - `server/dynamo.py` owns `DynamoStore(TrailsStore)`:
   conditional append transactions, indexes, S3 body spill/resolution, UUID reads, and its store-owned thread pool for the spilled-row fan-out.

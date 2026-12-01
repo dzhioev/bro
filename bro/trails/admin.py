@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 """`trails` — the operator surface over a recorded trail registry."""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
 import bro.base.args as base_args
-from bro.base import log
+from bro.base import credentials, log
+from bro.trails import transition_file
 from bro.trails.legacy import snapshot, transfer
 from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import (
@@ -17,6 +19,14 @@ from bro.trails.legacy.store import (
   TrailsStore,
   default_store,
 )
+from bro.trails.model import (
+  InvalidRequest as InvalidRequestV2,
+  PermissionDenied as PermissionDeniedV2,
+  TransientUnavailable,
+)
+from bro.trails.network import HTTPStatusError, NetworkStore as NetworkStoreV2
+from bro.trails.store import build_store, resolve_config
+from bro.trails.transition_file import TransitionState
 
 __cli_name__ = 'trails'
 
@@ -74,6 +84,28 @@ def _command_delete(client: TrailsStore, args: dict[str, Any]) -> int:
   return 1 if len(refused) > 0 else 0
 
 
+def _command_cutover(client: NetworkStoreV2, *, file: Path | None, undo: bool) -> TransitionState:
+  if undo:
+    return client.undo_cutover()
+  assert file is not None
+  return client.cutover(transition_file.decode(file.read_bytes()))
+
+
+def _dispatch_transition(command: Callable[[NetworkStoreV2], TransitionState]) -> int:
+  config = resolve_config(credentials.default_store())
+  if config.get('backend', 'service') != 'service':
+    raise base_args.CLIError('transition commands require a trails service credential')
+  try:
+    with build_store(config) as client:
+      assert isinstance(client, NetworkStoreV2)
+      print(json.dumps(command(client), sort_keys=True))
+  except PermissionDeniedV2 as error:
+    raise base_args.CLIError(f'the trails credential is refused: {error}') from error
+  except (HTTPStatusError, InvalidRequestV2, TransientUnavailable, OSError) as error:
+    raise base_args.CLIError(f'the trails operation failed: {error}') from error
+  return 0
+
+
 def main(argv: list[str]) -> Optional[int]:
   parser = base_args.Parser(description='administer a recorded trail registry')
   subparsers = parser.add_subparsers(dest='command')
@@ -112,6 +144,28 @@ def main(argv: list[str]) -> Optional[int]:
   )
   delete_parser.add_argument('trail_ids', nargs='+', help='trail ids to remove, in any order')
   delete_parser.set_handler(lambda **args: _dispatch(_command_delete, args))
+
+  for name, help_text, command in (
+    ('transition', 'show which store serves and whether it is frozen', NetworkStoreV2.transition),
+    ('freeze', 'stop recording and wait for writes in flight', NetworkStoreV2.freeze),
+    ('unfreeze', 'resume recording and make a cutover final', NetworkStoreV2.unfreeze),
+    ('reset', 'empty postgres before cutover', NetworkStoreV2.reset),
+  ):
+    subparsers.add_parser(name, help=help_text).set_handler(
+      lambda command=command: _dispatch_transition(command)
+    )
+
+  cutover_parser = subparsers.add_parser('cutover', help='switch the recording store')
+  source = cutover_parser.add_mutually_exclusive_group(required=True)
+  source.add_argument('file', type=Path, nargs='?', help='transition file to load')
+  source.add_argument(
+    '--undo', action='store_true', help='undo a cutover before its first unfreeze'
+  )
+  cutover_parser.set_handler(
+    lambda file, undo: _dispatch_transition(
+      lambda client: _command_cutover(client, file=file, undo=undo)
+    )
+  )
 
   return parser.dispatch(argv)
 
