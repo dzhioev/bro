@@ -240,6 +240,8 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   Usage-count normalization belongs to the wire decode side, not the trail format.
 - List queries accept any combination of the selectors `harness`, `bro`, and `forked_from`, matching the trails that satisfy every one given,
   plus the common time range and opaque cursor.
+- `GET /v1/inventory` serves pages of `ids` and a `next` cursor under the read permission.
+  It scans the DynamoDB header table with strong consistency rather than reading the eventually consistent listing index.
 - `DELETE /v1/admin/trails/{id}` removes a trail's rows and whatever they spilled, after writing a manifest of the header and rows it takes.
   Tool blobs are content-addressed and shared across trails, so no single trail's delete removes one.
   A trail some fork still points at is refused with the children named:
@@ -257,8 +259,14 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   A `show`, `steps`, or `grep` snapshot reads its trail through `TrailsStore.collect_steps` / `collect_messages`, which fetch the step range as concurrent windows, and `--follow` continues on the sequential page cursor.
   `steps` prints every stored record whole.
   `tree` shows each edge's kind beside its step, and `show` names it at each chain boundary when present.
-- `admin.py` (`trails`) is the operator CLI beside it, carrying `export`, `import`, `migrate`, and `delete`.
+- `admin.py` (`trails`) is the operator CLI beside it.
   Export reads under the read permission and writes a store layout, import and migration reach every backend through the store contract and the administer-permission routes.
+- `trails snapshot --all -o DIR [--jobs N]` copies the legacy service's inventory under the read permission, without importing into a local store.
+  Start in an empty output directory or reuse a directory owned by an earlier snapshot attempt.
+  Freeze writers for a complete point-in-time copy.
+  The command reads each trail's served header, streams its counted row prefix with inline bodies, and copies its referenced tool lists into the legacy local layout.
+  A rerun reads the inventory and headers again, reuses completed copies with byte-identical headers, and prunes trails absent from the new inventory.
+  A successful run publishes `inventory.json`, a sorted JSON array of trail ids.
 - `legacy/contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
   `legacy/transfer_test.py` round-trips layouts between local stores;
   `harnesses/claude/trails/bro/claude_trails/lineage_test.py` drives the Claude resolver over a real store.

@@ -6,7 +6,7 @@ import ssl
 import threading
 import urllib.request
 from typing import Any, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from bro.base.retry import RetryPolicy, retry
 from bro.trails.legacy import formats
@@ -127,8 +127,19 @@ class NetworkStore(TrailsStore):
     page['trails'] = [formats.upgrade_header(header) for header in page['trails']]
     return page
 
+  def inventory(self, *, cursor: Optional[str] = None, limit: Optional[int] = None) -> dict:
+    query: dict[str, str] = {}
+    if cursor is not None:
+      query['cursor'] = cursor
+    if limit is not None:
+      query['limit'] = str(limit)
+    return self._get('/v1/inventory', query)
+
+  def served_header(self, trail_id: str) -> bytes:
+    return self._get_bytes(f'/v1/trails/{quote(trail_id, safe="")}', [])
+
   def get_trail(self, trail_id: str) -> dict:
-    return formats.upgrade_header(self._get(f'/v1/trails/{trail_id}', {}))
+    return formats.upgrade_header(json.loads(self.served_header(trail_id)))
 
   def get_step(self, trail_id: str, step_id: int) -> dict:
     return formats.upgrade_row(self._get(f'/v1/trails/{trail_id}/steps/{step_id}', {}))
@@ -140,14 +151,23 @@ class NetworkStore(TrailsStore):
     after: Optional[int] = None,
     limit: Optional[int] = None,
   ) -> dict:
+    page = self.served_steps(trail_id, after=after, limit=limit)
+    page['steps'] = [formats.upgrade_row(row) for row in page['steps']]
+    return page
+
+  def served_steps(
+    self,
+    trail_id: str,
+    *,
+    after: Optional[int] = None,
+    limit: Optional[int] = None,
+  ) -> dict:
     query: dict[str, str] = {}
     if after is not None:
       query['after'] = str(after)
     if limit is not None:
       query['limit'] = str(limit)
-    page = self._get(f'/v1/trails/{trail_id}/steps', query)
-    page['steps'] = [formats.upgrade_row(row) for row in page['steps']]
-    return page
+    return self._get(f'/v1/trails/{quote(trail_id, safe="")}/steps', query)
 
   def get_messages(
     self,
@@ -324,6 +344,9 @@ class NetworkStore(TrailsStore):
     return self._get_pairs(path, list(query.items()))
 
   def _get_pairs(self, path: str, query: list[tuple[str, str]]) -> dict:
+    return _decode_response(self._get_bytes(path, query))
+
+  def _get_bytes(self, path: str, query: list[tuple[str, str]]) -> bytes:
     if len(query) > 0:
       path = f'{path}?{urlencode(query)}'
     headers = {'Authorization': f'Bearer {self._token}'}
@@ -342,7 +365,7 @@ class NetworkStore(TrailsStore):
       'Content-Type': 'application/json',
     }
     body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    return self._request(method, path, headers, body, retry_delays=retry_delays)
+    return _decode_response(self._request(method, path, headers, body, retry_delays=retry_delays))
 
   def _request(
     self,
@@ -352,7 +375,7 @@ class NetworkStore(TrailsStore):
     body: Optional[bytes],
     *,
     retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS_SECONDS,
-  ) -> dict:
+  ) -> bytes:
     policy = RetryPolicy(
       retryable=_transient,
       delay=lambda error, attempt: retry_delays[attempt],
@@ -363,7 +386,7 @@ class NetworkStore(TrailsStore):
     except (OSError, http.client.HTTPException) as exception:
       raise TransientUnavailable(str(exception)) from exception
 
-  def _exchange_once(self, method: str, path: str, headers: dict, body: Optional[bytes]) -> dict:
+  def _exchange_once(self, method: str, path: str, headers: dict, body: Optional[bytes]) -> bytes:
     """one request on a pooled connection, which is closed rather than reused after any failure."""
     connection = self._take_connection()
     try:
@@ -400,7 +423,7 @@ def _exchange(
   path: str,
   headers: dict,
   body: Optional[bytes],
-) -> dict:
+) -> bytes:
   """one request over `connection`, its response mapped onto the store errors."""
   connection.request(method, path, body=body, headers=headers)
   response = connection.getresponse()
@@ -434,6 +457,8 @@ def _exchange(
     if is_retryable_status(response.status):
       raise TransientUnavailable(str(exception)) from exception
     raise exception
-  if response.status == 204 or len(raw) == 0:
-    return {}
-  return json.loads(raw)
+  return b'' if response.status == 204 else raw
+
+
+def _decode_response(raw: bytes) -> dict:
+  return json.loads(raw) if raw else {}
