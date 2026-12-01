@@ -8,7 +8,7 @@ Starts a child per unit of work and tracks each in the proxy queue the session w
 shows the principal one child’s queued messages at a time, and passes the principal's words back, deciding nothing for the principal.
 The principal is the human in a root session's chat, or a summoned session's summoner, so proxies chain.
 
-version: 2.1.0
+version: 2.2.0
 ---
 
 # Proxy
@@ -117,10 +117,14 @@ If the item is gone without a reply or the principal's answer to a counter-quest
   To ask about a report, pass its `item_id` without `question_id`.
   If several targets are possible and the principal's message does not identify one, ask which.
   If the tool returns a different open batch, show it without waiting for a wake.
-- A leading child number (`5 – ok`, `5, launched`) selects that child.
+- A number answers the presentation it replies to:
+  the batch last shown, or for a summoner's reply the snapshot bound to its `reply_to`.
+  Alone it picks a question or choice there, never a child (`1`).
+  Leading a message, it picks the question it identifies there (`2: yes`) or the choice the message remarks on (`1, but say what the index holds`),
+  and otherwise selects that child for the message (`6 – 1`, `5, launched`);
+  where both readings fit, ask which.
   For a different child, read `proxy::status(child=5)` and use its batch;
   if the principal has not seen it, show it before taking an action that would settle it.
-  If a number could instead pick a question or one of its choices, ask which.
 - “Put 3 at the back” is `proxy::defer(3)`.
   “Sup?” or “how many sessions are there?” calls `proxy::children()` without changing the queue.
 
