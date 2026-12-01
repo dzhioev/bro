@@ -306,13 +306,13 @@ The runner under `do-ride` starts a `bro.claude.trail-recorder` daemon (via `har
 — the stop is the recorder's final append and trail end.
 `--no-trails` starts no recorder daemon.
 The recorder records each stretch of the transcript the session writes to, the lines one lifetime adds to it before switching to another, into a claude-harness *trail* of its own,
-appending newly completed lines on every transcript write and at its polling interval without one.
+appending newly completed lines verbatim in bounded batches on every transcript write and at its polling interval without one.
+The header names the transcript and the pinned Claude Code release separately.
 `harnesses/claude/harness/bro/claude/trail_recorder.py` owns transcript acquisition and decides each trail's edge from the session's recording map (`bro.trails`) and the transcripts alone.
 Nothing reopens a trail:
 the pinned release's `--resume` and `/resume` append to the transcript in place rather than copying its history, and the lifetime's trail gets a `resume` edge;
 `/branch` and `--fork-session` copy a transcript's records into a new one, whose trail takes its own lines with a `branch` edge;
 `/clear` opens a root.
-A whole conversation is the fork chain `rewind show` walks.
 The recorder republishes the session's trail pointer as it turns from one transcript to another.
 The daemon's stderr goes to `claude/session-recorder.log` in the session state dir, the log its recording health beats name (`bro/reference/ride.md`, "Session recording");
 the statusLine and `ride banner` surface that signal.

@@ -386,6 +386,20 @@ def _validate_json_value(value: Any) -> None:
     raise TypeError('not a json value')
 
 
+def validate_summon_pointer(value: object) -> TrailPointer | CallPointer:
+  pointer = _object(
+    value,
+    'summoned_by',
+    TrailPointer.__required_keys__,
+    CallPointer.__required_keys__ - TrailPointer.__required_keys__,
+  )
+  _require(is_trail_id(pointer['trail_id']), 'invalid summoned_by trail id')
+  if 'step' in pointer or 'call_id' in pointer:
+    _require(_ordinal(pointer.get('step')), 'summoned_by requires a non-negative step')
+    _require(_nonempty(pointer.get('call_id')), 'summoned_by requires a non-empty call_id')
+  return cast(TrailPointer | CallPointer, pointer)
+
+
 def _validate_declared(document: dict, *, starting: bool) -> None:
   record = _object(document['record'], 'record declaration', Record.__required_keys__, frozenset())
   _require(is_record_format(record['format']), 'invalid record format')
@@ -397,16 +411,7 @@ def _validate_declared(document: dict, *, starting: bool) -> None:
     _require(_ordinal(edge['step']), 'forked_from step must be a non-negative integer')
     _require(edge['kind'] in get_args(EdgeKind), 'invalid forked_from kind')
   if 'summoned_by' in document:
-    pointer = _object(
-      document['summoned_by'],
-      'summoned_by',
-      TrailPointer.__required_keys__,
-      CallPointer.__required_keys__ - TrailPointer.__required_keys__,
-    )
-    _require(is_trail_id(pointer['trail_id']), 'invalid summoned_by trail id')
-    if 'step' in pointer or 'call_id' in pointer:
-      _require(_ordinal(pointer.get('step')), 'summoned_by requires a non-negative step')
-      _require(_nonempty(pointer.get('call_id')), 'summoned_by requires a non-empty call_id')
+    validate_summon_pointer(document['summoned_by'])
   _validate_run(document['run'], starting=starting)
   request_json_bytes(
     {key: document[key] for key in Declared.__annotations__ if key in document}, 'declared members'

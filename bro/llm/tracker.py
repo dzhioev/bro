@@ -12,8 +12,8 @@ EndReason = Literal['ok', 'raised', 'error']
 
 
 class ToolStepSource(TypedDict):
-  step_id: int
-  index: int
+  step: int
+  call_id: str
 
 
 @dataclass(frozen=True)

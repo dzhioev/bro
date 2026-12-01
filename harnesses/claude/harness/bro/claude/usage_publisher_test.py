@@ -71,6 +71,21 @@ class TestSessionUsage:
     assert current is not None
     assert current.per_model == {OPUS: C(output=7)}
 
+  def test_response_blocks_interleaved_across_refreshes_bill_once_per_transcript(self, tmp_path):
+    projects, session = _session(tmp_path)
+    segment = projects / f'{SEGMENT}.jsonl'
+    response = _assistant('main', output=7)
+    agent = projects / SEGMENT / 'subagents' / 'agent-a.jsonl'
+    subagent_response = _assistant('subagent', output=11)
+    _append(segment, response)
+    _append(agent, subagent_response)
+    usage = session.refresh()
+    assert usage is not None and usage.per_model == {OPUS: C(output=18)}
+    _append(segment, response)
+    _append(agent, subagent_response)
+    usage = session.refresh()
+    assert usage is not None and usage.per_model == {OPUS: C(output=18)}
+
   def test_a_turn_claude_generated_itself_bills_nothing(self, tmp_path):
     projects, session = _session(tmp_path)
     _append(

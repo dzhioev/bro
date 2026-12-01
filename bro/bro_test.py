@@ -1645,7 +1645,7 @@ class TestSummonTool:
 
     monkeypatch.setattr(summon_module, 'summon_detached', accepted)
     tool = await _find_tool(
-      EchoBro(), 'summon', run=StubRun(tool_step={'step_id': 9, 'index': 2}), harness=harness
+      EchoBro(), 'summon', run=StubRun(tool_step={'step': 9, 'call_id': 'tool-9'}), harness=harness
     )
 
     assert await tool.call({'target': 'dev', 'prompt': 'work', 'passes': ['github+work']}) == {
@@ -1653,8 +1653,8 @@ class TestSummonTool:
       'quest_id': 'REQ-1',
     }
     assert calls[0][0:2] == ('dev', 'work')
-    assert calls[0][2]['step_id'] == 9
-    assert calls[0][2]['index'] == 2
+    assert calls[0][2]['step'] == 9
+    assert calls[0][2]['call_id'] == 'tool-9'
     assert calls[0][2]['passes'] == ['github+work']
 
   @pytest.mark.asyncio

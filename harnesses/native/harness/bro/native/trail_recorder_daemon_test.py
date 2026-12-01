@@ -13,7 +13,7 @@ from bro.base import credentials, spawn
 from bro.monitor import health, trail_pointer
 from bro.native import trail_recorder
 from bro.native.run_log_test_helper import open_log, session_environment
-from bro.trails.legacy.store import default_store
+from bro.trails.store import default_store
 
 
 @contextlib.contextmanager
@@ -106,8 +106,9 @@ def test_ready_precedes_blocked_store_and_immediate_stop_runs_final_pass(tmp_pat
   identifier = trail_pointer.read(pointer)
   assert identifier is not None
   with default_store() as store:
-    assert len(list(store.iter_steps(identifier))) == 2
-    assert store.get_trail(identifier)['end']['reason'] == 'ok'
+    assert store.get_trail(identifier)['extent'] == 2
+    end = store.get_trail(identifier)['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
   health_path = health.health_path()
   assert health_path is not None
   result = json.loads(health_path.read_text())
@@ -190,8 +191,9 @@ def test_parent_exit_causes_final_pass(tmp_path, environment):
   identifier = trail_pointer.read(pointer)
   assert identifier is not None
   with default_store() as store:
-    assert store.get_trail(identifier)['end']['reason'] == 'ok'
-    assert len(list(store.iter_steps(identifier))) == 2
+    end = store.get_trail(identifier)['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
+    assert store.get_trail(identifier)['extent'] == 2
   health_path = health.health_path()
   assert health_path is not None
   assert json.loads(health_path.read_text())['stale_after'] is None

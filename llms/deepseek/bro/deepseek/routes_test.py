@@ -23,13 +23,12 @@ from bro.llm.mu import mu
 from bro.llm.observer import Observer, ReasoningEvent, ToolCallEvent
 from bro.llm.wire import Text
 from bro.native import loop as native_loop
-from bro.native.recording_test_helper import record_run
+from bro.native.recording_test_helper import record_run, recorded_steps
 from bro.native.run_log import read
 from bro.native.runner import Runner
 from bro.native.silent_turn_test_helper import JOB_TOOL, ReleaseWhenIdle, ShellBro, job_arguments
 from bro.registry import create_bro
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.store import fetch_recorded_trail
+from bro.trails.local import LocalStore
 from bro.wire_chat.fixtures_test_helper import call, response
 from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.settings import HomeSettings
@@ -128,28 +127,31 @@ async def test_run_tool_loop_projection_resume_and_fork(server, monkeypatch, tmp
     'content': '{"value":42}',
   }
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  calls = [step for step in recorded.steps if step.kind == 'llm_call']
-  assert all(step.extras['wire'] == 'chat' for step in calls)
-  assert calls[1].body['request']['messages'] == [requests[1]['messages'][3]]
-  projected = list(store.iter_messages(runner_trail_id))
+  header = store.get_trail(runner_trail_id)
+  calls = [step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call']
+  assert all(step['wire'] == 'chat' for step in calls)
+  assert calls[1]['body']['request']['messages'] == [requests[1]['messages'][3]]
+  projected = store.collect_messages(runner_trail_id, extent=header['extent'])
   assert [
-    (event['type'], event['content'])
+    (event['type'], event.get('content'))
     for event in projected
     if event['type'] in {'reasoning', 'assistant'}
   ] == [('reasoning', 'first thought'), ('reasoning', 'second thought'), ('assistant', 'answer')]
   tool_call = next(event for event in projected if event['type'] == 'tool_call')
-  result = next(step for step in recorded.steps if step.kind == 'tool_result')
-  assert result.extras['call_id'] == tool_call['call_id']
-  assert tool_call['source'] == {'step_id': calls[0].step_id, 'index': 2}
-  assert (
-    recorded.header.native['usage'][Recipe(model='deepseek-v4-pro').model]['completion_tokens'] == 6
+  result = next(
+    step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'tool_result'
   )
+  assert result['call_id'] == tool_call.get('call_id')
+  assert tool_call['source'] == {'step': calls[0]['step'], 'index': 2}
+  assert (header['index'] or {})['usage'][Recipe(model='deepseek-v4-pro').model][
+    'completion_tokens'
+  ] == 6
 
+  assert 'recipe' in header['run']
   resumed = resume(
     'bro',
     str(runner.run_log),
-    recipe=Recipe.from_dict(recorded.header.native['llm']),
+    recipe=Recipe.from_dict(header['run']['recipe']),
     hold='unattended',
   )
   with resumed.runner:
@@ -167,9 +169,10 @@ async def test_run_tool_loop_projection_resume_and_fork(server, monkeypatch, tmp
     assert await restored.send('continue', surface='test') == 'reply'
   assert requests[-1]['messages'] == expected
   restored_trail_id = record_run(store, restored)
-  child = fetch_recorded_trail(store, restored_trail_id)
-  assert child.header.forked_from is not None
-  assert child.header.forked_from.trail_id == runner_trail_id
+  child = store.get_trail(restored_trail_id)
+  edge = child.get('forked_from')
+  assert edge is not None
+  assert edge['trail_id'] == runner_trail_id
   assert not any('previous_response_id' in request for request in requests)
 
 
@@ -219,14 +222,15 @@ async def test_http_capacity_stop_is_recorded_and_retried_without_entering_histo
   assert waits == [10]
   assert requests[0] == requests[1]
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  calls = [step for step in recorded.steps if step.kind == 'llm_call']
-  assert [step.extras.get('stopped') for step in calls] == ['capacity', None]
-  assert [step.extras['call_index'] for step in calls] == [1, 1]
+  header = store.get_trail(runner_trail_id)
+  calls = [step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call']
+  assert [step.get('stopped') for step in calls] == ['capacity', None]
+  assert [step['call_index'] for step in calls] == [1, 1]
+  assert 'recipe' in header['run']
   resumed = resume(
     'bro',
     str(runner.run_log),
-    recipe=Recipe.from_dict(recorded.header.native['llm']),
+    recipe=Recipe.from_dict(header['run']['recipe']),
     hold='unattended',
   )
   with resumed.runner:
@@ -427,17 +431,20 @@ async def test_rejected_completion_preserves_live_inputs_and_matches_resume(
       await runner.send('original', observer=Observed(), surface='test', hold='unattended')
     assert not any(isinstance(event, (ReasoningEvent, ToolCallEvent)) for event in events)
     runner_trail_id = record_run(store, runner)
-    recorded = fetch_recorded_trail(store, runner_trail_id)
-    rejected = [step for step in recorded.steps if step.kind == 'llm_call']
+    header = store.get_trail(runner_trail_id)
+    rejected = [
+      step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call'
+    ]
     assert len(rejected) == 1
-    assert rejected[0].extras['stopped'] == 'failed'
-    assert rejected[0].body['response']['choices'][0]['message']['reasoning_content'] == 'discard'
+    assert rejected[0]['stopped'] == 'failed'
     assert (
-      recorded.header.native['usage'][Recipe(model='deepseek-v4-pro').model]['completion_tokens']
-      == 3
+      rejected[0]['body']['response']['choices'][0]['message']['reasoning_content'] == 'discard'
     )
+    assert (header['index'] or {})['usage'][Recipe(model='deepseek-v4-pro').model][
+      'completion_tokens'
+    ] == 3
     assert runner.run_log is not None
-    assert latest_fork_point(read(runner.run_log)) < rejected[0].step_id
+    assert latest_fork_point(read(runner.run_log)) < rejected[0]['step']
     resumed = resume(
       'bro', str(runner.run_log), recipe=Recipe(model='deepseek-v4-pro'), hold='unattended'
     )
@@ -452,11 +459,10 @@ async def test_rejected_completion_preserves_live_inputs_and_matches_resume(
     'original',
   ]
   runner_trail_id = record_run(store, runner)
-  continued = fetch_recorded_trail(store, runner_trail_id)
-  assert (
-    continued.header.native['usage'][Recipe(model='deepseek-v4-pro').model]['completion_tokens']
-    == 6
-  )
+  continued = store.get_trail(runner_trail_id)
+  assert (continued['index'] or {})['usage'][Recipe(model='deepseek-v4-pro').model][
+    'completion_tokens'
+  ] == 6
 
 
 @pytest.mark.asyncio
@@ -538,9 +544,14 @@ async def test_silent_turn_end_waits_on_the_background_job_and_wakes_on_its_exit
   assert notification['role'] == 'user'
   assert 'job-1' in notification['content'] and 'exited (code 0)' in notification['content']
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  assert not any('stopped' in step.extras for step in recorded.steps if step.kind == 'llm_call')
-  assert store.get_trail(recorded.header.id)['end']['reason'] == 'ok'
+  header = store.get_trail(runner_trail_id)
+  assert not any(
+    'stopped' in step
+    for step in recorded_steps(store, runner_trail_id)
+    if step['kind'] == 'llm_call'
+  )
+  end = header['end']
+  assert end is not None and 'reason' in end and end['reason'] == 'ok'
 
 
 @pytest.mark.asyncio

@@ -1,25 +1,32 @@
 import json
+from typing import cast
 
 import pytest
 
 from bro.base.lulid import is_lulid, lulid
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.store import TrailCollision, TransientUnavailable
+from bro.trails.local import LocalStore
+from bro.trails.model import Declared, Edge, validate_start
 from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
 from bro.trails.record.spine import MappedStart
+from bro.trails.store import TrailCollision, TransientUnavailable
 
 
-def _request(**fields):
-  return StartRequest(
-    harness='bro',
-    version='test',
-    interactive=False,
-    surface='ask',
-    bro='dev',
-    native={'llm': {'type': 'echo', 'model': 'echo'}},
-    body={'records': [{'kind': 'system_prompt', 'body': 'prompt'}]},
-    **fields,
+def _request(**fields) -> Declared:
+  return cast(
+    Declared,
+    {
+      'record': {'format': 'bro', 'version': 2, 'id': 'run'},
+      'run': {
+        'harness': 'bro',
+        'version': 'test',
+        'hold': 'unattended',
+        'interactive': False,
+        'surface': 'ask',
+        'bro': 'dev',
+        'recipe': {'type': 'echo', 'model': 'echo'},
+      },
+      **fields,
+    },
   )
 
 
@@ -31,16 +38,16 @@ def test_map_is_persisted_before_start_and_a_lost_reply_retries_the_same_request
   pending = MappedStart.prepare(recording_map, 'run', (Span(0),), request)
   entry = RecordingMap.load(recording_map.path.parent).records['run'][0]
   assert is_lulid(entry.id)
-  assert entry.id == pending.request.id
-  assert request.id is None
+  assert entry.id == pending.request['id']
+  assert 'id' not in request
   store = LocalStore(tmp_path / 'store')
   original_start = store.start_trail
   requests = []
 
   def lose_first_reply(named):
     persisted = RecordingMap.load(recording_map.path.parent).records['run'][0]
-    assert persisted.id == named.id
-    requests.append(named.to_wire())
+    assert persisted.id == named['id']
+    requests.append(named)
     response = original_start(named)
     if len(requests) == 1:
       raise TransientUnavailable('reply lost')
@@ -50,16 +57,16 @@ def test_map_is_persisted_before_start_and_a_lost_reply_retries_the_same_request
   with store:
     with pytest.raises(TransientUnavailable, match='reply lost'):
       pending.start(store)
-    request.body['records'].append({'kind': 'user_input', 'body': 'later', 'turn_index': 0})
-    request.native['llm']['model'] = 'changed'
+    assert 'recipe' in request['run']
+    request['run']['recipe']['model'] = 'changed'
     recording = pending.start(store)
     assert requests[0] == requests[1]
     assert recording.trail_id == entry.id
-    assert recording.extent == 1
-    recording.append([{'kind': 'user_input', 'body': 'continued', 'turn_index': 0}])
-    assert pending.start(store).extent == 2
+    assert recording.extent == 0
+    recording.append(['  continued  '])
+    assert pending.start(store).extent == 1
     assert [trail['id'] for trail in store.iter_trails()] == [entry.id]
-    assert len(store.collect_steps(entry.id, extent=2)) == 2
+    assert store.get_row(entry.id, 0)['record'] == '  continued  '
 
 
 def test_failed_map_write_sends_no_start_and_keeps_the_previous_map(tmp_path, monkeypatch):
@@ -75,33 +82,29 @@ def test_failed_map_write_sends_no_start_and_keeps_the_previous_map(tmp_path, mo
   assert not recording_map.path.exists()
 
 
-def test_mapped_start_keeps_explicit_wire_nulls_in_its_digest(tmp_path):
-  request = StartRequest.from_wire({**_request().to_wire(), 'subject': None})
-  pending = MappedStart.prepare(RecordingMap.load(tmp_path / 'session'), 'run', (Span(0),), request)
-  with LocalStore(tmp_path / 'store') as store:
-    recording = pending.start(store)
-    assert 'subject' in pending.request.to_wire()
-    assert store.get_trail(recording.trail_id)['start_sha256'] == pending.request.start_sha256
-    assert pending.start(store).trail_id == recording.trail_id
-
-
 def test_mapped_start_persists_the_edge_and_propagates_a_collision(tmp_path, monkeypatch):
   with LocalStore(tmp_path / 'store') as store:
-    parent = store.start_trail(_request())
-    edge = {'trail_id': parent['id'], 'step_id': 0, 'kind': 'resume'}
+    parent = store.start_trail(validate_start({'id': lulid(), **_request()}))
+    edge: Edge = {'trail_id': parent['id'], 'step': 0, 'kind': 'resume'}
     monkeypatch.setattr('bro.trails.record.spine.lulid', lambda: parent['id'])
     recording_map = RecordingMap.load(tmp_path / 'session')
     pending = MappedStart.prepare(recording_map, 'run', (Span(1),), _request(forked_from=edge))
-    assert recording_map.records['run'][0].forked_from == edge
+    assert recording_map.records['run'][0].forked_from == {
+      'trail_id': parent['id'],
+      'step_id': 0,
+      'kind': 'resume',
+    }
+    assert pending.request.get('forked_from') == edge
     with pytest.raises(TrailCollision):
       pending.start(store)
 
 
 @pytest.mark.parametrize(
-  'fields', [{'id': lulid()}, {'lineage': {'segment': 'record', 'lines': []}}]
+  'fields',
+  [{'id': lulid()}, {'forked_from': None}, {'lineage': {'segment': 'record', 'lines': []}}],
 )
-def test_mapped_start_rejects_preselected_ids_and_lineage(tmp_path, fields):
-  with pytest.raises(ValueError, match='unnamed request without lineage'):
+def test_mapped_start_rejects_invalid_declarations(tmp_path, fields):
+  with pytest.raises(ValueError):
     MappedStart.prepare(RecordingMap.load(tmp_path), 'run', (Span(0),), _request(**fields))
 
 

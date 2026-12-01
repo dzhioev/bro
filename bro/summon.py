@@ -31,6 +31,7 @@ from bro.harness import installed_harness_names
 from bro.launch.llm_flags import add_llm_flags
 from bro.mcp import HOLDS
 from bro.quest import BRO, LAUNCH, QuestError
+from bro.trails.model import CallPointer, InvalidRequest, TrailPointer, validate_summon_pointer
 
 if TYPE_CHECKING:
   from bro.broker.brotocol import Message
@@ -155,7 +156,7 @@ def party_member() -> Optional[str]:
   return os.environ.get(PARTY_MEMBER_ENV) or None
 
 
-def summoned_by_from_env() -> Optional[dict[str, Any]]:
+def summoned_by_from_env() -> Optional[TrailPointer | CallPointer]:
   """this run's `summoned_by` trail provenance, read off `SUMMONER_ENV` — None
   when the run was not summoned or its summoner published no trail yet.
 
@@ -165,29 +166,10 @@ def summoned_by_from_env() -> Optional[dict[str, Any]]:
   raw = os.environ.pop(SUMMONER_ENV, None)
   if raw is None:
     return None
-  summoned_by = json.loads(raw)
-  if not isinstance(summoned_by, dict):
-    raise ValueError(f'{SUMMONER_ENV} must be a JSON object')
-  keys = set(summoned_by)
-  if not {'trail_id'}.issubset(keys) or not keys.issubset({'trail_id', 'step_id', 'index'}):
-    raise ValueError(f'{SUMMONER_ENV} has an invalid summoned_by shape')
-  trail_id = summoned_by['trail_id']
-  step_id = summoned_by.get('step_id')
-  index = summoned_by.get('index')
-  if (
-    not isinstance(trail_id, str)
-    or len(trail_id) == 0
-    or (
-      step_id is not None
-      and (not isinstance(step_id, int) or isinstance(step_id, bool) or step_id < 0)
-    )
-    or (
-      index is not None
-      and (step_id is None or not isinstance(index, int) or isinstance(index, bool) or index < 0)
-    )
-  ):
-    raise ValueError(f'{SUMMONER_ENV} has an invalid summoned_by shape')
-  return summoned_by
+  try:
+    return validate_summon_pointer(json.loads(raw))
+  except (json.JSONDecodeError, InvalidRequest) as error:
+    raise ValueError(f'{SUMMONER_ENV}: {error}') from error
 
 
 def _payload(
@@ -197,8 +179,8 @@ def _payload(
   timeout: Optional[Timeout] = None,
   into: Optional[str] = None,
   hold: Optional[str] = None,
-  step_id: Optional[int] = None,
-  index: Optional[int] = None,
+  step: Optional[int] = None,
+  call_id: Optional[str] = None,
   grant: Optional[list[str]] = None,
   revoke: Optional[list[str]] = None,
   limit: Optional[list[str]] = None,
@@ -218,10 +200,10 @@ def _payload(
     payload['into'] = into
   if hold is not None:
     payload['hold'] = hold
-  if step_id is not None:
-    payload['step_id'] = step_id
-  if index is not None:
-    payload['index'] = index
+  if step is not None:
+    payload['step'] = step
+  if call_id is not None:
+    payload['call_id'] = call_id
   if grant is not None:
     payload['grant'] = list(grant)
   if revoke is not None:
@@ -337,8 +319,8 @@ def summon_and_wait(
   harness: Optional[str] = None,
   placement: Optional[str] = None,
   talk: Optional[list[str]] = None,
-  step_id: Optional[int] = None,
-  index: Optional[int] = None,
+  step: Optional[int] = None,
+  call_id: Optional[str] = None,
   on_sent: Optional[Callable[[str], None]] = None,
   client: Optional['Client'] = None,
   silence_timeout: Optional[float] = None,
@@ -350,8 +332,8 @@ def summon_and_wait(
     timeout=timeout,
     into=into,
     hold=hold,
-    step_id=step_id,
-    index=index,
+    step=step,
+    call_id=call_id,
     grant=grant,
     revoke=revoke,
     limit=limit,
@@ -411,8 +393,8 @@ def summon_detached(
   harness: Optional[str] = None,
   placement: Optional[str] = None,
   talk: Optional[list[str]] = None,
-  step_id: Optional[int] = None,
-  index: Optional[int] = None,
+  step: Optional[int] = None,
+  call_id: Optional[str] = None,
 ) -> str:
   """Send one summon and return its accepted quest id."""
   payload = _payload(
@@ -421,8 +403,8 @@ def summon_detached(
     timeout=timeout,
     into=into,
     hold=hold,
-    step_id=step_id,
-    index=index,
+    step=step,
+    call_id=call_id,
     grant=grant,
     revoke=revoke,
     limit=limit,
@@ -450,8 +432,8 @@ def summon_manual(
   limit: Optional[list[str]] = None,
   passes: Optional[list[str]] = None,
   talk: Optional[list[str]] = None,
-  step_id: Optional[int] = None,
-  index: Optional[int] = None,
+  step: Optional[int] = None,
+  call_id: Optional[str] = None,
 ) -> str:
   """Register a manual summon and return its accepted launch token."""
   payload = _payload(
@@ -464,8 +446,8 @@ def summon_manual(
     passes=passes,
     talk=talk,
     manual=True,
-    step_id=step_id,
-    index=index,
+    step=step,
+    call_id=call_id,
   )
   with quest.open_client() as client:
     request = _send_summon(client, payload)

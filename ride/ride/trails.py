@@ -1,8 +1,8 @@
 """Local trails data attached to container launch descriptions."""
 
 from bro.base import credentials
-from bro.trails.legacy.store import local_root, selects_local_storage
-from bro.workspace.paths import CONTAINER_TRAILS_ROOT
+from bro.trails.store import selects_local_storage
+from bro.workspace.paths import CONTAINER_TRAILS_ROOT, trails_dir
 from ride.scope import credential_store
 from ride.workspace.store import ScopedSecrets
 
@@ -18,6 +18,6 @@ def local_trails_mounts(scoped: ScopedSecrets) -> tuple[str, ...]:
   )
   if not selects_local_storage(view):
     return ()
-  host_root = local_root().resolve()
+  host_root = trails_dir().resolve()
   host_root.mkdir(parents=True, exist_ok=True)
   return (f'{host_root}:{CONTAINER_TRAILS_ROOT}',)

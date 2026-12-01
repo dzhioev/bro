@@ -24,6 +24,12 @@ the `trails` credential selects its concrete backend, and a process without that
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
   their own test modules cover file and database mechanics.
 
+- `record/recording_map.py` maps stretches of a local record file to ordinal spans in trails.
+  `record/settling.py` probes the extent under the write permission and verifies a mapped tail through a duplicate append.
+  `record/spine.py` persists a minted id before sending its start and tracks the open trail's extent and liveness.
+  `record/session.py` supplies managed-session facts from the launcher environment.
+- `wire.py` bounds append batches by both record count and encoded body size, allowing a single oversized record to travel alone.
+
 ## Running your own PostgreSQL store
 
 `PostgresStore` supports PostgreSQL 14 through 18, including self-managed databases without AWS.
@@ -132,7 +138,7 @@ A legacy credential without PostgreSQL keeps serving `/v1` alone.
 ## Legacy architecture
 
 ```text
-bro · claude recorders                     readers
+landing-2 recorders                  legacy readers
           │                                  │
           └────────── TrailsStore ────────────┘
                          │
@@ -181,8 +187,6 @@ bro · claude recorders                     readers
   A stale open header gets `end.inference = unreported` when read.
   `stored_trail_ids`, `stored_header`, and `stored_rows` read the layout as written, formats untouched, for a copy that must not upgrade what it carries.
   An import builds its initial trail atomically under `<root>/staging/` and renames it into place with an import mark, so two begins of the same id settle on the rename and transfers refuse the live partial state.
-- The local root is the global `bro.workspace.paths.trails_dir` under the runtime state root.
-- `TRAILS_DISABLED` (presence-checked) disables a managed session's recorder on either harness.
   It leaves the harness's local run log or transcript intact.
 - `server/server.py` serves the backends named by the required `trails` credential.
   `--entries <json>` loads the declared projectors, legacy formats and wire decoders before listening,
@@ -242,16 +246,6 @@ bro · claude recorders                     readers
   Its `cuts` are the exception the fold does not derive:
   the spans the mint verdict awarded, written once at start and carried through the replay seed.
   Client-side stores and recorders do not import `bro.trails.server`.
-- **Recorder placement:**
-  core `record/recording_map.py` owns the session recording map and item-to-step spans;
-  `record/settling.py` probes and verifies its entries under the record permission.
-  `record/spine.py` owns the shared write spine and starts whose minted ids are persisted before sending,
-  and `record/session.py` the managed session a recorder runs in
-  — the header `location` and `git`, plus the launch line under `native.ride_command`, read off the environment the session's launcher published (`bro/reference/ride.md`, "Forwarded env vars"),
-  so a trail carries them whichever harness records it.
-  Each engine distribution owns its recorder:
-  `bro-native` contributes `bro.native.trail_recorder`, while `bro-claude` contributes `bro.claude.trail_recorder`.
-  They may import the core store contract, schema, formats, and write spine, never the reverse.
 - Trail formats mint lineage only when starting a trail, and a trail's step ids are its rows' line ordinals in local storage.
   Writers cannot mutate an edge;
   the Dynamo operator can repair one through manifested `relink`, and audits detect copied records across trails.

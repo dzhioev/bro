@@ -38,7 +38,7 @@ def _patch_view_store(monkeypatch, config):
 def test_a_scope_without_a_trails_credential_maps_the_host_root(monkeypatch, tmp_path):
   root = tmp_path / 'trail-data'
   _patch_view_store(monkeypatch, None)
-  monkeypatch.setattr(trails, 'local_root', lambda: root)
+  monkeypatch.setattr(trails, 'trails_dir', lambda: root)
 
   mounts = trails.local_trails_mounts(_scope({'github'}))
 
@@ -68,7 +68,7 @@ def test_the_store_default_selects_the_host_side_trails_view(monkeypatch, tmp_pa
 def test_a_local_credential_maps_the_host_root_for_a_selected_instance(monkeypatch, tmp_path):
   root = tmp_path / 'trail-data'
   reads = _patch_view_store(monkeypatch, {'backend': 'local'})
-  monkeypatch.setattr(trails, 'local_root', lambda: root)
+  monkeypatch.setattr(trails, 'trails_dir', lambda: root)
 
   mounts = trails.local_trails_mounts(
     _scope({'github'}, optional={'trails'}, selection={'trails': 'eu'})
