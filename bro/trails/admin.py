@@ -9,7 +9,7 @@ from typing import Any, Optional
 import bro.base.args as base_args
 from bro.base import credentials, log
 from bro.trails import transition_file
-from bro.trails.legacy import snapshot, transfer
+from bro.trails.legacy import conversion, snapshot, transfer
 from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import (
   InvalidRequest,
@@ -42,6 +42,18 @@ def _command_snapshot(client: TrailsStore, args: dict[str, Any]) -> int:
     raise base_args.CLIError('snapshot requires a trails service credential')
   count = snapshot.snapshot(client, Path(args['output']), jobs=args['jobs'])
   print(f'{count} trails in the snapshot')
+  return 0
+
+
+def _command_convert(directory: Path, output: Path) -> int:
+  try:
+    report = conversion.convert(directory, output)
+  except (InvalidRequestV2, OSError) as error:
+    raise base_args.CLIError(f'the conversion failed: {error}') from error
+  if not report.ok:
+    log.error('conversion checks failed; see %s', output / 'report.json')
+    return 1
+  print(f'{report.converted_count} trails converted')
   return 0
 
 
@@ -126,6 +138,15 @@ def main(argv: list[str]) -> Optional[int]:
     '--jobs', type=int, default=1, help='number of concurrent trail copies'
   )
   snapshot_parser.set_handler(lambda **args: _dispatch(_command_snapshot, args))
+
+  convert_parser = subparsers.add_parser(
+    'convert', help='convert a legacy snapshot to a store directory'
+  )
+  convert_parser.add_argument('directory', type=Path, help='legacy snapshot directory')
+  convert_parser.add_argument(
+    '-o', '--output', type=Path, required=True, help='conversion output directory'
+  )
+  convert_parser.set_handler(_command_convert)
 
   import_parser = subparsers.add_parser(
     'import', help='import every trail a local store layout holds'

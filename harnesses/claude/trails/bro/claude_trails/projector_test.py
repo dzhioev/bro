@@ -49,7 +49,6 @@ def test_claude_fold_and_messages_match_legacy_for_transcript_line_types():
     CLAUDE_FORMAT,
     [*_CAPTURED, *_VARIANTS],
     time_field='timestamp',
-    row_billing=True,
   )
 
 

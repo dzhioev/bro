@@ -102,6 +102,7 @@ class Run(TypedDict):
   location: NotRequired[dict[str, Any]]
   git: NotRequired[dict[str, Any]]
   launch_context: NotRequired[list[dict[str, Any]]]
+  summoner_session: NotRequired[str]
 
 
 class Declared(TypedDict):
@@ -404,7 +405,15 @@ def _validate_run(value: object, *, starting: bool) -> None:
   if starting:
     required |= {'version', 'bro', 'hold', 'recipe'}
   run = _object(value, 'run', required)
-  for key in ('harness', 'surface', 'version', 'bro', 'hold', 'harness_version'):
+  for key in (
+    'harness',
+    'surface',
+    'version',
+    'bro',
+    'hold',
+    'harness_version',
+    'summoner_session',
+  ):
     if key in run:
       _require(_nonempty(run[key]), f'run.{key} must be non-empty text')
   _require(isinstance(run['interactive'], bool), 'run.interactive must be boolean')
