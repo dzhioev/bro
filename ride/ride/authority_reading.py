@@ -193,6 +193,12 @@ class Installation:
     if name in self.unavailable_bros:
       raise ValueError(f'bro {name!r} is unavailable: {self.unavailable_bros[name]}')
 
+  def bro(self, name: str) -> BaseBro:
+    self.check_bro(name)
+    if name not in self.bros:
+      raise ValueError(f'target {name!r} is not installed')
+    return self.bros[name]
+
   def check_provider(self, name: str) -> None:
     if name in self.unavailable_providers:
       raise ValueError(f'provider {name!r} is unavailable: {self.unavailable_providers[name]}')

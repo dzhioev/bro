@@ -54,7 +54,7 @@ from ride.attachments import (
 from ride.authority_launch import credentials_for, hydrate, request as authority_request
 from ride.authority_reading import Reading
 from ride.authority_scope import checked_recipe
-from ride.bro_worker import PendingBro
+from ride.bro_worker import PendingBro, summoned_attachment
 from ride.do_ride import (
   CONTAINER_INSTALL_DIRECTORY,
   INSTALL_DIRECTORY_ENV,
@@ -709,28 +709,10 @@ def _start_session(
   if summoned is not None and not broker_enabled():
     log.error("a manual summon child needs the summoner's broker channel")
     return 1
-  try:
-    if spec.repo is None and spec.into is not None and summoned is None:
-      raise ValueError('--into requires --repo')
-    request = (
-      None
-      if spec.repo is None
-      else AttachmentRequest('repo', {'repo': spec.repo, 'into': spec.into})
-    )
-    if summoned is not None:
-      request = summoned.attachment
-    if spec.resume:
-      existing = Workspace.open(spec.name)
-      context = contextlib.nullcontext(
-        ResolvedAttachment(existing.attachments[0]) if existing.attachments else None
-      )
-    else:
-      context = resolve_attachment(request, spec.name)
-    with context as resolved:
-      prepared = _prepare_session(spec, runtime_bundle, resolved, summoned)
-  except (RuntimeError, ValueError) as error:
-    log.error('%s', error)
+  if spec.repo is None and spec.into is not None and summoned is None:
+    log.error('--into requires --repo')
     return 1
+  prepared = _prepare_session(spec, runtime_bundle, summoned)
   if isinstance(prepared, int):
     return prepared
   spec, workspace = prepared.spec, prepared.workspace
@@ -753,10 +735,20 @@ def _start_session(
     return 1
 
 
+def _session_attachment(
+  spec: SessionSpec, request: AttachmentRequest | None
+) -> contextlib.AbstractContextManager[ResolvedAttachment | None]:
+  if spec.resume:
+    existing = Workspace.open(spec.name)
+    return contextlib.nullcontext(
+      ResolvedAttachment(existing.attachments[0]) if existing.attachments else None
+    )
+  return resolve_attachment(request, spec.name)
+
+
 def _prepare_session(
   spec: SessionSpec,
   runtime_bundle: RuntimeBundle,
-  resolved_attachment: ResolvedAttachment | None,
   summoned: PendingBro | None,
 ) -> PreparedSession | int:
   os.environ['RIDE_COMMAND'] = spec.ride_command
@@ -840,6 +832,11 @@ def _prepare_session(
         resolved = checked_recipe(
           mission.descriptor, reading, None if spec.llm is None else (spec.llm, '--llm')
         )
+      attachment = None
+      if spec.repo is not None and not spec.resume:
+        if not reading.installation.bro(spec.bro).attachable:
+          raise ValueError(f'{spec.bro} is not attachable; drop --repo')
+        attachment = AttachmentRequest('repo', {'repo': spec.repo, 'into': spec.into})
       scoped = credentials_for(mission, recording=not spec.no_trails)
       files, kinds = hydrate(scoped)
       spec = replace(
@@ -882,6 +879,13 @@ def _prepare_session(
         operator_values=committed['operator_values'],
         runtime_bundle=None,
       )
+      attachment = summoned_attachment(
+        spec.bro,
+        committed['attachable'],
+        summoned.attachments,
+        Path(summoned.owner_tree),
+        summoned.into,
+      )
     harness = get_harness(spec.resolved_harness)
     with launch_scope_errors():
       auth_error = harness.preflight_auth(spec, scoped)
@@ -899,14 +903,15 @@ def _prepare_session(
       return 1
   try:
     container_runtime = ContainerRuntimeResolver(runtime_bundle)
-    base_ref = None if resolved_attachment is None else resolved_attachment.base
-    attachments = () if resolved_attachment is None else (resolved_attachment.attachment,)
-    workspace = Workspace.ensure(
-      spec.name,
-      attachments,
-      spec.isolation,
-      tree=None if spec.tree is None else Path(spec.tree),
-    )
+    with _session_attachment(spec, attachment) as resolved_attachment:
+      base_ref = None if resolved_attachment is None else resolved_attachment.base
+      attachments = () if resolved_attachment is None else (resolved_attachment.attachment,)
+      workspace = Workspace.ensure(
+        spec.name,
+        attachments,
+        spec.isolation,
+        tree=None if spec.tree is None else Path(spec.tree),
+      )
   except (AttachmentMismatch, IsolationMismatch, RuntimeError, ValueError) as error:
     log.error('%s', error)
     return 1

@@ -864,7 +864,8 @@ class TestSummonedLaunch:
         'request': {'type': 'bro', 'values': {'target': 'dev', 'cred.github': 'passed'}},
         'root': 'parent-root',
         'summoner': {'trail_id': 'T1'},
-        'attachment': None,
+        'attachments': [],
+        'into': None,
       },
     )
     pending_launch.write(record)

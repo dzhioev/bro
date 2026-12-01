@@ -394,6 +394,9 @@ class LaunchControl:
         'required': sorted(scoped.required),
         'optional': sorted(scoped.optional),
         'resolved_recipe': resolved.dump(),
+        'attachable': self.reading.installation.bro(
+          cast(str, mission.descriptor.values['target'])
+        ).attachable,
       }
       previous = self._commits.get(token)
       value['commit'] = (

@@ -61,10 +61,8 @@ def resolve_recipe(
   reading: Reading, bro: str, harness: str, explicit: tuple[str, str] | None = None
 ) -> ResolvedRecipe:
   installed = reading.installation
-  installed.check_bro(bro)
+  installed.bro(bro)
   installed.check_harness(harness)
-  if bro not in installed.bros:
-    raise ValueError(f'target {bro!r} is not installed')
   if harness not in installed.harnesses:
     raise ValueError(f'harness {harness!r} is not installed')
   policy = None
@@ -293,19 +291,15 @@ def existence(
   values = descriptor.values
   target, harness = cast(str, values['target']), cast(str, values['harness'])
   installed = reading.installation
-  installed.check_bro(target)
+  bro = installed.bro(target)
   installed.check_harness(harness)
-  if target not in installed.bros:
-    raise ValueError(f'target {target!r} is not installed')
   if harness not in installed.harnesses:
     raise ValueError(f'harness {harness!r} is not installed')
   if not into_exists:
     raise ValueError('into is not resolvable')
   driver = installed.harnesses[harness]
   held = frozenset(name.removeprefix('cred.') for name in values if name.startswith('cred.'))
-  selected = installed.bros[target].credential_manifest(
-    driver.harness, present & held, installed.credential_kinds
-  )
+  selected = bro.credential_manifest(driver.harness, present & held, installed.credential_kinds)
   required, optional = set(selected.required), set(selected.optional) & held
   if recording:
     optional.update({'trails'} & held)
