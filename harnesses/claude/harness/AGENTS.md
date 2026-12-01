@@ -47,10 +47,11 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   settings, the project-dir encoding and transcript paths, subject reads, provisioning, and the container mount and env that carry it in.
 - `transcripts.py` — following a session's transcript files as they grow:
   the transcripts of the subagents a segment spawned, the complete lines a file holds past an offset, and a `watchfiles` watch that wakes a reader on every transcript write.
-- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment and that segment's subagents, billing each response once through the Claude trail format's classification.
+- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment and that segment's subagents, billing each response once through a separate projector fold per transcript.
 - `mcp.py` — session-local HTTP MCP server lifetime and Claude MCP config.
 - `recorder.py` — Claude transcript recorder daemon lifetime;
-  `trail_recorder.py` is the daemon itself and the `bro.claude.trail-recorder` console script.
+  `trail_recorder.py` is the daemon itself and the `bro.claude.trail-recorder` console script;
+  it records transcript lines and projects its terminal outcome.
 - `system_prompt.py` — shared prompt and persona assembly.
   Prompt assets are loaded from the `bro` distribution, not relative to this package.
 - `statusline.py` — the session-local projector process:

@@ -6,7 +6,7 @@ import pytest
 
 from bro.base import credentials
 from bro.base.args import CLIError
-from bro.trails import transfer
+from bro.trails import transfer, wire
 from bro.trails.admin import main
 from bro.trails.contract_test_helper import start_request
 from bro.trails.legacy import model
@@ -227,7 +227,7 @@ def test_import_bounds_serialized_append_bodies_but_sends_a_larger_record_alone(
     transfer.export_trails(source, None, layout)
 
   budget = len(b'{"offset":0,"records":["\xc3\xa9","\\n"]}')
-  monkeypatch.setattr(transfer, 'IMPORT_CHUNK_BYTES', budget)
+  monkeypatch.setattr(wire, 'APPEND_MAX_BYTES', budget)
   bodies: list[bytes] = []
   send = http.client.HTTPConnection.request
 

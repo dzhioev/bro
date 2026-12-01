@@ -12,8 +12,8 @@ from bro.claude import runner
 from bro.claude.claude_config import claude_projects_dir
 from bro.claude.fake_claude_test_helper import write_fake_claude
 from bro.monitor import SESSION_DIR_ENV, health
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.store import local_root
+from bro.trails.local import LocalStore
+from bro.trails.store import local_root
 from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.paths import BASE_SHA_ENV, BRANCH_ENV
 from ride.do_ride import SessionRun
@@ -170,11 +170,15 @@ def test_managed_claude_launch_hooks_recording_and_resume(
       (resumed,) = [
         trail for trail in store.iter_trails(harness='claude') if trail['id'] not in earlier_ids
       ]
-      assert resumed['end']['reason'] == 'ok'
-      assert resumed['native']['llm'] == spec.resolved_recipe['recipe']
-      assert resumed.get('git') is None
+      end = resumed['end']
+      assert end is not None and 'reason' in end and end['reason'] == 'ok'
+      assert resumed['run'].get('recipe') == spec.resolved_recipe['recipe']
+      assert 'git' not in resumed['run']
       replies = [
-        message['content'] for message in store.iter_messages(resumed['id'], types={'assistant'})
+        message.get('content')
+        for message in store.collect_messages(
+          resumed['id'], extent=resumed['extent'], types={'assistant'}
+        )
       ]
       if legacy_workspace:
         assert earlier == []
@@ -182,9 +186,9 @@ def test_managed_claude_launch_hooks_recording_and_resume(
         assert replies == ['reply: first turn', 'reply: second turn']
       else:
         (first,) = earlier
-        assert resumed['forked_from'] == {
+        assert resumed.get('forked_from') == {
           'trail_id': first['id'],
-          'step_id': first['extent'] - 1,
+          'step': first['extent'] - 1,
           'kind': 'resume',
         }
         assert replies == ['reply: second turn']

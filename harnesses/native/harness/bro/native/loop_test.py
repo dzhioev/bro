@@ -577,7 +577,7 @@ class TestSendTrackerEmission:
 
     await gpt.send([UserMessage((Text('go'),))])
 
-    assert sources == [{'step_id': 1, 'index': 2}]
+    assert sources == [{'step': 1, 'call_id': 'c1'}]
     assert tracker.current_tool_step_id is None
 
   @pytest.mark.asyncio

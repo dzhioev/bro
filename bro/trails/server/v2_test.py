@@ -36,7 +36,8 @@ from bro.trails.server.loopback_test_helper import (
 )
 from bro.trails.server.server import create_app
 from bro.trails.store import build_store
-from bro.trails.transfer import IMPORT_CHUNK_BYTES, exported_header
+from bro.trails.transfer import exported_header
+from bro.trails.wire import APPEND_MAX_BYTES
 
 
 @pytest.mark.parametrize(
@@ -191,7 +192,7 @@ def test_gzip_both_directions(tmp_path, monkeypatch, backend) -> None:
     encoding, body = sent[1]
     assert encoding == 'gzip' and body is not None
     decoded = gzip.decompress(body)
-    assert len(decoded) < IMPORT_CHUNK_BYTES
+    assert len(decoded) < APPEND_MAX_BYTES
     assert json.loads(decoded)['records'] == [record] * 3
     assert client.get_row(trail_id, 1)['record'] == record
     with _connection(url) as connection:

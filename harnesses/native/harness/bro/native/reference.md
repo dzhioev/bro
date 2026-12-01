@@ -52,14 +52,14 @@ A named path is created exclusively and holds one run.
 `Runner.run_log` exposes the opened log's path, or None when a replacement `tracker=` records the run.
 
 A managed session names its run log under `<session dir>/bro/runs/` and starts `bro.native.trail-recorder` before launching the run, waiting for its readiness byte.
-The recorder stores its step lines as trail rows, publishes the session's trail pointer, reports recording health and emits the trail mark for one-shot or summoned sessions.
+The recorder declares the run log id and format from its `open` entry, then appends exact step lines in bounded batches, attaching the tool lists those steps reference.
+It publishes the session's trail pointer, reports recording health and emits the trail mark for one-shot or summoned sessions.
 Each lifetime records a trail of its own.
 Before starting a continued log's trail, the recorder settles its predecessor's entry in `<session dir>/recording-map.json` and completes its trail from the local log, including tool lists and its end.
 A predecessor unknown to the map is recorded whole, oldest ancestor first, with its recorded run facts and the session's location but no historical launch line, git state or summon attribution.
 The new trail's edge names the predecessor's trail and the continued step, with kind `resume`.
 The recorder persists a minted trail id in the map before sending the start, so a lost reply retries the same start.
-A line row uses the trail format's own `run_log` tag, independently of the log's format.
-It stops after the run, making a final recording pass.
+The recorder stops after the run, making a final recording pass.
 Nested native runs write their own logs under the runtime root and neither record trails nor change the pointer.
 `--no-trails` disables the session recorder, not the run log.
 A trail-store outage does not fail the run;

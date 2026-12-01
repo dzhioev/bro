@@ -16,15 +16,14 @@ from bro.llm.mcp import FunctionTool, InProcessMCPServer, ToolRegistry
 from bro.llm.wire import Leg, SystemPrompt, Text, UserMessage, Wire
 from bro.native import loop as native_loop
 from bro.native.echo_declaration import Recipe as EchoSpec
-from bro.native.recording_test_helper import record_run
+from bro.native.recording_test_helper import record_run, recorded_steps
 from bro.native.run_log import read
 from bro.native.runner import Runner
 from bro.native.silent_turn_test_helper import JOB_TOOL, ReleaseWhenIdle, ShellBro, job_arguments
 from bro.native.wire_fixtures_test_helper import call, message, response
 from bro.openai.declaration import Recipe as ResponsesSpec
 from bro.registry import create_bro
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.store import fetch_recorded_trail
+from bro.trails.local import LocalStore
 from bro.wire_chat.decode import counts, decode
 
 
@@ -75,12 +74,15 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path)
   runner = Runner(create_bro('bro'), recipe, run_log=tmp_path / 'root.jsonl')
   assert await runner.run('reply', surface='test') == 'reply'
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
+  header = store.get_trail(runner_trail_id)
   assert runner.run_log is not None
   point = latest_fork_point(read(runner.run_log))
-  calls = [step for step in recorded.steps if step.kind == 'llm_call']
-  assert [step.extras['wire'] for step in calls] == [recipe.WIRE]
-  assert any(event['type'] == 'assistant' for event in store.iter_messages(recorded.header.id))
+  calls = [step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call']
+  assert [step['wire'] for step in calls] == [recipe.WIRE]
+  assert any(
+    event['type'] == 'assistant'
+    for event in store.collect_messages(runner_trail_id, extent=header['extent'])
+  )
 
   resumed_log = tmp_path / 'resumed.jsonl'
   resumed = resume(
@@ -90,11 +92,12 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path)
   with resumed.runner:
     assert await resumed.runner.send('reply', surface='test') == 'reply'
   resumed_runner_trail_id = record_run(store, resumed.runner)
-  child = fetch_recorded_trail(store, resumed_runner_trail_id)
-  assert child.header.forked_from is not None
-  assert child.header.forked_from.trail_id == recorded.header.id
+  child = store.get_trail(resumed_runner_trail_id)
+  edge = child.get('forked_from')
+  assert edge is not None
+  assert edge['trail_id'] == runner_trail_id
   if server:
-    assert server[-1]['previous_response_id'] == calls[-1].extras['response_id']
+    assert server[-1]['previous_response_id'] == calls[-1]['response_id']
     assert server[-1]['input'] == [{'role': 'user', 'content': 'reply'}]
 
   assert runner.run_log is not None
@@ -114,7 +117,7 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path)
     assert server[-1]['input'][0] == {'role': 'system', 'content': 'different prompt'}
     assert any(item.get('role') == 'assistant' for item in server[-1]['input'])
 
-  if calls[-1].extras.get('response_id') is not None:
+  if calls[-1].get('response_id') is not None:
     values = [json.loads(line) for line in runner.run_log.read_text().splitlines()]
     for value in values:
       value.pop('wire', None)
@@ -144,15 +147,17 @@ async def test_stopped_run_records_failure_usage_and_resumes_before_refused_call
   with pytest.raises(LLMStopped, match='max_output_tokens'):
     await runner.run('original', surface='test')
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  header = store.get_trail(recorded.header.id)
-  assert header['end']['reason'] == 'error'
-  assert 'max_output_tokens' in header['end']['detail']
-  calls = [step for step in recorded.steps if step.kind == 'llm_call']
-  assert calls[0].extras['stopped'] == 'truncated'
-  assert recorded.header.native['usage']
-  projected = list(store.iter_messages(recorded.header.id))
-  assert next(event for event in projected if event['type'] == 'llm_call')['stop'] == 'truncated'
+  header = store.get_trail(runner_trail_id)
+  end = header['end']
+  assert end is not None and 'reason' in end and end['reason'] == 'error'
+  assert 'max_output_tokens' in end.get('detail', '')
+  calls = [step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call']
+  assert calls[0]['stopped'] == 'truncated'
+  assert (header['index'] or {})['usage']
+  projected = store.collect_messages(runner_trail_id, extent=header['extent'])
+  assert (
+    next(event for event in projected if event['type'] == 'llm_call').get('stop') == 'truncated'
+  )
   resumed = resume(
     'bro',
     str(runner.run_log),
@@ -230,19 +235,21 @@ async def test_run_capacity_attempts_are_all_recorded_and_counted(
     with pytest.raises(LLMStopped, match='insufficient_system_resource'):
       await runner.run('original', surface='test')
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  calls = [step for step in recorded.steps if step.kind == 'llm_call']
-  assert [step.extras.get('stopped') for step in calls] == (
+  header = store.get_trail(runner_trail_id)
+  calls = [step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'llm_call']
+  assert [step.get('stopped') for step in calls] == (
     ['capacity'] * 3 + [None] if refusals == 3 else ['capacity'] * 7
   )
-  assert {step.extras['call_index'] for step in calls} == {1}
-  assert {step.extras['turn_index'] for step in calls} == {0}
-  assert all(step.body['request'] == calls[0].body['request'] for step in calls)
+  assert {step['call_index'] for step in calls} == {1}
+  assert {step['turn_index'] for step in calls} == {0}
+  assert all(step['body']['request'] == calls[0]['body']['request'] for step in calls)
   assert all(request == requests[0] for request in requests)
   assert sum(waits) == expected_wait
-  assert recorded.header.native['usage']['gpt-6.1-sol']['completion_tokens'] == len(calls) * 2
-  header = store.get_trail(recorded.header.id)
-  assert header['end']['reason'] == ('ok' if refusals == 3 else 'error')
+  assert (header['index'] or {})['usage']['gpt-6.1-sol']['completion_tokens'] == len(calls) * 2
+  end = header['end']
+  assert (
+    end is not None and 'reason' in end and end['reason'] == ('ok' if refusals == 3 else 'error')
+  )
 
 
 @pytest.mark.asyncio
@@ -277,10 +284,11 @@ async def test_interrupt_received_calls_records_answers_and_continues_the_same_c
       await turn
     assert await runner.send('continue', surface='test') == 'reply'
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  result = next(step for step in recorded.steps if step.kind == 'tool_result')
-  assert result.body == native_loop.INTERRUPTED_TOOL_OUTPUT
-  assert result.extras['is_error'] is True
+  result = next(
+    step for step in recorded_steps(store, runner_trail_id) if step['kind'] == 'tool_result'
+  )
+  assert result['body'] == native_loop.INTERRUPTED_TOOL_OUTPUT
+  assert result['is_error'] is True
   assert server[-1]['previous_response_id'] == 'with-calls'
   assert server[-1]['input'] == [
     {
@@ -313,13 +321,18 @@ async def test_silent_turn_end_waits_on_the_background_job_and_wakes_on_its_exit
   assert notification['role'] == 'user'
   assert 'job-1' in notification['content'] and 'exited (code 0)' in notification['content']
   runner_trail_id = record_run(store, runner)
-  recorded = fetch_recorded_trail(store, runner_trail_id)
-  assert not any('stopped' in step.extras for step in recorded.steps if step.kind == 'llm_call')
-  assert store.get_trail(recorded.header.id)['end']['reason'] == 'ok'
+  header = store.get_trail(runner_trail_id)
+  assert not any(
+    'stopped' in step
+    for step in recorded_steps(store, runner_trail_id)
+    if step['kind'] == 'llm_call'
+  )
+  end = header['end']
+  assert end is not None and 'reason' in end and end['reason'] == 'ok'
 
 
 @pytest.mark.asyncio
-async def test_summon_position_names_its_run_log_step_and_recorded_call(
+async def test_summon_source_names_its_run_log_step_and_recorded_call(
   server, replies, monkeypatch, tmp_path
 ):
   from bro.authority_view_test_helper import publish
@@ -347,19 +360,18 @@ async def test_summon_position_names_its_run_log_step_and_recorded_call(
   [(target, prompt, options, source)] = observed
   assert (target, prompt) == ('bro', 'inspect')
   assert source is not None
-  assert options['step_id'] == source['step_id'] and options['index'] == source['index']
+  assert options['step'] == source['step'] and options['call_id'] == source['call_id']
   assert runner.current_tool_step_id is None
   assert runner.run_log is not None
   entries = Reader(runner.run_log).read(max_entries=100, max_bytes=1000000)
-  step = next(entry for entry in entries if entry.step_number == source['step_id'])
+  step = next(entry for entry in entries if entry.step_number == source['step'])
   assert step.value['kind'] == 'llm_call'
   store = LocalStore(tmp_path / 'store')
   identifier = record_run(store, runner)
-  row = next(row for row in store.iter_steps(identifier) if row['step_id'] == source['step_id'])
-  assert row['body'] == step.line
-  recorded = fetch_recorded_trail(store, identifier)
-  exchange = recorded.steps[source['step_id']]
-  decoded = wires.decode(exchange.extras['wire'], exchange.body['response'])
-  summoned = next(part for part in decoded.calls if part.index == source['index'])
+  row = store.get_row(identifier, source['step'])
+  assert row['record'] == step.line
+  exchange = json.loads(row['record'])
+  decoded = wires.decode(exchange['wire'], exchange['body']['response'])
+  summoned = next(part for part in decoded.calls if part.call_id == source['call_id'])
   assert summoned.name == 'bro__summon'
   assert summoned.arguments == {'target': 'bro', 'prompt': 'inspect'}

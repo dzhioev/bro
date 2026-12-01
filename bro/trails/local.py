@@ -90,11 +90,10 @@ class _Index:
 
 def _read_index(descriptor: int) -> tuple[dict, list] | None:
   try:
-    stream = directory.open_file(descriptor, 'index.json')
+    with directory.open_file(descriptor, 'index.json') as stream:
+      document = json.load(stream)
   except FileNotFoundError:
     return None
-  with stream:
-    document = json.load(stream)
   entries = document.pop('rows')
   if not isinstance(entries, list) or len(entries) != document['through']:
     raise ValueError('index entries do not match index through')

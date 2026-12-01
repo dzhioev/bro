@@ -164,8 +164,11 @@ def test_manual_launch_returns_the_type_owned_pending_extension(tmp_path):
     ({'unknown': True}, 'unknown bro fields'),
     ({'placement': 'merge'}, 'bro.placement'),
     ({'grant': [None]}, 'list of entries'),
-    ({'step_id': -1}, 'non-negative int'),
-    ({'index': 0}, 'requires step_id'),
+    ({'step': -1, 'call_id': 'call'}, 'non-negative int'),
+    ({'step': True, 'call_id': 'call'}, 'non-negative int'),
+    ({'step': 0, 'call_id': ''}, 'non-empty text'),
+    ({'step': 0}, 'must be supplied together'),
+    ({'call_id': 'call'}, 'must be supplied together'),
     ({'into': ''}, 'non-empty git ref'),
   ],
 )

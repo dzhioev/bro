@@ -37,7 +37,7 @@ from bro.native import dev_mcp, recorder
 from bro.native.run_log import RunLog
 from bro.native.run_log_test_helper import echo_call, open_log, session_environment
 from bro.openai.declaration import Recipe
-from bro.trails.legacy.store import default_store
+from bro.trails.store import default_store
 from bro.workspace.launch_facts import (
   FILENAME as LAUNCH_FACTS_FILENAME,
   Launch,
@@ -876,7 +876,7 @@ def test_resume_records_the_named_log_and_settles_the_pointer(
   trail_pointer.write(pointer, 'stale')
   previous = session / 'bro' / 'runs' / 'previous.jsonl'
   open_log(previous).step('user_input', 'earlier')
-  monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id":"parent","step_id":7,"index":2}')
+  monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id":"parent","step":7,"call_id":"call-7"}')
   paths = []
 
   def run(argv, env):
@@ -902,11 +902,12 @@ def test_resume_records_the_named_log_and_settles_the_pointer(
   assert identifier is not None and identifier != 'previous'
   with default_store() as store:
     header = store.get_trail(identifier)
-    assert header['summoned_by'] == {'trail_id': 'parent', 'step_id': 7, 'index': 2}
-    assert header['end']['reason'] == 'ok'
-    rows = list(store.iter_steps(identifier))
+    assert header.get('summoned_by') == {'trail_id': 'parent', 'step': 7, 'call_id': 'call-7'}
+    end = header['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
+    rows = store.collect_rows(identifier, extent=header['extent'])
     assert len(rows) == 2
-    assert json.loads(rows[-1]['body'])['body'] == 'last steps'
+    assert json.loads(rows[-1]['record'])['body'] == 'last steps'
   state = health.health_path()
   assert state is not None
   assert json.loads(state.read_text())['stale_after'] is None
@@ -1021,18 +1022,18 @@ def operator_ride(runtime, *arguments, input=''):
   )
 
 
-@pytest.mark.parametrize('recording', ['local', 'disabled', 'unreachable', 'record-only'])
+@pytest.mark.parametrize('recording', ['local', 'disabled', 'unreachable', 'write'])
 def test_operator_resumes_native_local_history_without_reading_trails(
   tmp_path, operator_runtime, recording, record_only_store
 ):
   from bro.native.run_log import chain, read
-  from bro.trails.legacy.local import LocalStore
+  from bro.trails.local import LocalStore
 
   runtime, environment = operator_runtime
-  if recording == 'record-only':
+  if recording == 'write':
     store, url = record_only_store
     (Path(environment['BRO_STORE']) / 'creds' / 'trails.cred').write_text(
-      json.dumps({'backend': 'service', 'base_url': url, 'token': 'record-only'})
+      json.dumps({'backend': 'service', 'base_url': url, 'token': 'write'})
     )
   if recording == 'unreachable':
     (Path(environment['BRO_STORE']) / 'creds' / 'trails.cred').write_text(
@@ -1075,33 +1076,35 @@ def test_operator_resumes_native_local_history_without_reading_trails(
     for step in segment.steps[: bound + 1]
     if step.kind == 'user_input'
   ] == ['first-input', 'continued-input']
+  if recording == 'disabled':
+    assert not (records / 'recording-map.json').exists()
+    return
+  if recording == 'unreachable':
+    return
   if recording == 'local':
-    mapping = json.loads((records / 'recording-map.json').read_text())['records']
-    previous = mapping[first_path.stem]['trails'][0]['id']
-    current = mapping[paths[-1].stem]['trails'][0]['id']
-    with LocalStore(Path(environment['XDG_DATA_HOME']) / 'ride' / 'trails') as store:
-      assert store.get_trail(current)['forked_from'] == {
-        'trail_id': previous,
-        'step_id': len(first.steps) - 1,
-        'kind': 'resume',
-      }
-  elif recording == 'record-only':
-    from bro.trails.legacy.network import NetworkStore
-    from bro.trails.legacy.store import PermissionDenied
+    store = LocalStore(Path(environment['XDG_DATA_HOME']) / 'ride' / 'trails' / 'store')
+  else:
+    from bro.trails.network import NetworkStore
+    from bro.trails.store import PermissionDenied
 
+    store, url = record_only_store
+    with NetworkStore(url, 'write') as client, pytest.raises(PermissionDenied):
+      client.get_trail('unreadable')
+  with store:
     mapping = json.loads((records / 'recording-map.json').read_text())['records']
     previous = mapping[first_path.stem]['trails'][0]['id']
     current = mapping[paths[-1].stem]['trails'][0]['id']
-    store, url = record_only_store
-    assert store.get_trail(current)['forked_from'] == {
+    assert store.get_trail(current).get('forked_from') == {
       'trail_id': previous,
-      'step_id': len(first.steps) - 1,
+      'step': len(first.steps) - 1,
       'kind': 'resume',
     }
-    with NetworkStore(url, 'record-only') as client, pytest.raises(PermissionDenied):
-      client.get_trail(current)
-  elif recording == 'disabled':
-    assert not (records / 'recording-map.json').exists()
+    for trail_id, snapshot in ((previous, first), (current, continued)):
+      header = store.get_trail(trail_id)
+      rows = store.collect_rows(trail_id, extent=header['extent'])
+      assert [row['record'] for row in rows] == [
+        entry.line for entry in snapshot.entries if entry.step_number is not None
+      ]
 
 
 @pytest.mark.parametrize('grant', [False, True])
@@ -1190,61 +1193,15 @@ def test_operator_refuses_a_native_workspace_predating_format_two(operator_runti
 
 @contextlib.contextmanager
 def recording_server(store):
-  import socket
-  from concurrent.futures import Future
+  from bro.trails.server.loopback_test_helper import serve_store
 
-  from aiohttp import web
-
-  from bro.trails.server.auth import TokenTable
-  from bro.trails.server.server import create_app
-
-  ready = Future()
-
-  def serve():
-    with contextlib.ExitStack() as lifetime:
-      loop = asyncio.new_event_loop()
-      lifetime.callback(loop.close)
-      asyncio.set_event_loop(loop)
-      listener = lifetime.enter_context(socket.socket())
-      listener.bind(('127.0.0.1', 0))
-      listener.listen()
-      runner = web.AppRunner(
-        create_app(
-          store,
-          TokenTable.from_config(
-            {'tokens': {'record-only': {'token': 'record-only', 'permissions': ['write']}}}
-          ),
-        )
-      )
-      try:
-        loop.run_until_complete(runner.setup())
-        lifetime.callback(lambda: loop.run_until_complete(runner.cleanup()))
-        site = web.SockSite(runner, listener)
-        loop.run_until_complete(site.start())
-        ready.set_result((loop, listener.getsockname()[1]))
-        loop.run_forever()
-      except BaseException as exception:
-        if not ready.done():
-          ready.set_exception(exception)
-        raise
-
-  thread = threading.Thread(target=serve)
-  thread.start()
-  loop = None
-  try:
-    loop, port = ready.result(timeout=10)
-    yield f'http://127.0.0.1:{port}'
-  finally:
-    if loop is not None:
-      loop.call_soon_threadsafe(loop.stop)
-    thread.join(timeout=10)
-    if thread.is_alive():
-      raise RuntimeError('recording server did not stop')
+  with serve_store(store) as url:
+    yield url
 
 
 @pytest.fixture
 def record_only_store(tmp_path):
-  from bro.trails.legacy.local import LocalStore
+  from bro.trails.local import LocalStore
 
   with LocalStore(tmp_path / 'service-store') as store, recording_server(store) as url:
     yield store, url
@@ -1261,7 +1218,7 @@ def test_operator_resume_completes_a_recorder_stopped_before_the_log_ended(
   import subprocess
 
   from bro.native.run_log import read
-  from bro.trails.legacy.local import LocalStore
+  from bro.trails.local import LocalStore
 
   recorded = threading.Event()
 
@@ -1275,7 +1232,7 @@ def test_operator_resume_completes_a_recorder_stopped_before_the_log_ended(
   runtime, environment = operator_runtime
   with SignallingStore(tmp_path / 'store') as store, recording_server(store) as url:
     (Path(environment['BRO_STORE']) / 'creds' / 'trails.cred').write_text(
-      json.dumps({'backend': 'service', 'base_url': url, 'token': 'record-only'})
+      json.dumps({'backend': 'service', 'base_url': url, 'token': 'write'})
     )
     command = [
       str(runtime / 'venv' / 'bin' / 'ride'),
@@ -1344,11 +1301,12 @@ def test_operator_resume_completes_a_recorder_stopped_before_the_log_ended(
     mapping = json.loads((records / 'recording-map.json').read_text())['records']
     assert mapping[path.stem]['trails'][0]['ended']
     assert store.get_trail(previous)['extent'] == len(first.steps)
-    assert store.get_trail(previous)['end']['reason'] == 'ok'
+    end = store.get_trail(previous)['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
     new_path = max((records / 'bro' / 'runs').glob('*.jsonl'))
     current = mapping[new_path.stem]['trails'][0]['id']
-    assert store.get_trail(current)['forked_from'] == {
+    assert store.get_trail(current).get('forked_from') == {
       'trail_id': previous,
-      'step_id': len(first.steps) - 1,
+      'step': len(first.steps) - 1,
       'kind': 'resume',
     }
