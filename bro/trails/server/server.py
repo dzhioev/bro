@@ -515,6 +515,22 @@ async def _handle_relink(request: web.Request, admin: DynamoStore) -> web.Respon
 
 
 @requires(Permission.READ)
+async def _handle_inventory(request: web.Request) -> web.Response:
+  store = request.app[STORE_KEY]
+  if not isinstance(store, DynamoStore):
+    return _error('this trails backend has no inventory surface', 501)
+  try:
+    page = await _dispatch(
+      store.inventory,
+      cursor=request.query.get('cursor'),
+      limit=_parse_limit(request.query.get('limit'), default=100, ceiling=100),
+    )
+  except ValueError as exception:
+    return _error(str(exception), 400)
+  return web.json_response(page)
+
+
+@requires(Permission.READ)
 async def _handle_list_trails(request: web.Request) -> web.Response:
   store = request.app[STORE_KEY]
   try:
@@ -586,6 +602,7 @@ def create_app(
   app.router.add_get(HEALTH_PATH, _handle_health)
   app.router.add_post('/v1/trails', _handle_start_trail)
   app.router.add_get('/v1/trails', _handle_list_trails)
+  app.router.add_get('/v1/inventory', _handle_inventory)
   app.router.add_get('/v1/trails/{trail_id}', _handle_get_trail)
   app.router.add_patch('/v1/trails/{trail_id}', _handle_set_subject)
   app.router.add_post('/v1/trails/{trail_id}/records', _handle_append_records)

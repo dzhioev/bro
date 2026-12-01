@@ -1033,6 +1033,24 @@ class DynamoStore(TrailsStore):
   def close(self) -> None:
     self._executor.shutdown()
 
+  def inventory(self, *, cursor: Optional[str], limit: int) -> dict:
+    if cursor == '':
+      raise ValueError('inventory cursor must not be empty')
+    arguments: dict[str, Any] = {
+      'TableName': self._trails_table,
+      'ProjectionExpression': 'id',
+      'ConsistentRead': True,
+      'Limit': limit,
+    }
+    if cursor is not None:
+      arguments['ExclusiveStartKey'] = _ddb_item({'id': cursor})
+    page = self._dynamo.scan(**arguments)
+    last = page.get('LastEvaluatedKey')
+    return {
+      'ids': [_from_ddb(item['id']) for item in page['Items']],
+      'next': _from_ddb(last['id']) if last is not None else None,
+    }
+
   def list_trails(
     self,
     *,
