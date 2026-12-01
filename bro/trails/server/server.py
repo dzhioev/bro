@@ -33,6 +33,7 @@ from bro.trails.legacy.store import (
   TransientUnavailable,
   configured_store,
 )
+from bro.trails.server import v2
 from bro.trails.server.auth import (
   Permission,
   TokenTable,
@@ -43,6 +44,7 @@ from bro.trails.server.auth import (
 )
 from bro.trails.server.dynamo import BodyTooLarge, DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
+from bro.trails.store import TrailsStore as TrailsStoreV2
 
 __cli_name__ = 'trails-server'
 
@@ -574,6 +576,7 @@ def create_app(
   tokens: Optional[TokenTable],
   *,
   admin: Optional[DynamoStore] = None,
+  v2_store: TrailsStoreV2 | None = None,
   sweep_interval_seconds: Optional[float] = None,
 ) -> web.Application:
   if admin is not None and admin is not store:
@@ -620,6 +623,9 @@ def create_app(
     await _dispatch(store.close)
 
   app.on_cleanup.append(_close_store)
+  if v2_store is not None:
+    v2.mount(app, v2_store)
+    app.on_cleanup.append(v2.close_store)
   return app
 
 

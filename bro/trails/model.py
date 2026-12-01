@@ -196,8 +196,12 @@ def is_sha256(value: object) -> bool:
 
 
 def canonical_json_bytes(value: Any) -> bytes:
+  return _json_bytes(value, sort_keys=True)
+
+
+def _json_bytes(value: Any, *, sort_keys: bool) -> bytes:
   return json.dumps(
-    value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False
+    value, ensure_ascii=False, sort_keys=sort_keys, separators=(',', ':'), allow_nan=False
   ).encode('utf-8')
 
 
@@ -212,7 +216,7 @@ def record_sha256(record: str) -> str:
 
 def tools_sha256(tools: list) -> str:
   _require(isinstance(tools, list), 'tool list must be an array')
-  return hashlib.sha256(_canonical_request_bytes(tools, 'tool list')).hexdigest()
+  return hashlib.sha256(request_json_bytes(tools, 'tool list', sort_keys=True)).hexdigest()
 
 
 class TrailDigest:
@@ -347,10 +351,10 @@ def _ordinal(value: object) -> bool:
   return type(value) is int and value >= 0
 
 
-def _canonical_request_bytes(value: Any, name: str) -> bytes:
+def request_json_bytes(value: Any, name: str, *, sort_keys: bool = False) -> bytes:
   try:
     _validate_json_value(value)
-    return canonical_json_bytes(value)
+    return _json_bytes(value, sort_keys=sort_keys)
   except (TypeError, ValueError, RecursionError) as error:
     raise InvalidRequest(f'{name} must be utf-8 json') from error
 
@@ -390,7 +394,7 @@ def _validate_declared(document: dict, *, starting: bool) -> None:
       _require(_ordinal(pointer.get('step')), 'summoned_by requires a non-negative step')
       _require(_nonempty(pointer.get('call_id')), 'summoned_by requires a non-empty call_id')
   _validate_run(document['run'], starting=starting)
-  _canonical_request_bytes(
+  request_json_bytes(
     {key: document[key] for key in Declared.__annotations__ if key in document}, 'declared members'
   )
 
@@ -440,7 +444,7 @@ def _validate_end(value: object) -> End:
   _require(end['reason'] in get_args(EndReason), 'invalid end reason')
   if 'detail' in end or end['reason'] != 'ok':
     _require(_nonempty(end.get('detail')), 'end detail must be non-empty text')
-    _canonical_request_bytes(end['detail'], 'end detail')
+    request_json_bytes(end['detail'], 'end detail')
   return cast(End, end)
 
 
