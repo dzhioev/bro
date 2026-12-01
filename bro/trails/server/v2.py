@@ -68,6 +68,7 @@ def mount(
     app.router.add_post('/v2/admin/cutover', _cutover)
     app.router.add_post('/v2/admin/cutover/undo', _undo_cutover)
     app.router.add_post('/v2/admin/reset', _reset)
+    app.router.add_post('/v2/admin/complete', _complete)
 
 
 async def _close_transition_worker(app: web.Application) -> None:
@@ -459,3 +460,9 @@ async def _reset(request: web.Request) -> web.StreamResponse:
   return await _long_answer(
     request, request.app[TRANSITION_KEY].reset, executor=request.app[_TRANSITION_WORKER]
   )
+
+
+@requires(Permission.ADMIN)
+async def _complete(request: web.Request) -> web.StreamResponse:
+  await _payload(request, allow_empty=True)
+  return await _long_answer(request, request.app[TRANSITION_KEY].complete)

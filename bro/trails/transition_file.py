@@ -22,6 +22,14 @@ class TransitionState(TypedDict):
   final: bool
 
 
+class Completion(TransitionState):
+  pointers_resolved: int
+  pointers_dropped: int
+  pointers_pending: int
+  versions_declared: int
+  versions_pending: int
+
+
 def _validate(document: object) -> TransitionFile:
   if not isinstance(document, dict) or document.keys() != {'starts', 'pointers'}:
     raise InvalidRequest('transition file must contain starts and pointers')
