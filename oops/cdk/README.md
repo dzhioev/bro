@@ -23,5 +23,15 @@ A private source needs a GitHub identity:
 `connection_name` has the stack create a connection, `connection_arn` points the project at one that already exists, and neither leaves a public source unauthenticated.
 The project names its connection through the source's `Auth` block rather than through a CodeBuild source credential, which is a single default per account and region and so cannot serve two image-build stacks.
 
-`TrailsServerStack` owns the retained DynamoDB tables and S3 spillover bucket, the store-config parameter, the Fargate service, ALB rule, and DNS record.
-Its DynamoDB table, key, and index declarations come from `bro.trails.server.dynamo`.
+`TrailsServerStack` owns the Aurora PostgreSQL writer and standby, the retained DynamoDB tables and S3 spillover bucket, and the Fargate service, ALB rule, and DNS record.
+Aurora takes connections only from the service security group;
+tasks authenticate to the writer with IAM and verify its TLS certificate.
+Automated backups provide point-in-time recovery, and the AWS Backup plan stores weekly and monthly snapshots in a retained vault.
+The backup selection waits for ECS to stabilize, so a failed first rollout can roll back its new vault without orphaning it.
+Restore to a new cluster when recovering a snapshot.
+
+The service waits for the role bootstrap and the transition tables before starting tasks.
+The bootstrap uses the generated master credential through the Data API and probes the master's login after granting IAM authentication to the server role.
+The transition resource retains its physical id on updates and drops its tables only on removal.
+The PostgreSQL store configuration nests the DynamoDB configuration until cutover and retirement;
+the standalone legacy parameter remains available to the previous image for deployment rollback.

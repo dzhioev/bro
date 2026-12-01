@@ -94,7 +94,7 @@ class PostgresCluster:
 
 
 @contextmanager
-def cluster() -> Iterator[PostgresCluster]:
+def cluster(*, auth_rules: tuple[str, ...] = ()) -> Iterator[PostgresCluster]:
   if os.geteuid() == 0:
     raise PostgresUnavailable('postgres tests require a non-root user')
   binaries = _binaries()
@@ -119,6 +119,9 @@ def cluster() -> Iterator[PostgresCluster]:
         '--encoding=UTF8',
         '--no-locale',
       )
+      if auth_rules:
+        hba = data / 'pg_hba.conf'
+        hba.write_text('\n'.join((*auth_rules, hba.read_text())))
       _run(*control, '-l', server_log, '-o', f"-h '' -k {root} -c fsync=off", 'start')
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
       output = error.stdout if isinstance(error, subprocess.CalledProcessError) else str(error)

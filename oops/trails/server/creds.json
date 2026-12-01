@@ -1,6 +1,6 @@
 {
   "sources": {
-    "trails": {"type": "ssm", "parameter": "/trails/store-config"},
+    "trails": {"type": "ssm", "parameter": "/trails/postgres-store-config"},
     "trails_tokens": {"type": "ssm", "parameter": "/trails/tokens"}
   }
 }

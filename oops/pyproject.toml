@@ -45,3 +45,7 @@ wheel-exclude = [
   "**/AGENTS.md",
   "**/*.egg-info",
 ]
+
+[tool.deptry.per_rule_ignores]
+# The checkout's trails provisioning script runs in the trails-server environment.
+DEP003 = ["psycopg"]

@@ -17,8 +17,9 @@ The root repository owns formatting, lint, typing, packaging policy, and the tes
 - `bro/oops/infra/buildspec.yml` — consumer-configured CodeBuild image-build pattern
 - `bro/oops/infra/server_base/` — local-only base image for Python services
 - `trails/server/` — trails image, self-contained credential store with typed SSM annotations under `creds.json` `sources`, deployment, plan, bootstrap, local-run, and verification scripts
-  `entries.json` declares the formats and wire decode sides served by the image; staging builds their providers from this workspace, or from the framework revision in a consumer's lock.
-  The image checks every entry before listening, and `verify_image.sh` exercises recording and projection from `image_cases.json`, plus startup with a declared distribution removed.
+  `entries.json` declares the projectors, legacy formats, and wire decoders served by the image;
+  staging builds their providers from this workspace or from the framework revision in a consumer's lock.
+  `verify_image.sh` provisions a PostgreSQL container, exercises both wires around a CLI-driven cutover, and checks that a missing projector prevents startup.
   Run the image check on the host, through the `docker` gate stage.
 - `image_build.sh` — the trails target used by the shared CodeBuild buildspec
 - `deploy_targets.py` — this repository's trails-server operations declaration

@@ -11,12 +11,13 @@ from bro.base import credentials
 from bro.base.spawn import console_script
 from bro.llm import wires
 from bro.oops.wheel_staging import entry_providers, wheel_packages, workspace_projects
+from bro.trails import projectors
 from bro.trails.legacy import backends
 from bro.trails.legacy.local import LocalStore
 from bro.trails.server.auth import TokenTable
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.server import create_app
-from oops.trails.server.verify_routes import verify
+from oops.trails.server.verify_routes import verify_legacy
 
 _PROJECT = Path(__file__).resolve().parents[2]
 _SERVER = _PROJECT / 'trails' / 'server'
@@ -44,7 +45,7 @@ def test_trails_image_uses_the_shared_base_framework_wheel_and_store():
 
   assert 'FROM bro-server-base\n' in dockerfile
   assert 'COPY build/bro-wheel/*.whl' in dockerfile
-  assert '"bro[trails-server]" "$@"' in dockerfile
+  assert '"bro[trails-server,aws]" "$@"' in dockerfile
   assert 'COPY oops/trails/server/entries.json /app/entries.json' in dockerfile
   assert '"--entries", "/app/entries.json"' in dockerfile
   assert 'ENV BRO_STORE=/app/.configs\n' in dockerfile
@@ -56,7 +57,7 @@ def test_deployed_store_resolves_store_and_tokens_from_ssm():
 
   assert config == {
     'sources': {
-      'trails': {'type': 'ssm', 'parameter': '/trails/store-config'},
+      'trails': {'type': 'ssm', 'parameter': '/trails/postgres-store-config'},
       'trails_tokens': {'type': 'ssm', 'parameter': '/trails/tokens'},
     }
   }
@@ -172,8 +173,12 @@ def test_repository_cdk_app_runs_in_the_environment_of_the_project_shipping_the_
   assert (project / 'bro' / 'oops' / 'cdk' / 'app.py').is_file()
 
 
-def test_image_declares_every_workspace_format_and_non_diagnostic_wire():
-  served_groups = {backends.ENTRY_POINT_GROUP, wires.ENTRY_POINT_GROUP}
+def test_image_declares_every_projector_format_and_non_diagnostic_wire():
+  served_groups = {
+    projectors.ENTRY_POINT_GROUP,
+    backends.ENTRY_POINT_GROUP,
+    wires.ENTRY_POINT_GROUP,
+  }
   registered = {
     (entry.group, entry.name)
     for entry in entry_providers(workspace_projects(_PROJECT.parent))
@@ -200,5 +205,8 @@ async def test_image_fixtures_record_and_project_through_the_server(aiohttp_serv
   with LocalStore(tmp_path) as store:
     server = await aiohttp_server(create_app(store, tokens))
     await asyncio.to_thread(
-      verify, str(server.make_url('/')).rstrip('/'), 'fixture-token', _SERVER / 'image_cases.json'
+      verify_legacy,
+      str(server.make_url('/')).rstrip('/'),
+      'fixture-token',
+      _SERVER / 'image_cases.json',
     )

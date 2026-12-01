@@ -21,12 +21,19 @@ from aws_cdk import (
 )
 from constructs import Construct
 
+from bro.oops.cdk.database_statements import DatabaseStatements
 from bro.oops.cdk.platform import PlatformHandles
+from bro.oops.cdk.trails_postgres import TrailsPostgres
 from bro.oops.config import InfrastructureConfig
+from bro.oops.postgres_bootstrap import bootstrap_statements
 from bro.trails.server import dynamo as trails_dynamo
+from bro.trails.transition_schema import CREATE_TRANSITION, DROP_TRANSITION
 
 CONTAINER_PORT = 8004
-STORE_CONFIG_PARAMETER = '/trails/store-config'
+LEGACY_STORE_CONFIG_PARAMETER = '/trails/store-config'
+STORE_CONFIG_PARAMETER = '/trails/postgres-store-config'
+_DATABASE = 'trails'
+_SERVER_ROLE = 'trails_server'
 TOKENS_PARAMETER = '/trails/tokens'
 PLACEHOLDER_DIGEST = 'sha256:' + '0' * 64
 
@@ -130,20 +137,19 @@ class TrailsServerStack(Stack):
       removal_policy=RemovalPolicy.RETAIN,
     )
 
-    store_config = ssm.StringParameter(
+    legacy_config = {
+      'backend': 'dynamo',
+      'trails_table': trails_dynamo.TRAILS_TABLE.name,
+      'steps_table': trails_dynamo.STEPS_TABLE.name,
+      'uuid_index': trails_dynamo.UUID_INDEX,
+      'bucket': spillover_bucket.bucket_name,
+      'region': infrastructure_config.region,
+    }
+    legacy_parameter = ssm.StringParameter(
       self,
       'TrailsStoreConfig',
-      parameter_name=STORE_CONFIG_PARAMETER,
-      string_value=self.to_json_string(
-        {
-          'backend': 'dynamo',
-          'trails_table': trails_dynamo.TRAILS_TABLE.name,
-          'steps_table': trails_dynamo.STEPS_TABLE.name,
-          'uuid_index': trails_dynamo.UUID_INDEX,
-          'bucket': spillover_bucket.bucket_name,
-          'region': infrastructure_config.region,
-        }
-      ),
+      parameter_name=LEGACY_STORE_CONFIG_PARAMETER,
+      string_value=self.to_json_string(legacy_config),
     )
 
     execution_role = iam.Role(
@@ -165,7 +171,7 @@ class TrailsServerStack(Stack):
     trails_table.grant_read_write_data(task_role)
     steps_table.grant_read_write_data(task_role)
     spillover_bucket.grant_read_write(task_role)
-    store_config.grant_read(task_role)
+    legacy_parameter.grant_read(task_role)
     ssm.StringParameter.from_secure_string_parameter_attributes(
       self,
       'TrailsTokens',
@@ -214,7 +220,49 @@ class TrailsServerStack(Stack):
       service_name=config.service_name,
       circuit_breaker=ecs.DeploymentCircuitBreaker(enable=True, rollback=True),
     )
-    service.node.add_dependency(store_config)
+    service_resource = service.node.default_child
+    assert isinstance(service_resource, ecs.CfnService)
+    database = TrailsPostgres(self, 'TrailsPostgres', platform.vpc, service, _DATABASE)
+    postgres = database.cluster
+    postgres.grant_connect(task_role, _SERVER_ROLE).apply_before(service_resource)
+    statements = DatabaseStatements(self, 'PostgresStatements', postgres, _DATABASE)
+    bootstrap = statements.resource(
+      self, 'PostgresRole', apply=(*bootstrap_statements(_SERVER_ROLE), 'SELECT 1')
+    )
+    transition = statements.resource(
+      self,
+      'TransitionTables',
+      apply=(
+        *CREATE_TRANSITION,
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON public.transition, '
+        f'public.transition_starts, public.transition_pointers TO "{_SERVER_ROLE}"',
+      ),
+      remove=DROP_TRANSITION,
+    )
+    transition.node.add_dependency(bootstrap)
+    store_parameter = ssm.StringParameter(
+      self,
+      'TrailsPostgresStoreConfig',
+      parameter_name=STORE_CONFIG_PARAMETER,
+      string_value=self.to_json_string(
+        {
+          'backend': 'postgres',
+          'connection': {
+            'host': postgres.cluster_endpoint.hostname,
+            'port': postgres.cluster_endpoint.port,
+            'dbname': _DATABASE,
+            'user': _SERVER_ROLE,
+            'sslmode': 'verify-full',
+          },
+          'iam_region': self.region,
+          'legacy': legacy_config,
+        }
+      ),
+    )
+    store_parameter.grant_read(task_role).apply_before(service_resource)
+    service.node.add_dependency(legacy_parameter)
+    service_resource.node.add_dependency(database.ingress, store_parameter, bootstrap, transition)
+    database.backup_selection.node.add_dependency(service_resource)
 
     target_group = elbv2.ApplicationTargetGroup(
       self,
