@@ -22,7 +22,9 @@ Build the wheel with `uv build` from this directory rather than `uv build --pack
 - `bro/oops/cdk/platform.py` — shared VPC, ECS cluster, ALB, certificate, and hosted-zone platform plus the lookup handles service stacks consume
 - `bro/oops/cdk/ecr.py` — parameterized ECR repository stack
 - `bro/oops/cdk/image_build.py` — parameterized CodeBuild image-build stack
-- `bro/oops/cdk/trails.py` — retained trails storage and lookup-based Fargate service stack
+- `bro/oops/cdk/trails.py` — lookup-based Fargate service and its legacy and PostgreSQL configuration
+- `bro/oops/cdk/trails_postgres.py` — retained Aurora cluster, service ingress and backups
+- `bro/oops/cdk/database_statements.py` — Data API custom resources whose update and removal statements travel with the CloudFormation resource
 - `bro/oops/cdk/app.py` — testable assembly for the repository, image-build, and trails stacks
 - `deployment/app.py` — this repository's CDK entry point;
   its `cdk.json` runs it through `uv run`, which resolves this project and so synthesizes in `.venv`
