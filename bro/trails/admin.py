@@ -7,7 +7,8 @@ from typing import Any, Optional
 
 import bro.base.args as base_args
 from bro.base import log
-from bro.trails.legacy import transfer
+from bro.trails.legacy import snapshot, transfer
+from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import (
   InvalidRequest,
   PermissionDenied,
@@ -23,6 +24,14 @@ __cli_name__ = 'trails'
 def _command_export(client: TrailsStore, args: dict[str, Any]) -> int:
   for imported in transfer.export_trails(client, args['trail_ids'], Path(args['output'])):
     print(f'{imported["trail_id"]}: {imported["extent"]} steps')
+  return 0
+
+
+def _command_snapshot(client: TrailsStore, args: dict[str, Any]) -> int:
+  if not isinstance(client, NetworkStore):
+    raise base_args.CLIError('snapshot requires a trails service credential')
+  count = snapshot.snapshot(client, Path(args['output']), jobs=args['jobs'])
+  print(f'{count} trails in the snapshot')
   return 0
 
 
@@ -77,6 +86,14 @@ def main(argv: list[str]) -> Optional[int]:
   )
   export_parser.add_argument('trail_ids', nargs='+', help='trail ids to export')
   export_parser.set_handler(lambda **args: _dispatch(_command_export, args))
+
+  snapshot_parser = subparsers.add_parser('snapshot', help='copy the legacy service inventory')
+  snapshot_parser.add_argument('--all', action='store_true', required=True, help='copy every trail')
+  snapshot_parser.add_argument('-o', '--output', required=True, help='snapshot directory')
+  snapshot_parser.add_argument(
+    '--jobs', type=int, default=1, help='number of concurrent trail copies'
+  )
+  snapshot_parser.set_handler(lambda **args: _dispatch(_command_snapshot, args))
 
   import_parser = subparsers.add_parser(
     'import', help='import every trail a local store layout holds'
