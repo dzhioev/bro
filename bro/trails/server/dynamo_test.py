@@ -1,16 +1,20 @@
+import asyncio
 import json
 import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import Optional
 
 import boto3
 import pytest
 from moto import mock_aws
 
+from bro.base.args import CLIError
 from bro.base.lulid import lulid
+from bro.trails import admin
 from bro.trails.legacy import backends, formats, model
 from bro.trails.legacy.contract_test import TestNamedStarts as NamedStartContract
 from bro.trails.legacy.local import LocalStore
@@ -21,6 +25,7 @@ from bro.trails.legacy.model import (
   payload_sha256,
   tools_sha256,
 )
+from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import (
   AppendConflict,
   ToolNotFound,
@@ -30,6 +35,8 @@ from bro.trails.legacy.store import (
   TransientUnavailable,
 )
 from bro.trails.server import dynamo as dynamo_store, dynamo_types
+from bro.trails.server.auth import TokenTable
+from bro.trails.server.server import create_app
 
 # moto validates the region against the real partition, so the fixture names one
 _REGION = 'eu-west-1'
@@ -140,11 +147,16 @@ class Tables:
   def __init__(self, dynamo):
     self._dynamo = dynamo
     self.queries: list[dict] = []
+    self.scans: list[dict] = []
     self.headers = _Items(dynamo, _TRAILS_TABLE, ('id',))
     self.steps = _Items(dynamo, _STEPS_TABLE, ('trail_id', 'step_id'))
     dynamo.meta.events.register(
       'provide-client-params.dynamodb.Query',
       lambda params, **_: self.queries.append(params),
+    )
+    dynamo.meta.events.register(
+      'provide-client-params.dynamodb.Scan',
+      lambda params, **_: self.scans.append(params),
     )
 
   @contextmanager
@@ -1462,3 +1474,222 @@ def test_named_start_preserves_unexplained_cancellation(components, monkeypatch,
   with pytest.raises(type(failure)) as canceled:
     store.start_trail(request)
   assert canceled.value is failure
+
+
+@pytest.fixture
+def snapshot_server(aiohttp_client, components):
+  store, _, _ = components
+  tokens = TokenTable.from_config(
+    {
+      'tokens': {
+        'recorder': {'token': 'recorder', 'permissions': ['write']},
+        'reader': {'token': 'reader', 'permissions': ['read']},
+      }
+    }
+  )
+  return aiohttp_client(create_app(store, tokens))
+
+
+def _snapshot_network(client, token: str) -> NetworkStore:
+  return NetworkStore(str(client.make_url('/')), token)
+
+
+async def _run_snapshot(client, root: Path, monkeypatch) -> None:
+  monkeypatch.setattr(admin, 'default_store', lambda: _snapshot_network(client, 'reader'))
+  status = await asyncio.to_thread(
+    admin.main, ['trails', 'snapshot', '--all', '-o', str(root), '--jobs', '2']
+  )
+  assert status == 0
+
+
+def _snapshot_rows(directory: Path) -> list[dict]:
+  with (directory / 'steps.jsonl').open(encoding='utf-8') as stream:
+    return [json.loads(line) for line in stream]
+
+
+@pytest.mark.asyncio
+async def test_inventory_pages_the_base_table_under_read_permission(snapshot_server, components):
+  store, dynamo, _ = components
+  expected = {_start_bro(store), _start_bro(store)}
+  client = await snapshot_server
+  denied = await client.get('/v1/inventory', headers={'Authorization': 'Bearer recorder'})
+  assert denied.status == 403
+
+  found = set()
+  cursor = None
+  reader = _snapshot_network(client, 'reader')
+  with reader:
+    for _ in range(len(expected) + 1):
+      page = await asyncio.to_thread(reader.inventory, cursor=cursor, limit=1)
+      assert len(page['ids']) <= 1
+      assert found.isdisjoint(page['ids'])
+      found.update(page['ids'])
+      cursor = page['next']
+      if cursor is None:
+        break
+    else:
+      pytest.fail('inventory did not reach its last page')
+
+  assert found == expected
+  assert dynamo.scans
+  assert all(scan['ConsistentRead'] is True and 'IndexName' not in scan for scan in dynamo.scans)
+
+
+@pytest.mark.asyncio
+async def test_snapshot_copies_all_served_trails_including_one_absent_from_listing(
+  snapshot_server, components, tmp_path, monkeypatch
+):
+  _, dynamo, _ = components
+  client = await snapshot_server
+  tool_list = [{'type': 'function', 'name': 'read', 'description': 'read a résumé'}]
+  digest = tools_sha256(tool_list)
+  large = 'ü' * (dynamo_store.SPILLOVER_THRESHOLD_BYTES + 1)
+  with _snapshot_network(client, 'recorder') as recorder:
+    listed = (await asyncio.to_thread(recorder.start_trail, _bro_start_request()))['id']
+    hidden = (await asyncio.to_thread(recorder.start_trail, _bro_start_request()))['id']
+    await asyncio.to_thread(
+      recorder.append_records,
+      hidden,
+      1,
+      [{'kind': 'tool_result', 'body': large, 'tools_sha256': digest}],
+      tools={digest: tool_list},
+    )
+  with dynamo.editing_header(hidden) as header:
+    del header[dynamo_store.GSI_PK_ATTRIBUTE]
+    header['end'] = {'reason': 'lost', 'at': header['started_at']}
+  root = tmp_path / 'snapshot'
+  auth = {'Authorization': 'Bearer reader'}
+  with _snapshot_network(client, 'reader') as reader:
+    listing = await asyncio.to_thread(reader.list_trails)
+  assert {trail['id'] for trail in listing['trails']} == {listed}
+
+  await _run_snapshot(client, root, monkeypatch)
+
+  assert json.loads((root / 'inventory.json').read_bytes()) == sorted([listed, hidden])
+  for trail_id in (listed, hidden):
+    directory = root / 'trails' / trail_id
+    response = await client.get(f'/v1/trails/{trail_id}', headers=auth)
+    assert (directory / 'header.json').read_bytes() == await response.read()
+    response = await client.get(f'/v1/trails/{trail_id}/steps', headers=auth)
+    assert _snapshot_rows(directory) == (await response.json())['steps']
+  assert _snapshot_rows(root / 'trails' / hidden)[1]['body'] == large
+  assert 'body_s3' in dynamo.steps[(hidden, 1)]
+  with LocalStore(root) as local:
+    assert local.get_tool(digest) == tool_list
+
+
+@pytest.mark.asyncio
+async def test_snapshot_rerun_copies_growth_and_removes_a_deleted_trail(
+  snapshot_server, components, tmp_path, monkeypatch
+):
+  store, dynamo, _ = components
+  growing = _start_bro(store)
+  unchanged = _start_bro(store)
+  deleted = _start_bro(store)
+  root = tmp_path / 'snapshot'
+  client = await snapshot_server
+  await _run_snapshot(client, root, monkeypatch)
+  store.append_records(growing, 1, [{'kind': 'user_input', 'body': 'new row'}])
+  store.delete_trail(deleted)
+  dynamo.queries.clear()
+
+  await _run_snapshot(client, root, monkeypatch)
+
+  assert json.loads((root / 'inventory.json').read_bytes()) == sorted([growing, unchanged])
+  assert not (root / 'trails' / deleted).exists()
+  assert [row['body'] for row in _snapshot_rows(root / 'trails' / growing)] == ['prompt', 'new row']
+  assert dynamo.queries
+  assert all(
+    query['ExpressionAttributeValues'][':trail_id'] == dynamo_types.ddb(growing)
+    for query in dynamo.queries
+  )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_rerun_compares_the_header_bytes(
+  snapshot_server, components, tmp_path, monkeypatch
+):
+  store, dynamo, _ = components
+  trail_id = _start_bro(store)
+  root = tmp_path / 'snapshot'
+  client = await snapshot_server
+  await _run_snapshot(client, root, monkeypatch)
+  header = root / 'trails' / trail_id / 'header.json'
+  served = header.read_bytes()
+  header.write_bytes(served + b'\n')
+  dynamo.queries.clear()
+
+  await _run_snapshot(client, root, monkeypatch)
+
+  assert dynamo.queries
+  assert header.read_bytes() == served
+
+
+@pytest.mark.asyncio
+async def test_snapshot_refuses_a_trail_with_fewer_rows_than_its_header_counts(
+  snapshot_server, components, tmp_path, monkeypatch
+):
+  store, dynamo, _ = components
+  trail_id = _start_bro(store)
+  with dynamo.editing_header(trail_id) as header:
+    header['extent'] += 1
+  root = tmp_path / 'snapshot'
+  client = await snapshot_server
+
+  with pytest.raises(CLIError, match=f'trail {trail_id}: expected 2 rows, found 1'):
+    await _run_snapshot(client, root, monkeypatch)
+
+  assert not (root / 'inventory.json').exists()
+  assert not (root / 'trails' / trail_id / 'header.json').exists()
+
+  with dynamo.editing_header(trail_id) as header:
+    header['extent'] -= 1
+  await _run_snapshot(client, root, monkeypatch)
+
+  assert json.loads((root / 'inventory.json').read_bytes()) == [trail_id]
+  assert [row['body'] for row in _snapshot_rows(root / 'trails' / trail_id)] == ['prompt']
+
+
+@pytest.mark.asyncio
+async def test_snapshot_refuses_to_prune_an_existing_local_store(
+  snapshot_server, tmp_path, monkeypatch
+):
+  client = await snapshot_server
+  with LocalStore(tmp_path) as local:
+    trail_id = local.start_trail(_bro_start_request())['id']
+    header_path = tmp_path / 'trails' / trail_id / 'header.json'
+    original = header_path.read_bytes()
+
+    with pytest.raises(CLIError, match='snapshot destination is not empty'):
+      await _run_snapshot(client, tmp_path, monkeypatch)
+
+    assert header_path.read_bytes() == original
+    assert local.get_steps(trail_id)['steps'][0]['body'] == 'prompt'
+  assert not (tmp_path / 'inventory.json').exists()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_pages_only_the_extent_of_the_served_header(
+  snapshot_server, components, tmp_path, monkeypatch
+):
+  store, _, _ = components
+  trail_id = _start_bro(store)
+  client = await snapshot_server
+  served_header = store.get_trail
+  bodies = [f'row {ordinal}' for ordinal in range(1, 125)]
+  store.append_records(trail_id, 1, [{'kind': 'user_input', 'body': body} for body in bodies])
+
+  def header_then_append(trail_id: str) -> dict:
+    header = served_header(trail_id)
+    store.append_records(trail_id, header['extent'], [{'kind': 'user_input', 'body': 'too late'}])
+    return header
+
+  monkeypatch.setattr(store, 'get_trail', header_then_append)
+  root = tmp_path / 'snapshot'
+  await _run_snapshot(client, root, monkeypatch)
+
+  directory = root / 'trails' / trail_id
+  header = json.loads((directory / 'header.json').read_bytes())
+  assert header['extent'] == len(bodies) + 1
+  assert [row['body'] for row in _snapshot_rows(directory)] == ['prompt', *bodies]
+  assert served_header(trail_id)['extent'] == header['extent'] + 1
