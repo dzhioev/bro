@@ -64,7 +64,8 @@ The CDK stacks built from this configuration ship separately, as `bro-oops-cdk` 
 
 The repository app is `cdk/deployment/app.py`, which synthesizes in the `bro-oops-cdk` project's own environment, and `trails/server/deploy.sh` deploys its stacks in dependency order.
 A managed session running the trails rollout scripts needs `infra` granted at launch.
-`trails/server/bootstrap.sh` creates the runtime token parameter, `run_local.sh` serves a local store, `verify_image.sh` smoke-tests the image, and `verify.sh` monitors the ECS rollout before probing health.
+`trails/server/bootstrap.sh` creates the runtime token parameter.
+`verify_image.sh` smoke-tests the dual-store image, and `verify.sh` waits for the ECS rollout before probing health and an authenticated `/v2` read.
 `plan.sh` diffs the stack roster `deployment_config.sh` declares
 — the one `deploy.sh` rolls, in the two groups the image build sits between.
 `cdk_diff` reports an unsafe plan for a resource the deploy would replace, destroy or orphan,
@@ -76,6 +77,12 @@ The CLI's rendered text puts a logical id and an impact in the same field, so a 
 The image uses the shared `bro-server-base`, and `image_build.sh` stages the framework wheels through `deploy_lib.sh` before pushing both commit and latest tags.
 Its baked `trails/server/creds.json` is a self-contained store config whose `sources` map annotates the `trails` and `trails_tokens` SSM names;
 the image therefore ships the store shape beside the framework version that reads it (`bro/reference/ride.md`, "Session permissions and credentials").
+
+The hosted deployment is one way to run the store.
+See [Running your own PostgreSQL store](../bro/trails/AGENTS.md#running-your-own-postgresql-store) for an alternative that does not need AWS.
+To exercise the dual-store configuration locally, set `TRAILS_POSTGRES_DSN` to a disposable database's libpq DSN and run `uv run -q oops/trails/server/run_local.sh --host 127.0.0.1`.
+The script provisions the transition tables and keeps the local legacy store in a temporary directory;
+use a fresh database for a fresh cutover.
 
 ## Development
 

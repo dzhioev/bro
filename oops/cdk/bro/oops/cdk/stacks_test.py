@@ -1,16 +1,21 @@
 import json
+from pathlib import Path
+from unittest.mock import Mock, call
 
 import aws_cdk as cdk
 import pytest
 from aws_cdk import assertions, aws_ec2 as ec2
 
 from bro.base import credentials, host_config
+from bro.oops.cdk import database_statements_handler
 from bro.oops.cdk.app import create_app
 from bro.oops.cdk.ecr import RepositoryStack
 from bro.oops.cdk.image_build import ImageBuildStack
 from bro.oops.cdk.platform import HostedZoneReference, PlatformStack
 from bro.oops.cdk.trails import TrailsServerStack
 from bro.oops.config import from_mapping, resolve
+from bro.oops.postgres_bootstrap import bootstrap_statements
+from bro.trails.transition_schema import CREATE_TRANSITION, DROP_TRANSITION
 
 _ACCOUNT = '111111111111'
 _DOMAIN = 'services.example.com'
@@ -234,19 +239,23 @@ def test_image_build_stack_builds_as_an_existing_connection(tmp_path):
   assert resources['ImageBuild30B7C98D']['DependsOn'] == ['ConnectionAccessE5344D3B']
 
 
-def test_trails_stack_preserves_resources_and_schema(tmp_path):
+@pytest.fixture
+def trails_stack(tmp_path):
   config = from_mapping({'delegated_subdomain': _DOMAIN})
   app = cdk.App(outdir=str(tmp_path / 'cdk.out'))
-  stack = TrailsServerStack(
+  return TrailsServerStack(
     app,
     config,
     image_digest=_DIGEST,
     env=cdk.Environment(account=_ACCOUNT, region=config.region),
   )
-  template = assertions.Template.from_stack(stack)
 
-  assert stack.stack_name == 'BroTrailsServerStack'
-  assert set(template.to_json()['Resources']) == {
+
+def test_trails_stack_preserves_resources_and_schema(trails_stack):
+  template = assertions.Template.from_stack(trails_stack)
+
+  assert trails_stack.stack_name == 'BroTrailsServerStack'
+  assert {
     'PlatformLoadBalancerSecurityGrouptoBroTrailsServerStackTrailsServiceSecurityGroup1A4A1C358004D5F2728C',
     'TaskExecutionRole250D2532',
     'TaskExecutionRoleDefaultPolicyA84DD1B0',
@@ -264,7 +273,7 @@ def test_trails_stack_preserves_resources_and_schema(tmp_path):
     'TrailsTaskDeftrailsserverLogGroupCDFF4313',
     'UniversalTrailStepsTableCB25A5EA',
     'UniversalTrailsTableF6632AF7',
-  }
+  } <= set(template.to_json()['Resources'])
   template.has_resource_properties(
     'AWS::DynamoDB::Table',
     {
@@ -290,6 +299,203 @@ def test_trails_stack_preserves_resources_and_schema(tmp_path):
   template.has_resource_properties('AWS::ElasticLoadBalancingV2::ListenerRule', {'Priority': 30})
   template.has_resource_properties('AWS::Route53::RecordSet', {'Name': f'trails.{_DOMAIN}.'})
   assert set(template.to_json()['Outputs']) == {'ServiceURL'}
+
+
+def _only_resource(template, type_name):
+  ((name, resource),) = template.find_resources(type_name).items()
+  return name, resource
+
+
+def test_postgres_cluster_and_backup_are_retained(trails_stack):
+  template = assertions.Template.from_stack(trails_stack)
+  cluster_id, cluster = _only_resource(template, 'AWS::RDS::DBCluster')
+  properties = cluster['Properties']
+  assert cluster['DeletionPolicy'] == cluster['UpdateReplacePolicy'] == 'Retain'
+  assert properties['Engine'] == 'aurora-postgresql'
+  assert properties['EngineVersion'].split('.')[0] == '17'
+  assert properties['BackupRetentionPeriod'] == 7
+  assert properties['DeletionProtection'] is True
+  assert properties['StorageEncrypted'] is True
+  assert properties['EnableIAMDatabaseAuthentication'] is True
+  assert properties['EnableHttpEndpoint'] is True
+
+  instances = list(template.find_resources('AWS::RDS::DBInstance').values())
+  assert len(instances) == 2
+  assert len({instance['Properties']['AvailabilityZone'] for instance in instances}) == 2
+  for instance in instances:
+    assert instance['Properties']['DBClusterIdentifier'] == {'Ref': cluster_id}
+    assert instance['Properties']['DBInstanceClass'] == 'db.serverless'
+    assert instance['Properties']['PubliclyAccessible'] is False
+  assert {instance['Properties']['PromotionTier'] for instance in instances} == {0, 1}
+  assert properties['ServerlessV2ScalingConfiguration'] == {'MinCapacity': 0.5, 'MaxCapacity': 4}
+  template.has_resource_properties(
+    'AWS::RDS::DBClusterParameterGroup', {'Parameters': {'rds.force_ssl': '1'}}
+  )
+
+  service_id, service = _only_resource(template, 'AWS::ECS::Service')
+  network = service['Properties']['NetworkConfiguration']['AwsvpcConfiguration']
+  _, subnet_group = _only_resource(template, 'AWS::RDS::DBSubnetGroup')
+  assert subnet_group['Properties']['SubnetIds'] == network['Subnets']
+  assert len(network['Subnets']) == 2
+  [database_group] = properties['VpcSecurityGroupIds']
+  [service_group] = network['SecurityGroups']
+  assert (
+    'SecurityGroupIngress'
+    not in template.to_json()['Resources'][database_group['Fn::GetAtt'][0]]['Properties']
+  )
+  [(ingress, rule)] = [
+    (name, rule)
+    for name, rule in template.find_resources('AWS::EC2::SecurityGroupIngress').items()
+    if rule['Properties']['GroupId'] == database_group
+  ]
+  assert rule['Properties']['SourceSecurityGroupId'] == service_group
+  assert (
+    rule['Properties']['FromPort'] == rule['Properties']['ToPort'] == properties['Port'] == 5432
+  )
+  assert rule['Properties']['IpProtocol'] == 'tcp'
+  assert ingress in service['DependsOn']
+  assert 'TransitionTables' not in template.to_json()['Resources'][
+    service_group['Fn::GetAtt'][0]
+  ].get('DependsOn', [])
+
+  vault_id, vault = _only_resource(template, 'AWS::Backup::BackupVault')
+  assert vault['DeletionPolicy'] == 'RetainExceptOnCreate'
+  assert vault['UpdateReplacePolicy'] == 'Retain'
+  plan_id, plan = _only_resource(template, 'AWS::Backup::BackupPlan')
+  rules = plan['Properties']['BackupPlan']['BackupPlanRule']
+  assert {rule['ScheduleExpression']: rule['Lifecycle']['DeleteAfterDays'] for rule in rules} == {
+    'cron(0 3 ? * SUN *)': 90,
+    'cron(0 3 1 * ? *)': 365,
+  }
+  assert all(
+    rule['TargetBackupVault'] == {'Fn::GetAtt': [vault_id, 'BackupVaultName']} for rule in rules
+  )
+  _, selection = _only_resource(template, 'AWS::Backup::BackupSelection')
+  assert service_id in selection['DependsOn']
+  assert selection['Properties']['BackupPlanId'] == {'Fn::GetAtt': [plan_id, 'BackupPlanId']}
+  assert selection['Properties']['BackupSelection']['Resources'] == [
+    template.to_json()['Resources']['PostgresRole']['Properties']['ClusterArn']
+  ]
+
+
+def test_store_parameters_and_database_login_reach_the_service(trails_stack):
+  template = assertions.Template.from_stack(trails_stack)
+  cluster_id, cluster = _only_resource(template, 'AWS::RDS::DBCluster')
+  bucket_id, _ = _only_resource(template, 'AWS::S3::Bucket')
+  parameters = template.find_resources('AWS::SSM::Parameter')
+  by_name = {
+    resource['Properties']['Name']: (name, resource['Properties'])
+    for name, resource in parameters.items()
+  }
+  legacy_id, legacy_parameter = by_name['/trails/store-config']
+  store_id, store_parameter = by_name['/trails/postgres-store-config']
+
+  def render(parameter):
+    separator, parts = parameter['Value']['Fn::Join']
+    values = {
+      json.dumps({'Ref': bucket_id}): 'spill.example.net',
+      json.dumps({'Fn::GetAtt': [cluster_id, 'Endpoint.Address']}): 'writer.example.net',
+      json.dumps({'Fn::GetAtt': [cluster_id, 'Endpoint.Port']}): str(cluster['Properties']['Port']),
+    }
+    return json.loads(
+      separator.join(part if isinstance(part, str) else values[json.dumps(part)] for part in parts)
+    )
+
+  legacy = render(legacy_parameter)
+  store = render(store_parameter)
+  assert legacy == {
+    'backend': 'dynamo',
+    'trails_table': 'trails-v2',
+    'steps_table': 'trail_steps_v2',
+    'uuid_index': 'uuid-index',
+    'bucket': 'spill.example.net',
+    'region': trails_stack.region,
+  }
+  assert store['legacy'] == legacy
+  assert store['backend'] == 'postgres'
+  assert store['iam_region'] == trails_stack.region
+  connection = store['connection']
+  assert connection == {
+    'host': 'writer.example.net',
+    'port': cluster['Properties']['Port'],
+    'dbname': cluster['Properties']['DatabaseName'],
+    'user': 'trails_server',
+    'sslmode': 'verify-full',
+  }
+  policies = template.to_json()['Resources']['TaskRoleDefaultPolicy07FC53DE']['Properties'][
+    'PolicyDocument'
+  ]['Statement']
+  [connect] = [policy for policy in policies if policy['Action'] == 'rds-db:connect']
+  assert {'Fn::GetAtt': [cluster_id, 'DBClusterResourceId']} in connect['Resource']['Fn::Join'][1]
+  assert connect['Resource']['Fn::Join'][1][-1] == f'/{connection["user"]}'
+  assert not any('secretsmanager' in str(policy['Action']) for policy in policies)
+  _, service = _only_resource(template, 'AWS::ECS::Service')
+  assert {legacy_id, store_id, 'PostgresRole', 'TransitionTables'} <= set(service['DependsOn'])
+
+
+def test_stack_runs_provisioning_with_the_master_and_drops_only_on_removal(
+  trails_stack, monkeypatch
+):
+  template = assertions.Template.from_stack(trails_stack)
+  bootstrap, transition = (
+    template.find_resources('Custom::DatabaseStatements')[name]
+    for name in ('PostgresRole', 'TransitionTables')
+  )
+  assert 'PostgresRole' in transition['DependsOn']
+  assert set(template.find_resources('AWS::RDS::DBInstance')) <= set(bootstrap['DependsOn'])
+  secret_id, secret = _only_resource(template, 'AWS::SecretsManager::Secret')
+  assert secret['Properties']['GenerateSecretString']['GenerateStringKey'] == 'password'
+  attachment_id, attachment = _only_resource(
+    template, 'AWS::SecretsManager::SecretTargetAttachment'
+  )
+  assert attachment['Properties']['SecretId'] == {'Ref': secret_id}
+  for resource in (bootstrap, transition):
+    assert resource['Properties']['SecretArn'] == {'Ref': attachment_id}
+  template.has_resource_properties(
+    'AWS::Lambda::Function',
+    {
+      'Handler': 'index.handle',
+      'Code': {
+        'ZipFile': Path(database_statements_handler.__file__).read_text(),
+      },
+    },
+  )
+  apply = bootstrap['Properties']['Apply']
+  assert tuple(apply[:-1]) == bootstrap_statements('trails_server')
+  assert apply[-1] == 'SELECT 1'
+  assert tuple(transition['Properties']['Apply'][:-1]) == CREATE_TRANSITION
+  assert transition['Properties']['Apply'][-1] == (
+    'GRANT SELECT, INSERT, UPDATE, DELETE ON public.transition, public.transition_starts, '
+    'public.transition_pointers TO "trails_server"'
+  )
+  assert tuple(transition['Properties']['Remove']) == DROP_TRANSITION
+
+  data_api = Mock()
+  client = Mock(return_value=data_api)
+  monkeypatch.setattr(database_statements_handler.boto3, 'client', client)
+  for name, resource in [('PostgresRole', bootstrap), ('TransitionTables', transition)]:
+    properties = {**resource['Properties'], 'ClusterArn': 'cluster-arn', 'SecretArn': 'master-arn'}
+    event = {'StackId': 'stack', 'LogicalResourceId': name, 'ResourceProperties': properties}
+    initial = database_statements_handler.handle({**event, 'RequestType': 'Create'}, None)
+    assert initial['PhysicalResourceId']
+    for request in ('Create', 'Update', 'Delete'):
+      data_api.reset_mock()
+      result = database_statements_handler.handle(
+        {**event, 'RequestType': request, **initial}, None
+      )
+      assert result == initial
+      assert data_api.execute_statement.call_args_list == [
+        call(
+          resourceArn='cluster-arn',
+          secretArn='master-arn',
+          database=properties['Database'],
+          sql=statement,
+        )
+        for statement in properties['Remove' if request == 'Delete' else 'Apply']
+      ]
+  assert client.call_args_list and all(
+    request == call('rds-data') for request in client.call_args_list
+  )
 
 
 def test_repository_app_carries_only_its_own_stacks(tmp_path):

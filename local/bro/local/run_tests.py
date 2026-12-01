@@ -579,6 +579,7 @@ SANDBOX_PYTEST_FILES = [
 POSTGRES_PYTEST_FILES = [
   'bro/trails/server/postgres_test.py',
   'bro/trails/server/transition_test.py',
+  'oops/bro/oops/trails_deployment_postgres_test.py',
 ]
 
 

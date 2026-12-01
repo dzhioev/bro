@@ -4,9 +4,8 @@ import decimal
 import hashlib
 import json
 from datetime import UTC, datetime
+from functools import cache
 from typing import Any, Optional
-
-from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from bro.base.lulid import lulid
 from bro.trails.legacy.store import manifest_name
@@ -22,8 +21,18 @@ class BodyTooLarge(Exception):
   pass
 
 
-_serializer = TypeSerializer()
-_deserializer = TypeDeserializer()
+@cache
+def _serializer():
+  from boto3.dynamodb.types import TypeSerializer
+
+  return TypeSerializer()
+
+
+@cache
+def _deserializer():
+  from boto3.dynamodb.types import TypeDeserializer
+
+  return TypeDeserializer()
 
 
 def new_id() -> str:
@@ -45,7 +54,7 @@ def normalise_float(value: Any) -> Any:
 
 
 def ddb(value: Any) -> dict:
-  return _serializer.serialize(normalise_float(value))
+  return _serializer().serialize(normalise_float(value))
 
 
 def ddb_item(item: dict) -> dict:
@@ -63,7 +72,7 @@ def normalise_decimal(value: Any) -> Any:
 
 
 def from_ddb(value: dict) -> Any:
-  return normalise_decimal(_deserializer.deserialize(value))
+  return normalise_decimal(_deserializer().deserialize(value))
 
 
 def from_ddb_item(item: Optional[dict]) -> Optional[dict]:
