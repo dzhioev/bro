@@ -5,12 +5,13 @@ from pathlib import Path
 import httpx2
 import pytest
 
+from bro.fork import replay_prefix
 from bro.llm import wires
 from bro.llm.records import Call
-from bro.llm.wire import File, Prefix, SystemPrompt, Text, UserMessage
+from bro.llm.wire import File, SystemPrompt, Text, UserMessage
+from bro.native import run_log
 from bro.native.wire_fixtures_test_helper import RESTORE_ITEMS, capture_requests, cases
 from bro.native_trails.format import BRO_FORMAT
-from bro.trails.legacy.model import RecordedTrail, Step, Trail
 
 _CASES = cases()
 
@@ -54,9 +55,8 @@ async def test_exchange_conformance(name, case, transport):
   assert leg.reply == wires.decode(name, canned.response).reply
   assert leg.parts == wires.decode(name, canned.response).parts
 
-  step = _step('llm_call', leg.record, 2, wire=name, **leg.extras)
   events = BRO_FORMAT.project(
-    {'kind': step.kind, 'body': step.body, 'step_id': step.step_id, **step.extras}
+    {'kind': 'llm_call', 'body': leg.record, 'step_id': 2, 'wire': name, **leg.extras}
   )
   for part in leg.parts:
     if isinstance(part, Call):
@@ -68,22 +68,19 @@ async def test_exchange_conformance(name, case, transport):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('name', _CASES)
-async def test_record_restore_and_next_request(name, transport):
+async def test_record_restore_and_next_request(name, transport, tmp_path):
   sent, replies = transport
   canned = _CASES[name]['plain']
   wire = wires.open(canned.recipe, {'api_key': 'fixture-key'})
   replies.extend([canned.response, canned.response, canned.response])
   first = await wire.exchange([SystemPrompt('system'), UserMessage((Text('reply'),))], [], None)
   second = await wire.exchange([UserMessage((Text('next'),))], [], None)
-  recorded = RecordedTrail(
-    _header(canned.recipe.dump()),
-    [
-      _step('user_input', 'reply', 1),
-      _step('llm_call', first.record, 2, wire=name),
-    ],
-  )
+  log = run_log.RunLog(tmp_path / 'run.jsonl')
+  log.start('bro', canned.recipe.dump(), 'system', None, False, 'test')
+  log.step('user_input', 'reply')
+  bound = log.step('llm_call', first.record, wire=first.wire, **first.extras)
   restored = wires.open(canned.recipe, {'api_key': 'fixture-key'})
-  restored.restore(Prefix('system', tuple(recorded.steps)))
+  restored.restore(replay_prefix(run_log.read(log.path), bound))
   third = await restored.exchange([UserMessage((Text('next'),))], [], None)
   fixture = RESTORE_ITEMS[name]
   field = fixture['field']
@@ -98,31 +95,6 @@ async def test_record_restore_and_next_request(name, transport):
     assert sent[1][field] == sent[2][field] == expected
     with pytest.raises(ValueError, match='does not support server chains'):
       restored.seed_chain('not-a-chain')
-
-
-def _header(recipe: dict) -> Trail:
-  return Trail(
-    id='conformance',
-    harness='bro',
-    bro='bro',
-    version='1',
-    native={'llm': recipe},
-    started_at='2026-01-01T00:00:00Z',
-    interactive=False,
-    surface='test',
-    forked_from=None,
-  )
-
-
-def _step(kind, body, step_id, **extras) -> Step:
-  return Step(
-    trail_id='conformance',
-    step_id=step_id,
-    ts='2026-01-01T00:00:00Z',
-    kind=kind,
-    body=body,
-    extras=extras,
-  )
 
 
 def test_loop_and_fork_do_not_name_providers():

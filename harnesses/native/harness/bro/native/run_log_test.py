@@ -10,7 +10,7 @@ import pytest
 from bro.llm.tracker import RunFork
 from bro.native import run_log
 from bro.native.run_log import Reader, RunLog, RunLogError
-from bro.trails.legacy.model import tools_sha256
+from bro.trails.model import tools_sha256
 from bro.workspace.paths import runtime_base
 
 
@@ -57,10 +57,50 @@ def test_steps_tools_times_and_verbatim_lines(tmp_path):
   assert [entry.value for entry in result] == values
   assert [entry.line for entry in result] == path.read_text().splitlines()
   assert [entry.step_number for entry in result] == [None, 0, 1, None, 2, 3, None]
+  steps = run_log.read(path).steps
+  assert [step.number for step in steps] == [0, 1, 2, 3]
+  call = steps[2]
+  assert call.at == values[4]['at']
+  assert call.kind == 'llm_call'
+  assert call.body == values[4]['body']
+  assert call.extras == {
+    'wire': 'echo',
+    'turn_index': 0,
+    'call_index': 0,
+    'tools_sha256': values[3]['sha256'],
+  }
   assert reader.offset == path.stat().st_size
   assert stat.S_IMODE(path.stat().st_mode) == 0o600
   assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
   assert stat.S_IMODE(path.parent.parent.stat().st_mode) == 0o700
+
+
+def test_tool_digest_uses_the_written_json_form(tmp_path):
+  path = tmp_path / 'run.jsonl'
+  writer = started(path)
+  schema = {'type': 'string', 'enum': ('fast', 'slow')}
+  writer.step('llm_call', {'request': {'tools': [schema]}, 'response': {}})
+  wire_schema = {'type': 'string', 'enum': ['fast', 'slow']}
+  writer.step('llm_call', {'request': {'tools': [wire_schema]}, 'response': {}})
+
+  snapshot = run_log.read(path)
+  [tools] = [entry.value for entry in snapshot.entries if entry.value['kind'] == 'tools']
+  assert tools['tools'] == [wire_schema]
+  assert tools['sha256'] == tools_sha256([wire_schema])
+  assert [step.extras['tools_sha256'] for step in snapshot.steps if step.kind == 'llm_call'] == [
+    tools['sha256'],
+    tools['sha256'],
+  ]
+
+
+def test_colliding_tool_schema_keys_are_refused_before_writing(tmp_path):
+  path = tmp_path / 'run.jsonl'
+  writer = started(path)
+  before = path.read_bytes()
+  schema = {'default': {1: 'first', '1': 'last'}}
+  with pytest.raises(TypeError):
+    writer.step('llm_call', {'request': {'tools': [schema]}, 'response': {}})
+  assert path.read_bytes() == before
 
 
 def test_default_location_and_fork(tmp_path):
@@ -109,6 +149,16 @@ def test_end_is_once_and_refuses_later_steps(tmp_path):
     writer.step('user_input', 'late')
   assert entries(path)[-1]['detail'] == 'reason'
   assert sum(value['kind'] == 'end' for value in entries(path)) == 1
+
+
+def test_run_log_keeps_empty_success_detail(tmp_path):
+  path = tmp_path / 'run.jsonl'
+  writer = started(path)
+  writer.end('ok', '')
+  end = run_log.read(path).entries[-1].value
+  assert end['kind'] == 'end'
+  assert end['reason'] == 'ok'
+  assert end['detail'] == ''
 
 
 def test_threaded_steps_are_serialized(tmp_path):

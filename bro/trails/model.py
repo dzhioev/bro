@@ -215,7 +215,13 @@ def record_sha256(record: str) -> str:
   return hashlib.sha256(encoded).hexdigest()
 
 
+def canonical_tools_sha256(tools: list) -> str:
+  """Digest a tool list as encoded by the canonical JSON serializer."""
+  return hashlib.sha256(canonical_json_bytes(tools)).hexdigest()
+
+
 def tools_sha256(tools: list) -> str:
+  """Validate and digest a tool list received as JSON values."""
   _require(isinstance(tools, list), 'tool list must be an array')
   return hashlib.sha256(request_json_bytes(tools, 'tool list', sort_keys=True)).hexdigest()
 
@@ -254,6 +260,13 @@ def validate_start(value: object) -> StartRequest:
   _require(is_lulid(request['id']), 'start id must be a lulid')
   _validate_declared(request, starting=True)
   return cast(StartRequest, request)
+
+
+def validate_end_outcome(reason: object, detail: object) -> None:
+  _require(isinstance(reason, str) and reason in get_args(EndReason), 'invalid end reason')
+  _require(detail is None or isinstance(detail, str), 'end detail must be text or null')
+  if reason != 'ok':
+    _require(bool(detail), 'end detail must be non-empty text')
 
 
 def make_end(at: str, reason: object, detail: object = None) -> End:
@@ -450,10 +463,12 @@ def _parse_timestamp(value: object, name: str) -> datetime:
 def _validate_end(value: object) -> End:
   end = _object(value, 'end', End.__required_keys__, End.__optional_keys__)
   _parse_timestamp(end['at'], 'end.at')
-  _require(end['reason'] in get_args(EndReason), 'invalid end reason')
-  if 'detail' in end or end['reason'] != 'ok':
-    _require(_nonempty(end.get('detail')), 'end detail must be non-empty text')
-    request_json_bytes(end['detail'], 'end detail')
+  detail = end.get('detail')
+  validate_end_outcome(end['reason'], detail)
+  if 'detail' in end:
+    if end['reason'] == 'ok':
+      _require(_nonempty(detail), 'end detail must be non-empty text')
+    request_json_bytes(detail, 'end detail')
   return cast(End, end)
 
 
