@@ -1,6 +1,8 @@
 import importlib.metadata
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any, Optional, cast
 
@@ -9,6 +11,7 @@ from aiohttp import web
 
 from bro.base.lulid import lulid
 from bro.llm import wires
+from bro.trails import projectors
 from bro.trails.legacy import backends, model
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import (
@@ -20,6 +23,7 @@ from bro.trails.legacy.model import (
   tools_sha256,
 )
 from bro.trails.legacy.store import TransientUnavailable
+from bro.trails.server import server
 from bro.trails.server.auth import (
   TOKENS_SECRET,
   Permission,
@@ -29,6 +33,7 @@ from bro.trails.server.auth import (
 )
 from bro.trails.server.dynamo import DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
+from bro.trails.server.loopback_test_helper import http_connection, http_request, serve
 from bro.trails.server.server import ADMIN_KEY, HEALTH_PATH, STORE_KEY, create_app, main
 
 TOKEN = 'secret-test-token'
@@ -492,6 +497,50 @@ def test_admin_routes_serve_a_dynamo_backed_store():
   assert '/v1/admin/trails/{trail_id}/relink' in paths
 
 
+def test_legacy_check_sends_heartbeats_while_waiting_for_a_worker(monkeypatch):
+  store = DynamoStore(
+    dynamo=object(),
+    s3=object(),
+    trails_table='headers',
+    steps_table='steps',
+    uuid_index='uuid-index',
+    bucket='spill',
+  )
+  entered = threading.Event()
+  release = threading.Event()
+
+  def held_list(**kwargs):
+    entered.set()
+    assert release.wait(timeout=10), 'legacy list was not released'
+    return {'trails': [], 'next': None}
+
+  monkeypatch.setattr(store, 'list_trails', held_list)
+  monkeypatch.setattr(store, 'check', lambda: {'ok': True, 'trails': []})
+  monkeypatch.setattr(server, 'CHECK_HEARTBEAT_INTERVAL_SECONDS', 0.02)
+
+  def list_trails(url: str):
+    with http_connection(url) as connection:
+      with http_request(connection, 'GET', '/v1/trails', token=TOKEN) as response:
+        response.read()
+        return response.status
+
+  with (
+    serve(create_app(store, FULL_ACCESS, admin=store), workers=1) as url,
+    http_connection(url) as connection,
+    ThreadPoolExecutor(1) as client_workers,
+    ExitStack() as signals,
+  ):
+    signals.callback(release.set)
+    listing = client_workers.submit(list_trails, url)
+    assert entered.wait(timeout=10), 'legacy list did not occupy the server worker'
+    with http_request(connection, 'POST', '/v1/admin/trails/check', token=TOKEN) as check:
+      assert check.status == 200
+      assert check.readline() == b'\n'
+      release.set()
+      assert json.loads(check.read()) == {'ok': True, 'trails': []}
+    assert listing.result(timeout=10) == 200
+
+
 def test_sweep_requires_the_dynamo_admin_surface(store):
   with pytest.raises(ValueError, match='DynamoStore'):
     create_app(store, FULL_ACCESS, sweep_interval_seconds=1)
@@ -571,7 +620,10 @@ def test_a_malformed_token_table_is_refused(config, message):
 
 def test_main_resolves_the_hosted_store_from_credentials(monkeypatch, store, tmp_path):
   launched = {}
-  monkeypatch.setattr('bro.trails.server.server.configured_store', lambda: store)
+  monkeypatch.setattr(
+    'bro.base.credentials.Store.get_json', lambda self, name: {'backend': 'local'}
+  )
+  monkeypatch.setattr('bro.trails.server.server.build_store', lambda config: store)
   monkeypatch.setattr(
     'bro.trails.server.server.web.run_app',
     lambda app, *, host, port: launched.update(app=app, host=host, port=port),
@@ -619,6 +671,16 @@ def test_startup_refuses_an_unavailable_declared_entry_before_listening(
   monkeypatch.setattr(web, 'run_app', lambda *args, **kwargs: pytest.fail('server listened'))
 
   with pytest.raises(RuntimeError, match=f'{group}:unavailable'):
+    main(['trails-server', '--entries', str(declaration)])
+
+
+def test_startup_refuses_a_missing_declared_projector_before_listening(monkeypatch, tmp_path):
+  declaration = tmp_path / 'entries.json'
+  declaration.write_text(
+    json.dumps([{'group': projectors.ENTRY_POINT_GROUP, 'name': 'unavailable'}])
+  )
+  monkeypatch.setattr(web, 'run_app', lambda *args, **kwargs: pytest.fail('server listened'))
+  with pytest.raises(RuntimeError, match=f'{projectors.ENTRY_POINT_GROUP}:unavailable'):
     main(['trails-server', '--entries', str(declaration)])
 
 

@@ -7,29 +7,37 @@ import gzip
 import json
 import zlib
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, cast
 
 from aiohttp import web
 
 from bro.base import log
-from bro.trails import importing, wire
+from bro.trails import importing, transition_file, wire
 from bro.trails.model import (
   InvalidRequest,
+  TransientUnavailable,
   canonical_json_bytes,
   validate_exported_header,
   validate_start,
 )
 from bro.trails.projectors import MessageType
+from bro.trails.server import workers
 from bro.trails.server.auth import Permission, requires
+from bro.trails.server.transition import TransitionStore
 from bro.trails.store import TrailsStore, message_types, require_trail_id
 
 _HEARTBEAT_INTERVAL = 5.0
 _COMPRESSION_CHUNK_BYTES = 64 * 1024
 _STORE = web.AppKey('v2_store', TrailsStore)
+TRANSITION_KEY = web.AppKey('v2_transition', TransitionStore)
+_TRANSITION_WORKER = web.AppKey('transition_worker', ThreadPoolExecutor)
 
 
-def mount(app: web.Application, store: TrailsStore) -> None:
+def mount(
+  app: web.Application, store: TrailsStore, *, transition: TransitionStore | None = None
+) -> None:
   app[_STORE] = store
   app.middlewares.append(_invalid_requests)
   app.router.add_post('/v2/trails', _start)
@@ -49,6 +57,21 @@ def mount(app: web.Application, store: TrailsStore) -> None:
   app.router.add_post('/v2/admin/trails/{trail_id}/reindex', _reindex)
   app.router.add_post('/v2/admin/reindex', _reindex_stale)
   app.router.add_post('/v2/admin/check', _check)
+
+  if transition is not None:
+    app[TRANSITION_KEY] = transition
+    app[_TRANSITION_WORKER] = ThreadPoolExecutor(1, thread_name_prefix='trails-transition')
+    app.on_cleanup.append(_close_transition_worker)
+    app.router.add_get('/v2/admin/transition', _transition)
+    app.router.add_post('/v2/admin/freeze', _freeze)
+    app.router.add_post('/v2/admin/unfreeze', _unfreeze)
+    app.router.add_post('/v2/admin/cutover', _cutover)
+    app.router.add_post('/v2/admin/cutover/undo', _undo_cutover)
+    app.router.add_post('/v2/admin/reset', _reset)
+
+
+async def _close_transition_worker(app: web.Application) -> None:
+  await asyncio.to_thread(app[_TRANSITION_WORKER].shutdown)
 
 
 async def close_store(app: web.Application) -> None:
@@ -155,7 +178,7 @@ async def _answer[Result](
   status: Callable[[Result], int] | None = None,
 ) -> web.Response:
   try:
-    result = await asyncio.to_thread(operation)
+    result = await workers.dispatch(request.app, operation)
   except Exception as error:
     reply = wire.error_reply(error)
     if reply is None:
@@ -170,18 +193,35 @@ def _closing(operation: Callable[[], object]) -> bytes:
   try:
     return canonical_json_bytes({'result': operation()})
   except Exception as error:
-    reply = wire.error_reply(error)
-    if reply is None:
-      log.exception('trails operation failed')
-      reply = {'status': 500, 'body': {'error': 'internal server error'}}
-    return canonical_json_bytes({'error': reply})
+    return _closing_error(error)
 
 
-async def _long_answer(request: web.Request, operation: Callable[[], object]) -> web.StreamResponse:
+def _closing_error(error: Exception) -> bytes:
+  reply = wire.error_reply(error)
+  if reply is None:
+    log.exception('trails operation failed')
+    reply = {'status': 500, 'body': {'error': 'internal server error'}}
+  return canonical_json_bytes({'error': reply})
+
+
+async def _long_answer(
+  request: web.Request,
+  operation: Callable[[], object],
+  *,
+  executor: ThreadPoolExecutor | None = None,
+) -> web.StreamResponse:
+  async def close_operation() -> bytes:
+    if executor is not None:
+      return await asyncio.get_running_loop().run_in_executor(executor, _closing, operation)
+    try:
+      return await workers.dispatch(request.app, _closing, operation)
+    except TransientUnavailable as error:
+      return _closing_error(error)
+
   accepts_gzip = _accepts_gzip(request)
   headers = {'Vary': 'Accept-Encoding'}
   async with asyncio.TaskGroup() as tasks:
-    closing = tasks.create_task(asyncio.to_thread(_closing, operation))
+    closing = tasks.create_task(close_operation())
     ready = await _ready(closing)
     if ready and not (accepts_gzip and len(closing.result()) > wire.GZIP_THRESHOLD):
       return web.Response(body=closing.result(), content_type='application/json', headers=headers)
@@ -372,3 +412,50 @@ async def _check(request: web.Request) -> web.StreamResponse:
   if 'trail_id' in payload:
     require_trail_id(payload['trail_id'])
   return await _long_answer(request, partial(request.app[_STORE].check, **payload))
+
+
+@requires(Permission.ADMIN)
+async def _transition(request: web.Request) -> web.StreamResponse:
+  return await _long_answer(request, request.app[TRANSITION_KEY].transition)
+
+
+@requires(Permission.ADMIN)
+async def _freeze(request: web.Request) -> web.StreamResponse:
+  await _payload(request, allow_empty=True)
+  return await _long_answer(
+    request, request.app[TRANSITION_KEY].freeze, executor=request.app[_TRANSITION_WORKER]
+  )
+
+
+@requires(Permission.ADMIN)
+async def _unfreeze(request: web.Request) -> web.StreamResponse:
+  await _payload(request, allow_empty=True)
+  return await _long_answer(
+    request, request.app[TRANSITION_KEY].unfreeze, executor=request.app[_TRANSITION_WORKER]
+  )
+
+
+@requires(Permission.ADMIN)
+async def _cutover(request: web.Request) -> web.StreamResponse:
+  document = transition_file.decode(await request.read())
+  return await _long_answer(
+    request,
+    partial(request.app[TRANSITION_KEY].cutover, document),
+    executor=request.app[_TRANSITION_WORKER],
+  )
+
+
+@requires(Permission.ADMIN)
+async def _undo_cutover(request: web.Request) -> web.StreamResponse:
+  await _payload(request, allow_empty=True)
+  return await _long_answer(
+    request, request.app[TRANSITION_KEY].undo_cutover, executor=request.app[_TRANSITION_WORKER]
+  )
+
+
+@requires(Permission.ADMIN)
+async def _reset(request: web.Request) -> web.StreamResponse:
+  await _payload(request, allow_empty=True)
+  return await _long_answer(
+    request, request.app[TRANSITION_KEY].reset, executor=request.app[_TRANSITION_WORKER]
+  )

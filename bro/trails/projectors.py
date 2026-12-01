@@ -109,17 +109,24 @@ class ProjectorRegistry:
       entries[entry.name] = entry
     return entries
 
-  def get(self, record: Record) -> Projector | None:
-    name = record['format']
-    entry = self._entries.get(name)
-    if entry is None:
-      return None
+  def _load(self, name: str) -> Projector:
     if name not in self._projectors:
-      projector = entry.load()
+      projector = self._entries[name].load()
       if not isinstance(projector, Projector) or projector.format != name:
         raise TypeError(f'projector entry point {name!r} must load a Projector of the same format')
       self._projectors[name] = projector
-    projector = self._projectors[name]
+    return self._projectors[name]
+
+  def require(self, name: str) -> Projector:
+    if name not in self._entries:
+      raise ValueError(f'no installed trail projector named {name!r}')
+    return self._load(name)
+
+  def get(self, record: Record) -> Projector | None:
+    name = record['format']
+    if name not in self._entries:
+      return None
+    projector = self._load(name)
     return projector if record['version'] in projector.versions else None
 
 
