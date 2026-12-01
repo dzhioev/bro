@@ -186,7 +186,7 @@ class TrailsStore(ABC):
 
   @abstractmethod
   def export_snapshot(self, trail_id: str) -> AbstractContextManager[ExportSnapshot]:
-    """Pin a stored header and its counted row prefix to one trail lifetime, across pages."""
+    """Read a stored header and its counted row prefix for export."""
 
   def collect_rows(self, trail_id: str, *, extent: int) -> list[Row]:
     def fetch(after: int | None, limit: int) -> tuple[list[Row], int | None]:
@@ -372,7 +372,7 @@ def resolve_config(store: credentials.Store) -> dict[str, Any]:
 
 
 def build_store(config: dict[str, Any]) -> TrailsStore:
-  backend = config.get('backend')
+  backend = config.get('backend', 'service')
   if backend == 'local':
     from bro.trails.local import LocalStore
 
@@ -383,4 +383,13 @@ def build_store(config: dict[str, Any]) -> TrailsStore:
     from bro.trails.server.postgres import PostgresStore
 
     return PostgresStore.from_config(config)
-  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres')
+  if backend == 'service':
+    from bro.trails.network import NetworkStore
+
+    if config.keys() - {'backend'} != {'base_url', 'token'}:
+      raise InvalidRequest('trails service config requires base_url and token')
+    base_url, token = config['base_url'], config['token']
+    if not all(isinstance(value, str) and value for value in (base_url, token)):
+      raise InvalidRequest('trails service base_url and token must be non-empty strings')
+    return NetworkStore(base_url, token)
+  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres, service')

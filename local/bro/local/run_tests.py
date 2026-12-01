@@ -311,6 +311,7 @@ PYTEST_FILES = [
   'bro/trails/admin_test.py',
   'bro/trails/legacy/transfer_test.py',
   'bro/trails/server/server_test.py',
+  'bro/trails/server/v2_test.py',
   'bro/trails/server/dynamo_test.py',
   'bro/show_test.py',
   'bro/brash_test.py',
