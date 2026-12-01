@@ -14,7 +14,7 @@ from bro.benchmark import retention
 from bro.benchmark.bundle import MANIFEST_FORMAT, Bundle
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import StartRequest
-from bro.trails.record.spine import Recording
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 
 JOB_ID = UUID('12345678-1234-5678-1234-567812345678')
 SOURCE_COMMIT = 'b' * 40
@@ -125,7 +125,7 @@ def _trial_result(
 
 def _record_trail(trial_directory: Path) -> str:
   store = LocalStore(trial_directory / retention.TRAILS_DIRECTORY)
-  recording = Recording.create(
+  recording = LegacyRecording.create(
     store,
     StartRequest(
       harness='bro',

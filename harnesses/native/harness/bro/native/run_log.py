@@ -5,7 +5,6 @@ import datetime
 import json
 import os
 import threading
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, get_args
@@ -250,17 +249,8 @@ class Reader:
     self.line_number = 0
     self._state = _State()
 
-  def read(
-    self,
-    *,
-    max_entries: int,
-    max_bytes: int,
-    size: Optional[Callable[[Entry], int]] = None,
-  ) -> list[Entry]:
-    """Read at least one complete entry if present, even when it exceeds the bound.
-
-    `size` lets a consumer bound its encoded representation rather than the file's.
-    """
+  def read(self, *, max_entries: int, max_bytes: int) -> list[Entry]:
+    """Read at least one complete entry if present, even when it exceeds the bound."""
     if max_entries <= 0 or max_bytes <= 0:
       raise ValueError('run log read bounds must be positive')
     entries: list[Entry] = []
@@ -271,23 +261,19 @@ class Reader:
       stream.seek(offset)
       while len(entries) < max_entries:
         raw = stream.readline()
-        if not raw.endswith(b'\n'):
+        if not raw.endswith(b'\n') or (entries and total + len(raw) > max_bytes):
           break
         try:
           line = raw[:-1].decode('utf-8')
           value = json.loads(line)
           if not isinstance(value, dict):
             raise ValueError('entry must be an object')
-          entry = Entry(value, line, None)
-          count = len(raw) if size is None else size(entry)
-          if len(entries) > 0 and total + count > max_bytes:
-            break
           step = state.accept(value)
         except (ValueError, TypeError, KeyError) as exception:
           error = UnsupportedFormat if isinstance(exception, UnsupportedFormat) else RunLogError
           raise error(f'{self.path}:{line_number + 1}: {exception}') from exception
         entries.append(Entry(value, line, step))
-        total += count
+        total += len(raw)
         offset += len(raw)
         line_number += 1
     self.offset, self.line_number, self._state = offset, line_number, state

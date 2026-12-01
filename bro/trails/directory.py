@@ -65,9 +65,16 @@ class Boundary:
     replace_json(directory / 'header.json', {**self.header, 'bytes': self.length})
 
 
+def _component(name: str) -> str:
+  if name in ('', '.', '..') or '/' in name:
+    raise ValueError(f'invalid path component {name!r}')
+  return name
+
+
 @contextmanager
-def open_directory(path: Path) -> Iterator[int]:
-  descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+def open_directory(path: Path | str, *, parent: int | None = None) -> Iterator[int]:
+  name = os.fspath(path) if parent is None else _component(os.fspath(path))
+  descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
   try:
     yield descriptor
   finally:
@@ -76,19 +83,28 @@ def open_directory(path: Path) -> Iterator[int]:
 
 def is_current(path: Path, descriptor: int) -> bool:
   try:
-    return os.path.samestat(path.stat(), os.fstat(descriptor))
+    return os.path.samestat(path.lstat(), os.fstat(descriptor))
   except FileNotFoundError:
     return False
 
 
-def open_file(directory: int, name: str) -> BinaryIO:
-  return open(name, 'rb', opener=lambda path, flags: os.open(path, flags, dir_fd=directory))
+@contextmanager
+def open_file(directory: int, name: str) -> Iterator[BinaryIO]:
+  def opener(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+
+  with open(_component(name), 'rb', opener=opener) as stream:
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+      raise InvalidRequest(f'not a regular store file: {name}')
+    yield stream
 
 
 def read_boundary(directory: int) -> Boundary:
   with open_file(directory, 'header.json') as stream:
     document = json.load(stream)
-  length = document.pop('bytes')
+  if not isinstance(document, dict):
+    raise InvalidRequest('stored header must be an object')
+  length = document.pop('bytes', None)
   if type(length) is not int or length < 0:
     raise ValueError(f'invalid committed byte length: {length!r}')
   return Boundary(validate_stored_header(document), length)
@@ -104,6 +120,62 @@ def read_rows(stream: BinaryIO, length: int, *, verify_digest: bool = True) -> I
     remaining -= len(line)
 
 
+def _validate_layout(document: object) -> None:
+  if not isinstance(document, dict) or document.keys() != {'schema'}:
+    raise InvalidRequest('layout must declare its schema')
+  schema = document['schema']
+  if type(schema) is not int or schema != SCHEMA:
+    raise InvalidRequest(f'unsupported store directory schema {schema!r}; supported: {SCHEMA}')
+
+
+def _validate_tool(tool_list: list, digest: str) -> list:
+  if tools_sha256(tool_list) != digest:
+    raise ValueError(f'stored tool list does not match digest {digest}')
+  return tool_list
+
+
+@dataclass(frozen=True)
+class StoreReader:
+  trails: int
+  tools: int
+
+  def trail_ids(self) -> Iterator[str]:
+    with os.scandir(self.trails) as entries:
+      for entry in entries:
+        if not is_trail_id(entry.name) or not entry.is_dir(follow_symlinks=False):
+          raise InvalidRequest(f'invalid trail directory: {entry.name}')
+        yield entry.name
+
+  @contextmanager
+  def open_trail(self, trail_id: str) -> Iterator[int]:
+    require_trail_id(trail_id)
+    with ExitStack() as stack:
+      try:
+        descriptor = stack.enter_context(open_directory(trail_id, parent=self.trails))
+      except FileNotFoundError as error:
+        raise TrailNotFound(trail_id) from error
+      yield descriptor
+
+  def get_tool(self, digest: str) -> list:
+    try:
+      with open_file(self.tools, f'{digest}.json') as stream:
+        tool_list = json.load(stream)
+    except FileNotFoundError as error:
+      raise ToolNotFound(digest) from error
+    return _validate_tool(tool_list, digest)
+
+
+@contextmanager
+def read_store(root: Path | int) -> Iterator[StoreReader]:
+  with ExitStack() as stack:
+    descriptor = root if isinstance(root, int) else stack.enter_context(open_directory(root))
+    with open_file(descriptor, 'layout.json') as stream:
+      _validate_layout(json.load(stream))
+    trails = stack.enter_context(open_directory('trails', parent=descriptor))
+    tools = stack.enter_context(open_directory('tools', parent=descriptor))
+    yield StoreReader(trails, tools)
+
+
 class StoreDirectory:
   def __init__(self, root: Path, *, create: bool = False):
     self.root = root
@@ -115,12 +187,7 @@ class StoreDirectory:
       root.mkdir(parents=True, exist_ok=True)
       if not layout.exists():
         replace_json(layout, {'schema': SCHEMA})
-    document = json.loads(layout.read_bytes())
-    if not isinstance(document, dict) or document.keys() != {'schema'}:
-      raise InvalidRequest('layout must declare its schema')
-    schema = document['schema']
-    if type(schema) is not int or schema != SCHEMA:
-      raise InvalidRequest(f'unsupported store directory schema {schema!r}; supported: {SCHEMA}')
+    _validate_layout(json.loads(layout.read_bytes()))
     if create:
       for directory in (self.trails, self.tools, self.staging):
         directory.mkdir(exist_ok=True)
@@ -166,9 +233,7 @@ class StoreDirectory:
       tool_list = json.loads((self.tools / f'{digest}.json').read_bytes())
     except FileNotFoundError as error:
       raise ToolNotFound(digest) from error
-    if tools_sha256(tool_list) != digest:
-      raise ValueError(f'stored tool list does not match digest {digest}')
-    return tool_list
+    return _validate_tool(tool_list, digest)
 
   def put_tools(self, tools: dict[str, list]) -> None:
     for digest, tool_list in tools.items():

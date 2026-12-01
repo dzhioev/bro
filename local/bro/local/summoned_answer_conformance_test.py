@@ -76,9 +76,12 @@ def _assert_launched(root: Trail, child: Trail, harness: str, recipe: str) -> No
   arguments = summons[0]['arguments']
   assert arguments.get('target') == _PROBE, arguments
   assert set(_OWNER_TALK) <= set(arguments.get('talk') or ()), arguments
-  assert child.header['summoned_by']['trail_id'] == root.header['id'], child.header
-  assert child.header['harness'] == harness, child.header
-  assert child.header['native']['llm'] == bind_recipe(recipe).dump(), child.header
+  pointer = {'trail_id': root.header['id']}
+  if harness == 'bro':
+    pointer.update(step=summons[0]['source']['step'], call_id=summons[0]['call_id'])
+  assert child.header['summoned_by'] == pointer, child.header
+  assert child.header['run']['harness'] == harness, child.header
+  assert child.header['run']['recipe'] == bind_recipe(recipe).dump(), child.header
 
 
 def _answers(child: Trail, token: str) -> list[int]:

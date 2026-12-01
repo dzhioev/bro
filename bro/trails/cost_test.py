@@ -5,7 +5,7 @@ import pytest
 from bro.trails.cost import UnpricedCallError, strict_trail_cost, trail_cost
 from bro.trails.legacy.local import LocalStore
 from bro.trails.legacy.model import StartRequest
-from bro.trails.record.spine import Recording
+from bro.trails.legacy.recording_test_helper import LegacyRecording
 
 
 def _request(model: str = 'gpt-5.6-terra', *, summoned_by=None) -> StartRequest:
@@ -37,7 +37,7 @@ def _call(model: str = 'gpt-5.6-terra', *, service_tier: str = 'default') -> dic
 
 
 def _recording(store: LocalStore, model: str = 'gpt-5.6-terra', *, summoned_by=None):
-  return Recording.create(store, _request(model, summoned_by=summoned_by))
+  return LegacyRecording.create(store, _request(model, summoned_by=summoned_by))
 
 
 def test_trail_cost_sums_raw_calls_and_service_tiers(tmp_path):
