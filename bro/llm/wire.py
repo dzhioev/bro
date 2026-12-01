@@ -8,16 +8,16 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from bro.llm.records import Call, Chaining, DecodedCall, Part, Stop
+from bro.llm.tracker import StepKind
 
 if TYPE_CHECKING:
   from pydantic import BaseModel
 
   from bro.llm.llm import Recipe
   from bro.llm.mcp import Tool
-  from bro.trails.legacy.model import Step
 
 
 @dataclass(frozen=True)
@@ -189,9 +189,18 @@ Input = SystemPrompt | UserMessage | Notification | ToolOutput
 
 
 @dataclass(frozen=True)
+class HistoryStep:
+  number: int
+  at: str
+  kind: StepKind
+  body: Any
+  extras: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Prefix:
   system_prompt: str
-  steps: tuple[Step, ...]
+  steps: tuple[HistoryStep, ...]
 
 
 @dataclass(frozen=True)
