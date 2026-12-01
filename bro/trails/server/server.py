@@ -35,7 +35,13 @@ from bro.trails.legacy.store import (
   TransientUnavailable,
   build_store,
 )
-from bro.trails.model import TransientUnavailable as TransitionUnavailable
+from bro.trails.model import (
+  AppendConflict as AdaptedAppendConflict,
+  InvalidRequest as AdaptedInvalidRequest,
+  TrailCollision as AdaptedCollision,
+  TrailNotFound as AdaptedNotFound,
+  TransientUnavailable as TransitionUnavailable,
+)
 from bro.trails.server import v2, workers
 from bro.trails.server.auth import (
   Permission,
@@ -48,7 +54,7 @@ from bro.trails.server.auth import (
 from bro.trails.server.dynamo import BodyTooLarge, DynamoStore
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.postgres import PostgresStore
-from bro.trails.server.transition import LegacyGone, TransitionStore
+from bro.trails.server.transition import AdaptedWrite, LegacyGone, TransitionStore
 from bro.trails.store import TrailsStore as TrailsStoreV2
 
 __cli_name__ = 'trails-server'
@@ -65,17 +71,18 @@ ADMIN_KEY = web.AppKey[Optional[DynamoStore]]('admin')
 
 
 async def _legacy_write[Result](
-  request: web.Request, operation: Callable[..., Result], *args: Any, **kwargs: Any
+  request: web.Request,
+  operation: Callable[..., Result],
+  *args: Any,
+  adapt: AdaptedWrite[Result] | None = None,
+  **kwargs: Any,
 ) -> Result:
   transition = request.app.get(v2.TRANSITION_KEY)
   if transition is None:
     return await workers.dispatch(request.app, operation, *args, **kwargs)
-  adapter_route = request.match_info.handler in _ADAPTER_ROUTES
-
-  def run() -> Result:
-    return transition.legacy_write(partial(operation, *args, **kwargs), adapter_route=adapter_route)
-
-  return await workers.dispatch(request.app, run)
+  return await workers.dispatch(
+    request.app, transition.legacy_write, partial(operation, *args, **kwargs), adapt=adapt
+  )
 
 
 @web.middleware
@@ -86,6 +93,16 @@ async def _legacy_transition(request: web.Request, handler):
     if request.method in {'GET', 'HEAD'}:
       await workers.dispatch(request.app, request.app[v2.TRANSITION_KEY].legacy_read)
     return await handler(request)
+  except AdaptedInvalidRequest as error:
+    return _error(str(error), 400)
+  except AdaptedAppendConflict as error:
+    return web.json_response(
+      {'error': str(error), 'expected': error.expected, 'extent': error.extent}, status=409
+    )
+  except AdaptedCollision as error:
+    return _collision(error)
+  except AdaptedNotFound as error:
+    return _trail_not_found(error.trail_id)
   except LegacyGone as error:
     return _error(str(error), 410)
   except (TransitionUnavailable, TransientUnavailable) as error:
@@ -188,13 +205,16 @@ async def _handle_start_trail(request: web.Request) -> web.Response:
   payload = await _read_json(request)
   if not isinstance(payload, dict):
     return _error('invalid json', 400)
+
+  def start():
+    return request.app[STORE_KEY].start_trail(StartRequest.from_wire(payload))
+
+  transition = request.app.get(v2.TRANSITION_KEY)
   try:
-    start_request = StartRequest.from_wire(payload)
-  except ValueError as exception:
-    return _error(str(exception), 400)
-  store = request.app[STORE_KEY]
-  try:
-    result = await _legacy_write(request, store.start_trail, start_request)
+    if transition is None:
+      result = await workers.dispatch(request.app, start)
+    else:
+      result = await workers.dispatch(request.app, transition.legacy_start, start, payload)
   except ValueError as exception:
     return _error(str(exception), 400)
   except TrailCollision as exception:
@@ -225,7 +245,19 @@ async def _handle_append_records(request: web.Request) -> web.Response:
   store = request.app[STORE_KEY]
   try:
     result = await _legacy_write(
-      request, store.append_records, trail_id, offset, records, tools=tools
+      request,
+      store.append_records,
+      trail_id,
+      offset,
+      records,
+      tools=tools,
+      adapt=partial(
+        TransitionStore.adapter_append,
+        trail_id=trail_id,
+        offset=offset,
+        records=records,
+        tools=tools,
+      ),
     )
   except BodyTooLarge as exception:
     return _error(str(exception), 413)
@@ -275,7 +307,14 @@ async def _handle_end_trail(request: web.Request) -> web.Response:
   store = request.app[STORE_KEY]
   try:
     reason, detail = validate_end(payload.get('reason'), payload.get('detail'))
-    await _legacy_write(request, store.end_trail, trail_id, reason, detail)
+    await _legacy_write(
+      request,
+      store.end_trail,
+      trail_id,
+      reason,
+      detail,
+      adapt=partial(TransitionStore.adapter_end, trail_id=trail_id, reason=reason, detail=detail),
+    )
   except TrailNotFound:
     return _trail_not_found(trail_id)
   except ValueError as exception:
@@ -288,7 +327,12 @@ async def _handle_keepalive(request: web.Request) -> web.Response:
   trail_id = request.match_info['trail_id']
   store = request.app[STORE_KEY]
   try:
-    await _legacy_write(request, store.keepalive, trail_id)
+    await _legacy_write(
+      request,
+      store.keepalive,
+      trail_id,
+      adapt=partial(TransitionStore.adapter_keepalive, trail_id=trail_id),
+    )
   except TrailNotFound:
     return _trail_not_found(trail_id)
   return web.Response(status=204)
@@ -377,7 +421,7 @@ async def _handle_get_tool(request: web.Request) -> web.Response:
   return web.json_response({'tool': tool})
 
 
-def _collision(exception: TrailCollision) -> web.Response:
+def _collision(exception: TrailCollision | AdaptedCollision) -> web.Response:
   return web.json_response(trail_collision_body(str(exception), exception.trail_id), status=409)
 
 
@@ -622,14 +666,6 @@ def _parse_limit(raw: Optional[str], *, default: int, ceiling: int) -> int:
   if value < 1 or value > ceiling:
     raise web.HTTPBadRequest(reason=f'limit must be between 1 and {ceiling}')
   return value
-
-
-_ADAPTER_ROUTES = (
-  _handle_start_trail,
-  _handle_append_records,
-  _handle_end_trail,
-  _handle_keepalive,
-)
 
 
 async def _sweep_loop(

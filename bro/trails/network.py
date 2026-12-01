@@ -44,7 +44,7 @@ from bro.trails.store import (
   require_trail_id,
 )
 from bro.trails.transfer import exported_header
-from bro.trails.transition_file import TransitionFile, TransitionState
+from bro.trails.transition_file import Completion, TransitionFile, TransitionState
 
 _WRITE_RETRIES = (0.1, 0.5, 2.0)
 _KEEPALIVE_RETRIES = (0.5,)
@@ -222,6 +222,9 @@ class NetworkStore(TrailsStore):
 
   def reset(self) -> TransitionState:
     return self._long('POST', '/admin/reset', retries=_WRITE_RETRIES)
+
+  def complete(self) -> Completion:
+    return self._long('POST', '/admin/complete', retries=_WRITE_RETRIES)
 
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:

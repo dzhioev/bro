@@ -2,6 +2,7 @@ import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
@@ -14,12 +15,20 @@ from psycopg.conninfo import make_conninfo
 
 from bro.base import credentials
 from bro.base.lulid import lulid
+from bro.claude.trail_recorder import Recorder as ClaudeRecorder
+from bro.native.run_log import STEP_KINDS, RunFork, RunLog
+from bro.native.trail_recorder import Recorder as NativeRecorder
 from bro.trails import admin, transition_file
 from bro.trails.contract_test_helper import start_request
 from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.legacy.model import StartRequest
 from bro.trails.legacy.network import NetworkStore as LegacyNetworkStore
-from bro.trails.legacy.store import TransientUnavailable as LegacyTransientUnavailable
+from bro.trails.legacy.store import (
+  AppendConflict as LegacyAppendConflict,
+  InvalidRequest as LegacyInvalidRequest,
+  TrailCollision as LegacyCollision,
+  TransientUnavailable as LegacyTransientUnavailable,
+)
 from bro.trails.local import LocalStore
 from bro.trails.model import (
   InvalidRequest,
@@ -30,6 +39,8 @@ from bro.trails.model import (
   trail_sha256,
 )
 from bro.trails.network import NetworkStore
+from bro.trails.record.recording_map import RecordingMap
+from bro.trails.record.session import ManagedSession
 from bro.trails.record.spine import Recording
 from bro.trails.server import postgres, server, v2
 from bro.trails.server.loopback_test_helper import (
@@ -195,7 +206,7 @@ def test_wire_dispatch_by_state_and_write_kind(provisioned, tmp_path):
     assert operator.delete_trail(imported)['extent'] == 1
     operator.unfreeze()
     for path, payload in adapter_routes:
-      assert _response(url, 'POST', path, payload=payload)[0] == 503
+      assert _response(url, 'POST', path, payload=payload)[0] == 400
     assert _response(url, 'DELETE', legacy_admin)[0] == 410
     assert _response(url, 'POST', legacy_admin + '/recompute')[0] == 410
     assert _response(url, 'GET', f'/v1/trails/{legacy_id}')[0] == 410
@@ -526,3 +537,458 @@ def test_dual_server_refuses_a_proxied_legacy_backend_before_listening(
   monkeypatch.setattr(server.web, 'run_app', lambda *args, **kwargs: pytest.fail('server listened'))
   with credentials.as_default_store(secrets), pytest.raises(ValueError, match='dynamo or local'):
     server.main(['trails-server', '--host', '127.0.0.1', '--trails-allow-no-auth'])
+
+
+@pytest.fixture
+def recording_session(tmp_path, monkeypatch):
+  monkeypatch.setenv('RIDE_SESSION_DIR', str(tmp_path / 'session'))
+  monkeypatch.setenv('RIDE_BRO', 'dev')
+  monkeypatch.setenv('BRO_HOLD', 'attended')
+  monkeypatch.delenv('RIDE_SUMMONER', raising=False)
+  return ManagedSession(
+    workspace='workspace-rc',
+    host='host-rc',
+    host_tree='/home/dev/tree',
+    boxed=True,
+    ride_command='ride along workspace-rc',
+    repo='/source/bro',
+    repo_url='https://example.test/dev/bro',
+    branch='workspace-rc',
+    base_sha='abc',
+  )
+
+
+def _run_log(path: Path, *, fork: RunFork | None = None) -> RunLog:
+  writer = RunLog(path)
+  writer.start('dev', {'type': 'openai', 'model': 'gpt-5'}, 'system prompt', fork, False, 'ask')
+  return writer
+
+
+def _call(writer: RunLog, call_id: str, *, tools: list) -> int:
+  return writer.step(
+    'llm_call',
+    {
+      'request': {'tools': tools},
+      'response': {
+        'id': 'response',
+        'model': 'gpt-5',
+        'status': 'completed',
+        'usage': {'input_tokens': 12, 'output_tokens': 8},
+        'output': [
+          {
+            'type': 'reasoning',
+            'summary': [
+              {'type': 'summary_text', 'text': 'first'},
+              {'type': 'summary_text', 'text': 'second'},
+            ],
+          },
+          {'type': 'function_call', 'name': 'summon', 'call_id': call_id, 'arguments': '{}'},
+          {'type': 'function_call', 'name': 'summon', 'call_id': 'other-call', 'arguments': '{}'},
+        ],
+      },
+    },
+    wire='responses',
+    turn_index=0,
+    call_index=1,
+  )
+
+
+def _step_lines(path: Path) -> list[str]:
+  return [line for line in path.read_text().splitlines() if json.loads(line)['kind'] in STEP_KINDS]
+
+
+def _start_payload(trail_id: str, **changes) -> dict:
+  return {**_legacy_start(trail_id), 'body': {'records': []}, **changes}
+
+
+def _cut_over(operator: NetworkStore, *, starts: dict[str, str] | None = None) -> None:
+  operator.freeze()
+  operator.cutover({'starts': {} if starts is None else starts, 'pointers': {}})
+  operator.unfreeze()
+
+
+def test_landing_two_recorders_write_through_cutover_adapter(
+  provisioned, tmp_path, monkeypatch, recording_session, caplog, capsys
+):
+  session = recording_session
+  native_log = tmp_path / 'native.jsonl'
+  native_map = RecordingMap.load(tmp_path / 'session')
+  writer = _run_log(native_log)
+  tools = [{'name': 'summon', 'description': 'start a session'}]
+  first = _call(writer, 'first-call', tools=tools)
+  legacy = LegacyLocalStore(tmp_path / 'legacy')
+  with (
+    _dual_server(legacy, provisioned) as url,
+    LegacyNetworkStore(url, 'write') as recorder_client,
+    NetworkStore(url, 'read') as reader,
+    NetworkStore(url, 'admin') as operator,
+    credentials.as_default_store(
+      _secrets(tmp_path, {'trails': {'base_url': url, 'token': 'admin'}})
+    ),
+  ):
+    _cut_over(operator)
+    recorder = NativeRecorder(
+      native_log,
+      recorder_client,
+      session=session,
+      log_path=tmp_path / 'native.log',
+      recording_map=native_map,
+    )
+    assert recorder.tick()
+    [entry] = native_map.records[native_log.stem]
+    native_id = entry.id
+    assert reader.get_tool(tools_sha256(tools)) == tools
+    native_header = reader.get_trail(native_id)
+    assert native_header['record'] == {'format': 'bro', 'version': 2, 'id': native_id}
+    assert native_header['run'].get('location') == session.location
+    assert native_header['run'].get('git') == session.git
+    assert native_header['run'].get('launch') == session.ride_command
+    assert native_header['run'].get('recipe') == {'type': 'openai', 'model': 'gpt-5'}
+    assert (
+      f'recorder start trail_id={native_id!r} host={session.host!r} workspace={session.workspace!r}'
+      in caplog.text
+    )
+
+    def summoned_at(step: int, index: int) -> dict:
+      return {'trail_id': native_id, 'step_id': step, 'index': index}
+
+    child_log = tmp_path / 'fork.jsonl'
+    child_writer = _run_log(child_log, fork=RunFork(run=native_log.stem, step=first))
+    child_writer.end('ok')
+    monkeypatch.setenv('RIDE_SUMMONER', json.dumps(summoned_at(first, 2)))
+    child = NativeRecorder(
+      child_log,
+      recorder_client,
+      session=session,
+      log_path=tmp_path / 'native.log',
+      recording_map=native_map,
+    )
+    assert child.tick(final=True)
+    [child_entry] = native_map.records[child_log.stem]
+    child_header = reader.get_trail(child_entry.id)
+    assert child_header.get('forked_from') == {
+      'trail_id': native_id,
+      'step': first,
+      'kind': 'resume',
+    }
+    assert child_header.get('summoned_by') == {
+      'trail_id': native_id,
+      'step': first,
+      'call_id': 'first-call',
+    }
+
+    projects = tmp_path / 'projects'
+    projects.mkdir()
+    transcript = projects / 'claude-id.jsonl'
+    lines = [
+      json.dumps({'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hi'}})
+    ]
+    transcript.write_text(lines[0] + '\n')
+    monkeypatch.setenv('RIDE_SUMMONER', json.dumps(summoned_at(first + 1, 2)))
+    claude = ClaudeRecorder(
+      projects,
+      recorder_client,
+      llm={'model': 'claude'},
+      session=session,
+      started_after=0,
+      recording_map=native_map,
+    )
+    assert claude.tick()
+    [claude_entry] = native_map.records[transcript.stem]
+    claude_id = claude_entry.id
+    assert reader.get_trail(claude_id)['record'] == {
+      'format': 'claude',
+      'version': 1,
+      'id': transcript.stem,
+    }
+    assert reader.get_trail(claude_id).get('summoned_by') == {'trail_id': native_id}
+    waiting = operator.complete()
+    assert waiting['pointers_pending'] == waiting['versions_pending'] == 1
+    assert waiting['pointers_resolved'] == waiting['versions_declared'] == 0
+
+    second = _call(writer, 'late-call', tools=tools)
+    assert second == first + 1
+    writer.end('ok')
+    assert recorder.tick(final=True)
+    release = '2.3.45'
+    lines += [
+      json.dumps(
+        {
+          'type': 'user',
+          'uuid': f'u{i}',
+          'version': version,
+          'message': {'role': 'user', 'content': f'line {i}'},
+        }
+      )
+      for i, version in enumerate((release, '3.4.56'), 2)
+    ]
+    transcript.write_text('\n'.join(lines) + '\n')
+    assert claude.finalize()
+
+    dropped = lulid()
+    assert (
+      _response(
+        url,
+        'POST',
+        '/v1/trails',
+        payload=_start_payload(dropped, summoned_by=summoned_at(first, 1)),
+      )[0]
+      == 201
+    )
+    assert reader.get_trail(dropped).get('summoned_by') == {'trail_id': native_id}
+
+    assert admin.main(['trails', 'complete']) == 0
+    completed = json.loads(capsys.readouterr().out)
+    assert completed['pointers_resolved'] == completed['versions_declared'] == 1
+    assert completed['pointers_pending'] == completed['versions_pending'] == 0
+    claude_header = reader.get_trail(claude_id)
+    assert claude_header.get('summoned_by') == {
+      'trail_id': native_id,
+      'step': second,
+      'call_id': 'late-call',
+    }
+    assert claude_header['run'].get('harness_version') == release
+    assert operator.complete()['pointers_resolved'] == 0
+    assert operator.complete()['versions_declared'] == 0
+
+    for trail_id, expected in ((native_id, _step_lines(native_log)), (claude_id, lines)):
+      rows = reader.get_rows(trail_id)['rows']
+      assert [row['record'] for row in rows] == expected
+      assert [row['sha256'] for row in rows] == [record_sha256(line) for line in expected]
+      end = reader.get_trail(trail_id)['end']
+      assert end is not None and 'reason' in end and end['reason'] == 'ok'
+    index = reader.get_trail(native_id)['index']
+    assert index is not None and index['kinds']['llm_call'] == 2
+    assert [
+      item.get('content')
+      for item in reader.get_messages(claude_id, types=['user_input'])['messages']
+    ] == [
+      'hi',
+      'line 2',
+      'line 3',
+    ]
+    assert not list(legacy.iter_trails())
+
+
+def test_running_recorder_retries_start_by_digest_and_sends_held_batch(
+  provisioned, tmp_path, monkeypatch, recording_session
+):
+  log = tmp_path / 'running.jsonl'
+  writer = _run_log(log)
+  legacy = LegacyLocalStore(tmp_path / 'legacy')
+  original_start = legacy.start_trail
+  requests: list[StartRequest] = []
+
+  def capture(start: StartRequest) -> dict:
+    requests.append(start)
+    return original_start(start)
+
+  monkeypatch.setattr(legacy, 'start_trail', capture)
+  monkeypatch.setattr('bro.trails.legacy.network._HARD_RETRY_DELAYS_SECONDS', ())
+  with (
+    _dual_server(legacy, provisioned) as url,
+    LegacyNetworkStore(url, 'write') as client,
+    NetworkStore(url, 'read') as reader,
+    NetworkStore(url, 'admin') as operator,
+  ):
+    recorder = NativeRecorder(
+      log, client, session=recording_session, log_path=tmp_path / 'recorder.log'
+    )
+    assert recorder.tick()
+    [request] = requests
+    trail_id = request.id
+    assert trail_id is not None
+    digest = legacy.get_trail(trail_id)['start_sha256']
+    assert digest == request.start_sha256
+    [first] = _step_lines(log)
+    operator.freeze()
+    writer.step('user_input', 'held through the cutover', turn_index=1)
+    assert not recorder.tick()
+    assert legacy.get_trail(trail_id)['extent'] == 1
+
+    converted = start_request()
+    converted['id'] = trail_id
+    converted['record']['id'] = trail_id
+    converted['record']['format'] = 'bro'
+    converted['record']['version'] = 2
+    converted['run']['harness'] = 'bro'
+    converted['run']['version'] = 'conversion-fill'
+    with LocalStore(tmp_path / 'converted') as source:
+      source.start_trail(converted)
+      source.append_records(trail_id, 0, [first])
+      header = exported_header(source.get_trail(trail_id))
+    assert operator.begin_import(header)['created']
+    operator.import_rows(trail_id, 0, [first])
+    operator.seal_import(trail_id, trail_sha256([record_sha256(first)]))
+    operator.cutover({'starts': {trail_id: digest}, 'pointers': {}})
+    operator.unfreeze()
+
+    assert client.start_trail(request) == {
+      'id': trail_id,
+      'started_at': header['started_at'],
+      'extent': 1,
+      'created': False,
+    }
+    with pytest.raises(LegacyCollision):
+      client.start_trail(replace(request, surface='different'))
+    assert recorder.tick()
+    assert legacy.get_trail(trail_id)['extent'] == 1
+    assert reader.get_trail(trail_id)['run'].get('version') == 'conversion-fill'
+    assert [row['record'] for row in reader.get_rows(trail_id)['rows']] == _step_lines(log)
+    held = {'run_log': 1, 'body': _step_lines(log)[1]}
+    assert client.append_records(trail_id, 1, [held]) == {
+      'extent': 2,
+      'appended': 0,
+      'duplicate': True,
+    }
+    with pytest.raises(LegacyAppendConflict) as error:
+      client.append_records(trail_id, 1, [{**held, 'body': 'other record'}])
+    assert (error.value.expected, error.value.actual) == (1, 2)
+    assert client.append_records(trail_id, 2, []) == {'extent': 2, 'appended': 0}
+    old_liveness = reader.get_trail(trail_id)['last_alive_at']
+    client.keepalive(trail_id)
+    assert reader.get_trail(trail_id)['last_alive_at'] > old_liveness
+
+
+def test_old_recorder_refusals_name_the_installation_and_log_location(
+  provisioned, tmp_path, caplog
+):
+  location = {'host': 'old-host', 'workspace': 'old-workspace'}
+  legacy = LegacyLocalStore(tmp_path / 'legacy')
+  with (
+    _dual_server(legacy, provisioned) as url,
+    NetworkStore(url, 'admin') as operator,
+    LegacyNetworkStore(url, 'write') as client,
+  ):
+    start = start_request()
+    trail_id = start['id']
+    start['run']['location'] = location
+    with LocalStore(tmp_path / 'converted') as source:
+      source.start_trail(start)
+      header = exported_header(source.get_trail(trail_id))
+    operator.begin_import(header)
+    operator.seal_import(trail_id, trail_sha256([]))
+    _cut_over(operator)
+
+    base = _start_payload(trail_id, location=location)
+    for payload in (
+      {key: value for key, value in base.items() if key != 'id'},
+      {**base, 'lineage': {}, 'location': {'host': 'request-host'}},
+      {**base, 'body': {'records': ['old']}},
+    ):
+      status, answer = _response(url, 'POST', '/v1/trails', payload=payload, token='write')
+      assert status == 400 and 'update the installation' in answer['error']
+    for operation in (
+      lambda: client.append_records(trail_id, 0, []),
+      lambda: client.end_trail(trail_id, 'ok'),
+      lambda: client.keepalive(trail_id),
+    ):
+      with pytest.raises(LegacyInvalidRequest, match='update the installation'):
+        operation()
+    missing = lulid()
+    with pytest.raises(LegacyInvalidRequest, match='update the installation'):
+      client.keepalive(missing)
+    events = [
+      record.getMessage().split('recorder ', 1)[1]
+      for record in caplog.records
+      if 'recorder update-required' in record.getMessage()
+    ]
+    assert events == [
+      "update-required trail_id=None host='old-host' workspace='old-workspace'",
+      f"update-required trail_id={trail_id!r} host='request-host' workspace='old-workspace'",
+      *[f"update-required trail_id={trail_id!r} host='old-host' workspace='old-workspace'"] * 4,
+      f'update-required trail_id={missing!r} host=None workspace=None',
+    ]
+
+
+def test_adapter_validates_declarations_and_record_envelopes(provisioned, tmp_path):
+  with (
+    _dual_server(LegacyLocalStore(tmp_path), provisioned) as url,
+    LegacyNetworkStore(url, 'write') as client,
+    NetworkStore(url, 'read') as reader,
+    NetworkStore(url, 'admin') as operator,
+  ):
+    with pytest.raises(InvalidRequest, match='complete requires the postgres store'):
+      operator.complete()
+    _cut_over(operator)
+    trail_id = lulid()
+    for change in (
+      {'harness': 'other'},
+      {'subject': 'not declared'},
+      {'native': {'llm': {}, 'segment': 'wrong-for-native'}},
+      {'body': {'records': [], 'unknown': True}},
+      {'hold': []},
+      {'forked_from': {'trail_id': lulid(), 'step_id': 0}},
+    ):
+      assert (
+        _response(url, 'POST', '/v1/trails', payload=_start_payload(trail_id, **change))[0] == 400
+      )
+    assert _response(url, 'POST', '/v2/admin/complete', token='write')[0] == 403
+    known_release = '2.7.4'
+    summoner = lulid()
+    request = StartRequest.from_wire(
+      _start_payload(
+        trail_id,
+        harness='claude',
+        native={'llm': {}, 'segment': 'claude-record', 'harness_version': known_release},
+        summoned_by={'trail_id': summoner, 'step_id': 42},
+      )
+    )
+    assert client.start_trail(request)['created']
+    header = reader.get_trail(trail_id)
+    assert header['run'].get('harness_version') == known_release
+    assert header.get('summoned_by') == {'trail_id': summoner}
+    with pytest.raises(LegacyInvalidRequest, match='record shape'):
+      client.append_records(trail_id, 0, [{'run_log': 1, 'body': 'bad for Claude'}])
+    raw = 'not JSON, but the recorder text is opaque'
+    assert client.append_records(trail_id, 0, [raw])['appended'] == 1
+    assert reader.get_row(trail_id, 0)['record'] == raw
+    assert operator.complete()['versions_declared'] == 0
+
+
+def test_deleting_an_adapted_trail_detaches_its_legacy_recorder(provisioned, tmp_path):
+  with (
+    _dual_server(LegacyLocalStore(tmp_path), provisioned) as url,
+    LegacyNetworkStore(url, 'write') as legacy,
+    NetworkStore(url, 'write') as writer,
+    NetworkStore(url, 'admin') as operator,
+  ):
+    _cut_over(operator)
+    request = start_request()
+    trail_id = request['id']
+    old = StartRequest.from_wire(
+      _start_payload(trail_id, summoned_by={'trail_id': lulid(), 'step_id': 0, 'index': 1})
+    )
+    assert legacy.start_trail(old)['created']
+    assert operator.complete()['pointers_pending'] == 1
+
+    operator.delete_trail(trail_id)
+    assert writer.start_trail(request)['created']
+    with pytest.raises(LegacyCollision):
+      legacy.start_trail(old)
+    with pytest.raises(LegacyInvalidRequest, match='update the installation'):
+      legacy.append_records(trail_id, 0, [{'run_log': 1, 'body': 'from the deleted trail'}])
+    assert operator.complete()['pointers_pending'] == 0
+
+
+def test_repeating_a_start_is_retryable_when_the_winner_is_deleted(
+  provisioned, tmp_path, monkeypatch
+):
+  with (
+    _dual_server(LegacyLocalStore(tmp_path), provisioned) as url,
+    NetworkStore(url, 'admin') as operator,
+  ):
+    _cut_over(operator)
+    trail_id = lulid()
+    payload = _start_payload(trail_id)
+    assert _response(url, 'POST', '/v1/trails', payload=payload)[0] == 201
+    repeat = TransitionStore._repeat_start
+
+    def delete_before_lock(store, database, repeated_id, digest):
+      assert repeated_id == trail_id
+      operator.delete_trail(repeated_id)
+      return repeat(store, database, repeated_id, digest)
+
+    monkeypatch.setattr(TransitionStore, '_repeat_start', delete_before_lock)
+    assert _response(url, 'POST', '/v1/trails', payload=payload)[0] == 503
+    assert _response(url, 'POST', '/v1/trails', payload=payload)[0] == 201
