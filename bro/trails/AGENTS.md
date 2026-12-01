@@ -90,8 +90,18 @@ Write transactions and the legacy unreported-trail sweep share an advisory lock 
 `trails reset` empties the PostgreSQL store and the transition metadata while legacy is serving.
 The commands require the administer permission and print the resulting state as JSON.
 
-After cutover, `/v1` reads answer 410.
-Once unfrozen, its four recorder routes answer 503 until the adapter serves them and all other writes answer 410.
+After cutover, `/v1` reads and non-recording writes answer 410 once admitted.
+When unfrozen, the adapter accepts named starts with no initial records, appends, ends and keepalives over `/v1` and writes them to PostgreSQL.
+It answers retries by the original named-start digest, including starts imported at cutover.
+Other recorders receive an invalid-request response that tells them to update the installation.
+`trails complete` requires PostgreSQL to be serving and adds counts to the transition state:
+resolved, dropped and pending summon pointers, and declared and pending Claude releases.
+Run it before retiring the adapter to recover declarations the recorders could not supply at start.
+
+For the retirement check, read the service's `trails /v1 recorder start trail_id=… host=… workspace=…` and `trails /v1 recorder update-required trail_id=… host=… workspace=…` log lines since cutover.
+Values are quoted when present and `None` when unavailable.
+These lines identify installations still on `/v1` but do not prove every older session has ended.
+
 With no `legacy` member a PostgreSQL server listens on `/v2` alone and does not read transition state.
 A legacy credential without PostgreSQL keeps serving `/v1` alone.
 

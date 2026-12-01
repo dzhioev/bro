@@ -150,6 +150,7 @@ def main(argv: list[str]) -> Optional[int]:
     ('freeze', 'stop recording and wait for writes in flight', NetworkStoreV2.freeze),
     ('unfreeze', 'resume recording and make a cutover final', NetworkStoreV2.unfreeze),
     ('reset', 'empty postgres before cutover', NetworkStoreV2.reset),
+    ('complete', 'fill deferred /v1 summon pointers and Claude releases', NetworkStoreV2.complete),
   ):
     subparsers.add_parser(name, help=help_text).set_handler(
       lambda command=command: _dispatch_transition(command)
