@@ -1150,7 +1150,8 @@ The root's reading fixes configuration and recipe defaults for the whole tree.
 A peer the control cannot attribute to a mission is denied.
 Every launch is subject to the [summon allowance](#summon-allowance), independently of its authority.
 Denials reply immediately and land in the journal and audit as `denied` transitions (reason, quest id, summoner, and bounded request args).
-Each spawned child records `summoned_by` provenance from the summoner's current trail plus the summoning bro's own `tool_call` step id when the request carries one.
+A child with summon attribution records `summoned_by` with the summoner's current trail id.
+A native tool summon also names the step containing the response and the id of the tool call in that response.
 Owner attribution has one shape in the audit: `{workspace, type, extension?, trail_id?}`, with the owner's extension view.
 The trail is read from the pointer under that session's records directory for every request because a harness may move a session to a new trail mid-run, with the answered quest’s journal `trail` mark as fallback.
 The authorized spawn carries its `SummonSpawner` into the dispatcher with the requesting peer as parent.
@@ -1436,13 +1437,17 @@ Wrappers and session daemons rely on a small set of env vars:
 A managed session records its trail through the backend the session's own `trails` credential selects, and to the local filesystem where that kind's unpicked empty instance is absent.
 A selected or present `trails` name must load like every other held credential;
 `--no-trails` removes the recording need, and the session records no trail.
-For local storage, the launch description binds the host's `<runtime-root>/trails` at `/var/ride/trails` inside the container, so the trail survives container removal and is visible to host-side `rewind` while the session runs.
+The service backend records over `/v2`.
+For local storage, the launch description binds the host's `<runtime-root>/trails` at `/var/ride/trails` inside the container, and the recorder writes under `store/` in that root.
+A boxed joined member writes to a private store in its party records;
+when that member settles, the host imports it, preserving edges into another store.
 
 Whichever harness records it, the trail carries the launch recipe and the managed-session facts
-— the session's location, its launch line, and the attached tree's state in the header's `git`, read off the session env by `bro.trails.record.session`
+— its location, launch line and attached tree's state under `run` in the header
 — and the session publishes its current trail id to its trail pointer (`bro/monitor/trail_pointer.py`),
 from which summon control stamps the session's summoned children with `summoned_by.trail_id` (see "Summoning another bro").
-Each harness writes a local record of its run, a native run log or Claude transcript, and a separate session recorder turns it into a trail.
+Each harness writes a local record of its run, a native run log or Claude transcript.
+Its recorder declares that file in the trail header and appends the record lines as text.
 No lifetime reopens a trail an earlier one recorded.
 A native lifetime writes a new log and records a new trail, with a `resume` edge to the trail of the log it continues.
 Its recorder completes predecessor trails from the local logs before forking, recording unknown ancestors oldest first.

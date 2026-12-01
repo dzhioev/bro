@@ -126,7 +126,10 @@ class Loop(LLM):
         assert part.call_id is not None and part.name is not None
         self.observer.on_event(ToolCallEvent(part.call_id, part.name, part.arguments))
         if llm_call_step_id is not None:
-          self._tool_call_sources[part.call_id] = {'step_id': llm_call_step_id, 'index': part.index}
+          self._tool_call_sources[part.call_id] = {
+            'step': llm_call_step_id,
+            'call_id': part.call_id,
+          }
 
   @contextlib.contextmanager
   def _current_tool_step(self, call_id: str):

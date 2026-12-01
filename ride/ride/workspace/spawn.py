@@ -415,18 +415,17 @@ def _adopt_member_trails(records: Path) -> bool:
   surviving and being discoverable like any other. A member that did not record
   locally leaves no such layout and needs no adoption; an unboxed member records
   straight to the host store and never reaches here."""
-  from bro.trails.legacy.local import LocalStore
-  from bro.trails.legacy.store import local_root
-  from bro.trails.legacy.transfer import import_layout
+  from bro.trails.local import LocalStore
+  from bro.trails.store import ToolNotFound, TrailCollision, TrailNotFound, local_root
+  from bro.trails.transfer import import_layout
 
-  member_root = records / 'trails'
-  if not (member_root / 'trails').is_dir():
+  member_root = records / 'trails' / 'store'
+  if not (member_root / 'layout.json').is_file():
     return True
   try:
-    # the member's trail is summoned by its summoner's, which lives in the ride's
-    # backend, not necessarily this local store
-    import_layout(member_root, LocalStore(local_root(), external_parents_ok=True))
-  except (OSError, ValueError, RuntimeError) as error:
+    with LocalStore(local_root(), allow_external_parents=True) as store:
+      import_layout(member_root, store)
+  except (OSError, ValueError, RuntimeError, ToolNotFound, TrailCollision, TrailNotFound) as error:
     log.warning('could not adopt party member trails from %s: %s', member_root, error)
     return False
   shutil.rmtree(member_root)

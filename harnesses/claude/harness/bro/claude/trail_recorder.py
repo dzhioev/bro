@@ -26,9 +26,7 @@ marking its entry ended; a transcript it turns back to is followed by the same
 rules. A transcript that shrank below its trail ends that trail and loses its
 entries.
 
-The append endpoint classifies records and folds usage, turns, harness version,
-and claude's generated title into the header. Quiet ticks keep the trail alive
-for the server's lost-sweep. The current trail id is published to the session's
+Quiet ticks report liveness without appending a record. The current trail id is published to the session's
 trail pointer (`monitor/trail_pointer.py`) for summon provenance.
 
 The daemon is started by the Claude session runner (`harnesses/claude/harness/bro/claude/recorder.py`) next to
@@ -42,7 +40,8 @@ import json
 import os
 import signal
 import threading
-from collections.abc import Callable, Iterable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -50,22 +49,15 @@ from typing import Any, NamedTuple, Optional
 from bro.base import configs, credentials, log
 from bro.base.args import Parser
 from bro.claude.claude_config import transcript_clock_now
+from bro.claude.provisioning import claude_code_version
 from bro.claude.session_end_state import RAISE_TOOL
 from bro.claude.transcripts import read_lines_after, watching
-from bro.claude_trails.format import CLAUDE_FORMAT
-from bro.launch.hold import session_hold
+from bro.claude_trails.projector import CLAUDE_PROJECTOR
+from bro.launch.hold import HOLD_VARIABLE
 from bro.monitor import SESSION_DIR_ENV, health, session_dir, trail_pointer
 from bro.summon import summoned_by_from_env
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.rows import project_messages
-from bro.trails.legacy.store import (
-  InvalidRequest,
-  PermissionDenied,
-  TrailCollision,
-  TrailNotFound,
-  TrailsStore,
-  default_store,
-)
+from bro.trails.model import Declared, Edge
+from bro.trails.projectors import Message, empty_fold, parse_record
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
 from bro.trails.record.session import ManagedSession, managed_session
 from bro.trails.record.settling import (
@@ -76,8 +68,25 @@ from bro.trails.record.settling import (
   verify_trail,
 )
 from bro.trails.record.spine import MappedStart, Recording
+from bro.trails.store import (
+  AppendConflict,
+  InvalidRequest,
+  PermissionDenied,
+  TrailCollision,
+  TrailNotFound,
+  TrailsStore,
+  default_store,
+)
+from bro.trails.wire import AppendBatch, append_batches
 
-_REFUSALS = (InvalidRequest, PermissionDenied, TrailCollision, TrailNotFound, RecordingMapError)
+_REFUSALS = (
+  AppendConflict,
+  InvalidRequest,
+  PermissionDenied,
+  TrailCollision,
+  TrailNotFound,
+  RecordingMapError,
+)
 
 
 class _Signature(NamedTuple):
@@ -116,18 +125,7 @@ def _user_content_has_text(content: Any) -> bool:
   )
 
 
-def _projected_messages(records: list[str], offset: int) -> list[dict]:
-  """the tool calls and user inputs `records` carry, projected the way the store
-  projects the rows they become. a recording token holds no read permission, so
-  a trail's own writer derives what it needs from what it wrote."""
-  return project_messages(
-    CLAUDE_FORMAT,
-    [{'step_id': offset + index, 'body': record} for index, record in enumerate(records)],
-    {'tool_call', 'user_input'},
-  )
-
-
-def _fold_raise_reason(raised: Optional[str], messages: Iterable[dict]) -> Optional[str]:
+def _fold_raise_reason(raised: Optional[str], messages: Iterable[Message]) -> Optional[str]:
   """carry the terminal raise reason across a batch: a `raise` call sets it, and
   anything the human types afterwards clears it again."""
   for message in messages:
@@ -147,7 +145,7 @@ def _fold_raise_reason(raised: Optional[str], messages: Iterable[dict]) -> Optio
 
 
 def _record(raw: str) -> dict:
-  entry = CLAUDE_FORMAT.parse(raw).native['record']
+  entry = parse_record(raw)
   return entry if isinstance(entry, dict) else {}
 
 
@@ -208,7 +206,7 @@ class _Plan:
   which the open span of the record's last trail closes."""
 
   spans: tuple[Span, ...]
-  edge: Optional[dict[str, Any]] = None
+  edge: Optional[Edge] = None
   closing: Optional[int] = None
 
 
@@ -240,7 +238,7 @@ class _Planner:
         return None
       return _Plan(
         (Span(first),),
-        {'trail_id': settled.entry.id, 'step_id': settled.extent - 1, 'kind': 'resume'},
+        {'trail_id': settled.entry.id, 'step': settled.extent - 1, 'kind': 'resume'},
         settled.extent if settled.entry.spans[-1].end is None else None,
       )
     first_record = transcript.first_record()
@@ -269,7 +267,7 @@ class _Planner:
         spans = (Span(line + 1),)
         if first_record > 0:
           spans = (Span(0, first_record), *spans)
-        return _Plan(spans, {'trail_id': trail_id, 'step_id': step, 'kind': 'branch'})
+        return _Plan(spans, {'trail_id': trail_id, 'step': step, 'kind': 'branch'})
     return _ROOT
 
   def _path(self, record_id: str) -> Path:
@@ -379,6 +377,8 @@ class _StretchRecorder:
     self._pending = pending
     self._position = position
     self._raised: Optional[str] = None
+    self._fold = empty_fold()
+    self._batches: deque[AppendBatch] = deque()
 
   @property
   def record_id(self) -> str:
@@ -397,18 +397,19 @@ class _StretchRecorder:
       return _Progress.QUIET
     if signature.size < self._position.byte_extent:
       return _Progress.REWOUND
+    changed = self._append_pending()
     records, byte_extent = self._pending, self._position.byte_extent
     if signature != self._position.signature:
       grown, byte_extent = read_lines_after(self.path, byte_extent)
       records = [*records, *grown]
-    if len(records) == 0:
-      self._position = _Position(signature, byte_extent)
-      self._recording.keepalive_if_idle()
-      return _Progress.QUIET
-    offset = self._recording.append(records)
-    self._raised = _fold_raise_reason(self._raised, _projected_messages(records, offset))
+    self._batches.extend(
+      append_batches(((record, None) for record in records), self._recording.extent)
+    )
     self._pending = []
     self._position = _Position(signature, byte_extent)
+    if not self._append_pending() and not changed:
+      self._recording.keepalive_if_idle()
+      return _Progress.QUIET
     log.info(
       'recorded trail %s (%d lines, transcript %s)',
       self.trail_id,
@@ -416,6 +417,20 @@ class _StretchRecorder:
       self.record_id[:12],
     )
     return _Progress.ADVANCED
+
+  def _append_pending(self) -> bool:
+    changed = bool(self._batches)
+    while self._batches:
+      batch = self._batches[0]
+      offset = self._recording.append(batch.records)
+      self._batches.popleft()
+      self._raised = _fold_raise_reason(self._raised, self._messages(batch.records, offset))
+    return changed
+
+  def _messages(self, records: list[str], offset: int) -> Iterator[Message]:
+    for step, record in enumerate(records, offset):
+      self._fold, entry = CLAUDE_PROJECTOR.fold(self._fold, step, record)
+      yield from CLAUDE_PROJECTOR.messages(step, record, entry)
 
   def is_quiet(self) -> bool:
     """True when the transcript has not been written since the last read."""
@@ -611,7 +626,7 @@ class Recorder:
       pending=_compose(lines, self._start.spans),
       position=_Position(signature, byte_extent),
     )
-    edge = self._start.start.request.forked_from
+    edge = self._start.start.request.get('forked_from')
     self._start = None
     self._read = None
     self._active = active
@@ -624,32 +639,36 @@ class Recorder:
         path.stem[:12],
         edge['kind'],
         edge['trail_id'],
-        edge['step_id'],
+        edge['step'],
       )
     trail_pointer.publish(active.trail_id)
     active.tick()
     return True
 
-  def _request(self, record_id: str, edge: Optional[dict[str, Any]]) -> StartRequest:
-    return StartRequest(
-      harness='claude',
-      version=configs.VERSION,
-      interactive=True,
-      surface='ride',
-      native={
-        'llm': self.llm,
-        'segment': record_id,
-        'ride_command': self.session.ride_command,
-        'harness_version': 'unknown',
+  def _request(self, record_id: str, edge: Optional[Edge]) -> Declared:
+    declaration: Declared = {
+      'record': {'format': 'claude', 'version': 1, 'id': record_id},
+      'run': {
+        'harness': 'claude',
+        'version': configs.VERSION,
+        'bro': os.environ['RIDE_BRO'],
+        'hold': os.environ[HOLD_VARIABLE],
+        'interactive': True,
+        'surface': 'ride',
+        'recipe': self.llm,
+        'harness_version': claude_code_version(),
+        'launch': self.session.ride_command,
+        'location': self.session.location,
       },
-      location=self.session.location,
-      git=self.session.git,
-      body={'records': []},
-      bro=os.environ.get('RIDE_BRO'),
-      hold=session_hold(),
-      summoned_by=self.summoned_by,
-      forked_from=edge,
-    )
+    }
+    git = self.session.git
+    if git is not None:
+      declaration['run']['git'] = git
+    if edge is not None:
+      declaration['forked_from'] = edge
+    if self.summoned_by is not None:
+      declaration['summoned_by'] = self.summoned_by
+    return declaration
 
   def _end(self, active: _StretchRecorder, *, forget: bool = False) -> None:
     """end the trail and mark its entry ended, or remove the record's entries
@@ -712,8 +731,9 @@ def _watch(recorder: Recorder, interval: int, log_path: Path) -> None:
 def record_session(
   projects_dir: Path,
   log_path: Path,
+  *,
+  llm: str,
   interval: int = 3,
-  llm: Optional[str] = None,
 ) -> int:
   session = managed_session()
   directory = session_dir()
@@ -721,9 +741,12 @@ def record_session(
     log.error('%s is unset: the trail recorder runs inside a managed session', SESSION_DIR_ENV)
     return 1
   try:
-    llm_recipe = json.loads(llm) if llm is not None else {}
+    llm_recipe = json.loads(llm)
   except json.JSONDecodeError as e:
     log.error('invalid --llm json: %s', e)
+    return 1
+  if not isinstance(llm_recipe, dict):
+    log.error('--llm must be a json object')
     return 1
 
   try:
@@ -741,16 +764,17 @@ def record_session(
     health.write('error', 'config not found: trails', interval=None, diagnostics=str(log_path))
     return 1
 
-  recorder = Recorder(
-    projects_dir,
-    client,
-    llm=llm_recipe,
-    session=session,
-    started_after=transcript_clock_now(projects_dir),
-    recording_map=recording_map,
-  )
-  log.info('recording %s (interval=%ds, workspace=%s)', projects_dir, interval, session.workspace)
-  _watch(recorder, interval, log_path)
+  with client:
+    recorder = Recorder(
+      projects_dir,
+      client,
+      llm=llm_recipe,
+      session=session,
+      started_after=transcript_clock_now(projects_dir),
+      recording_map=recording_map,
+    )
+    log.info('recording %s (interval=%ds, workspace=%s)', projects_dir, interval, session.workspace)
+    _watch(recorder, interval, log_path)
   return 0
 
 
@@ -776,7 +800,7 @@ def main(argv: list[str]) -> Optional[int]:
   )
   parser.add_argument(
     '--llm',
-    default=None,
-    help='launch recipe json for native.llm, e.g. {"model": "...", "effort": "..."}',
+    required=True,
+    help='launch recipe as a json object',
   )
   return record_session(**parser.parse(argv))

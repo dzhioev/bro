@@ -17,7 +17,6 @@ from bro.trails.model import (
   StoredRow,
   TrailCollision,
   TrailDigest,
-  canonical_json_bytes,
   tools_sha256,
   validate_exported_header,
   validate_stored_row,
@@ -30,9 +29,7 @@ from bro.trails.store import (
   TrailsStore,
   check_rows,
 )
-
-IMPORT_CHUNK_ROWS = 100
-IMPORT_CHUNK_BYTES = 8 * 1024 * 1024
+from bro.trails.wire import append_batches
 
 
 def exported_header(header: Header) -> StoredHeader:
@@ -119,26 +116,6 @@ def export_trails(
   return exported
 
 
-def _record_chunks(rows: Iterable[StoredRow], offset: int) -> Iterator[list[str]]:
-  def envelope_size(offset: int) -> int:
-    return len(canonical_json_bytes({'offset': offset, 'records': []})) - 1
-
-  chunk: list[str] = []
-  size = envelope_size(offset)
-  for row in rows:
-    record = row['record']
-    encoded_size = len(canonical_json_bytes(record)) + 1
-    if chunk and (len(chunk) >= IMPORT_CHUNK_ROWS or size + encoded_size > IMPORT_CHUNK_BYTES):
-      yield chunk
-      offset += len(chunk)
-      chunk = []
-      size = envelope_size(offset)
-    chunk.append(record)
-    size += encoded_size
-  if chunk:
-    yield chunk
-
-
 def import_trail(
   store: TrailsStore,
   header: StoredHeader,
@@ -174,7 +151,8 @@ def import_trail(
       digest.update(row['sha256'])
       yield row
 
-  for chunk in _record_chunks(remaining(), extent):
+  for batch in append_batches(((row['record'], None) for row in remaining()), extent):
+    chunk = batch.records
     appended = store.import_rows(trail_id, extent, chunk)
     extent += len(chunk)
     if appended['extent'] != extent:

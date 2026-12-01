@@ -2,11 +2,11 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
 from bro.base import log
-from bro.trails.legacy.store import AppendConflict, TrailNotFound, TrailsStore
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, TrailEntry
+from bro.trails.store import AppendConflict, TrailNotFound, TrailsStore
 
 
 def trail_extent(store: TrailsStore, trail_id: str) -> int:
@@ -14,7 +14,7 @@ def trail_extent(store: TrailsStore, trail_id: str) -> int:
   try:
     response = store.append_records(trail_id, 0, [])
   except AppendConflict as conflict:
-    extent = conflict.actual
+    extent = conflict.extent
   else:
     extent = response['extent']
   if not isinstance(extent, int) or isinstance(extent, bool) or extent < 0:
@@ -32,7 +32,7 @@ def settle_record(
   recording_map: RecordingMap,
   record_id: str,
   store: TrailsStore,
-  records: Sequence[Any],
+  records: Sequence[str],
 ) -> Optional[SettledTrail]:
   """verify the newest standing entry against the record's append payloads."""
   entries = recording_map.records.get(record_id)
@@ -58,7 +58,7 @@ def settle_record(
 
 
 def verify_trail(
-  store: TrailsStore, entry: TrailEntry, extent: int, records: Sequence[Any]
+  store: TrailsStore, entry: TrailEntry, extent: int, records: Sequence[str]
 ) -> bool:
   """whether the store's row at the trail's last held step is the record's item
   there, resent as an append the store answers as a duplicate."""

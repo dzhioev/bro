@@ -393,3 +393,11 @@ def build_store(config: dict[str, Any]) -> TrailsStore:
       raise InvalidRequest('trails service base_url and token must be non-empty strings')
     return NetworkStore(base_url, token)
   raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres, service')
+
+
+def selects_local_storage(store: credentials.Store) -> bool:
+  return resolve_config(store).get('backend') == 'local'
+
+
+def default_store() -> TrailsStore:
+  return build_store(resolve_config(credentials.default_store()))

@@ -678,31 +678,35 @@ time.sleep(30)
 
 class TestMemberTrailAdoption:
   def _record_member_trail(self, records: Path) -> str:
-    from bro.trails.legacy.local import LocalStore
-    from bro.trails.legacy.model import StartRequest
+    from bro.base.lulid import lulid
+    from bro.trails.local import LocalStore
 
-    store = LocalStore(records / 'trails')
-    # a joined member's trail is summoned by its summoner's, which — for a
-    # service-backed or --no-trails first session — lives in another backend, not
-    # this local store; adoption must carry that external pointer
-    trail_id = store.start_trail(
-      StartRequest(
-        harness='bro',
-        bro='dev',
-        version='test',
-        interactive=False,
-        surface='ask',
-        native={'llm': {'type': 'echo', 'model': 'echo'}},
-        summoned_by={'trail_id': 'service-parent', 'step_id': 0},
-        body={'records': [{'kind': 'system_prompt', 'body': 'prompt'}]},
-      )
-    )['id']
+    store = LocalStore(records / 'trails' / 'store')
+    trail_id = lulid()
+    store.start_trail(
+      {
+        'id': trail_id,
+        'record': {'format': 'bro', 'version': 2, 'id': 'member-run'},
+        'run': {
+          'harness': 'bro',
+          'bro': 'dev',
+          'version': 'test',
+          'hold': 'unattended',
+          'interactive': False,
+          'surface': 'ask',
+          'recipe': {},
+        },
+        'forked_from': {'trail_id': 'external-history', 'step': 4, 'kind': 'resume'},
+        'summoned_by': {'trail_id': 'service-parent', 'step': 0, 'call_id': 'summon-member'},
+      }
+    )
+    store.append_records(trail_id, 0, ['member row'])
     store.end_trail(trail_id, 'ok')
     return trail_id
 
   def _host_store(self, monkeypatch, tmp_path):
-    from bro.trails.legacy.local import LocalStore
-    from bro.trails.legacy.store import local_root
+    from bro.trails.local import LocalStore
+    from bro.trails.store import local_root
 
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data'))
     monkeypatch.delenv('RIDE_IN_CONTAINER', raising=False)
@@ -727,7 +731,17 @@ class TestMemberTrailAdoption:
     assert not records.exists()
     adopted = host.get_trail(trail_id)
     assert adopted['id'] == trail_id
-    assert adopted['summoned_by']['trail_id'] == 'service-parent'
+    assert adopted.get('summoned_by') == {
+      'trail_id': 'service-parent',
+      'step': 0,
+      'call_id': 'summon-member',
+    }
+    assert adopted.get('forked_from') == {
+      'trail_id': 'external-history',
+      'step': 4,
+      'kind': 'resume',
+    }
+    assert host.get_row(trail_id, 0)['record'] == 'member row'
 
   @pytest.mark.asyncio
   async def test_failed_exit_keeps_records_but_still_adopts_the_trail(self, monkeypatch, tmp_path):
@@ -741,8 +755,37 @@ class TestMemberTrailAdoption:
     )
 
     assert records.is_dir()  # kept for inspection on failure
-    assert not (records / 'trails').exists()  # the trail moved to the host store
+    assert not (records / 'trails' / 'store').exists()  # the trail moved to the host store
     assert host.get_trail(trail_id)['id'] == trail_id
+
+  @pytest.mark.asyncio
+  async def test_colliding_import_preserves_the_member_store(self, monkeypatch, tmp_path):
+    host = self._host_store(monkeypatch, tmp_path)
+    records = tmp_path / 'workspace' / 'party' / 'broker-CH'
+    records.mkdir(parents=True)
+    trail_id = self._record_member_trail(records)
+    host.start_trail(
+      {
+        'id': trail_id,
+        'record': {'format': 'test', 'version': 1, 'id': 'unrelated-record'},
+        'run': {
+          'harness': 'test',
+          'bro': 'dev',
+          'version': 'test',
+          'hold': 'unattended',
+          'interactive': False,
+          'surface': 'test',
+          'recipe': {},
+        },
+      }
+    )
+
+    await workspace_spawn._settle_member(
+      workspace_spawn.PartyMembers(), MagicMock(), 'party-workspace', records, 0
+    )
+
+    assert (records / 'trails' / 'store').is_dir()
+    assert host.get_trail(trail_id)['record']['id'] == 'unrelated-record'
 
   @pytest.mark.asyncio
   async def test_a_member_that_did_not_record_locally_needs_no_adoption(

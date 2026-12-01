@@ -10,7 +10,7 @@ from bro.monitor import health, trail_pointer
 from bro.native import recorder
 from bro.native.recorder import session_recorder
 from bro.native.run_log_test_helper import open_log, session_environment
-from bro.trails.legacy.store import default_store
+from bro.trails.store import default_store
 
 
 def test_recorder_exiting_without_readiness_refuses_launch(tmp_path, monkeypatch):
@@ -50,8 +50,9 @@ def test_real_lifetime_stops_after_the_log_and_preserves_pointer(tmp_path, monke
   identifier = trail_pointer.read(pointer)
   assert identifier is not None
   with default_store() as store:
-    assert len(list(store.iter_steps(identifier))) == 2
-    assert store.get_trail(identifier)['end']['reason'] == 'ok'
+    assert store.get_trail(identifier)['extent'] == 2
+    end = store.get_trail(identifier)['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
   assert trail_pointer.read(pointer) == identifier
   health_path = health.health_path()
   assert health_path is not None

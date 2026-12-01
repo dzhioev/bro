@@ -4,12 +4,12 @@ import copy
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
 from bro.base.lulid import lulid
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.store import TrailsStore
+from bro.trails.model import Declared, StartRequest, validate_start
 from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
+from bro.trails.store import TrailsStore
 
 KEEPALIVE_INTERVAL_SECONDS = 60.0
 
@@ -37,9 +37,9 @@ class Recording:
 
   def append(
     self,
-    records: list[Any],
+    records: list[str],
     *,
-    tools: Optional[dict[str, Any]] = None,
+    tools: Optional[dict[str, list]] = None,
   ) -> int:
     """append one batch and return its starting ordinal."""
     with self._lock:
@@ -96,18 +96,22 @@ class MappedStart:
     recording_map: RecordingMap,
     record_id: str,
     spans: tuple[Span, ...],
-    request: StartRequest,
+    declaration: Declared,
     *,
     closing: Optional[int] = None,
   ) -> 'MappedStart':
     """`closing` is the extent at which the open span of the record's last trail
     is closed, in the same map write as the new entry."""
-    if request.id is not None or request.lineage is not None:
-      raise ValueError('a mapped start requires an unnamed request without lineage')
-    wire = copy.deepcopy(request.to_wire())
-    wire['id'] = lulid()
-    named = StartRequest.from_wire(wire)
-    entry = TrailEntry(wire['id'], spans, forked_from=named.forked_from)
+    if 'id' in declaration:
+      raise ValueError('a mapped start must not select its id')
+    named = validate_start({'id': lulid(), **copy.deepcopy(declaration)})
+    edge = named.get('forked_from')
+    map_edge = (
+      {'trail_id': edge['trail_id'], 'step_id': edge['step'], 'kind': edge['kind']}
+      if edge is not None
+      else None
+    )
+    entry = TrailEntry(named['id'], spans, forked_from=map_edge)
     entries = list(recording_map.records.get(record_id, []))
     if closing is not None:
       entries[-1] = entries[-1].close(closing)

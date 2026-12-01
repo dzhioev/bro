@@ -1,29 +1,29 @@
 """Record a managed session's native run log into a trail."""
 
 import contextlib
-import json
 import os
 import signal
 import threading
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import watchfiles
 
 from bro.base import credentials, log
 from bro.base.args import Parser
 from bro.monitor import SESSION_DIR_ENV, health, session_dir, trail_pointer
-from bro.native.run_log import STEP_KINDS, Entry, Reader, RunLogError, private_directory, read
-from bro.native_trails.format import STEP_LINE_FORMAT
+from bro.native.run_log import Entry, Reader, RunLogError, private_directory, read
 from bro.run_lifecycle import RunLifecycle
 from bro.summon import summoned, summoned_by_from_env
-from bro.trails.legacy.model import StartRequest, canonical_json_bytes
-from bro.trails.legacy.store import (
-  IMPORT_CHUNK_BYTES,
-  IMPORT_CHUNK_ROWS,
+from bro.trails.model import Declared, Edge, Run
+from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span
+from bro.trails.record.session import ManagedSession, managed_session
+from bro.trails.record.settling import settle_record
+from bro.trails.record.spine import MappedStart, Recording
+from bro.trails.store import (
   AppendConflict,
   InvalidRequest,
   PermissionDenied,
@@ -32,32 +32,17 @@ from bro.trails.legacy.store import (
   TrailsStore,
   default_store,
 )
-from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span
-from bro.trails.record.session import ManagedSession, managed_session
-from bro.trails.record.settling import settle_record
-from bro.trails.record.spine import MappedStart, Recording
+from bro.trails.wire import (
+  APPEND_MAX_BYTES,
+  APPEND_MAX_RECORDS,
+  AppendBatch,
+  ToolAttachment,
+  append_batches,
+)
 
 
 class _Refusal(RuntimeError):
   pass
-
-
-@dataclass
-class _Batch:
-  records: list[dict]
-  tools: dict[str, Any]
-  duplicate_only: bool = False
-
-  def portion(self, start: int, stop: int, *, duplicate_only: bool = False) -> '_Batch':
-    records = self.records[start:stop]
-    digests: set[str] = set()
-    for record in records:
-      value = json.loads(record['body'])
-      if value['kind'] == 'llm_call':
-        digests.add(value['tools_sha256'])
-    return _Batch(
-      records, {key: value for key, value in self.tools.items() if key in digests}, duplicate_only
-    )
 
 
 class Recorder:
@@ -88,8 +73,8 @@ class Recorder:
     self._start: Optional[MappedStart] = None
     self._skip = 0
     self._entries: list[Entry] = []
-    self._batches: deque[_Batch] = deque()
-    self._tools: dict[str, Any] = {}
+    self._batches: deque[AppendBatch] = deque()
+    self._tools: dict[str, list] = {}
     self._end: Optional[dict] = None
     self._ended = False
     self._refusal: Optional[Exception] = None
@@ -104,6 +89,7 @@ class Recorder:
       if isinstance(
         exception,
         (
+          AppendConflict,
           InvalidRequest,
           PermissionDenied,
           TrailCollision,
@@ -123,11 +109,6 @@ class Recorder:
     health.write('ok', interval=None if final else self.interval, diagnostics=str(self.log_path))
     return changed
 
-  def _size(self, entry: Entry) -> int:
-    if entry.value['kind'] in STEP_KINDS:
-      return len(canonical_json_bytes({'run_log': STEP_LINE_FORMAT, 'body': entry.line}))
-    return len(entry.line.encode())
-
   def _advance(self) -> bool:
     if self._map is None:
       directory = session_dir()
@@ -143,7 +124,7 @@ class Recorder:
       if len(self._entries) == 0:
         try:
           self._entries = self.reader.read(
-            max_entries=IMPORT_CHUNK_ROWS, max_bytes=IMPORT_CHUNK_BYTES, size=self._size
+            max_entries=APPEND_MAX_RECORDS, max_bytes=APPEND_MAX_BYTES
           )
         except FileNotFoundError:
           if self.reader.offset != 0:
@@ -161,23 +142,8 @@ class Recorder:
           self._tools[value['sha256']] = value['tools']
         elif value['kind'] == 'end':
           self._end = value
-      records = [
-        {'run_log': STEP_LINE_FORMAT, 'body': entry.line}
-        for entry in self._entries
-        if entry.step_number is not None
-      ]
-      digests = {
-        entry.value['tools_sha256'] for entry in self._entries if entry.value['kind'] == 'llm_call'
-      }
-      skipped = min(self._skip, len(records))
-      records = records[skipped:]
-      self._skip -= skipped
-      if len(records) > 0:
-        self._batches.append(
-          _Batch(
-            records, {digest: self._tools[digest] for digest in digests if digest in self._tools}
-          )
-        )
+      if self.recording is not None:
+        self._batches.extend(append_batches(self._step_items(), self.recording.extent))
       self._entries = []
     if self.recording is not None:
       if self._end is not None and not self._ended:
@@ -188,6 +154,21 @@ class Recorder:
       if not changed and not self._ended:
         self.recording.keepalive_if_idle()
     return changed
+
+  def _step_items(self) -> Iterator[tuple[str, ToolAttachment | None]]:
+    attached: set[str] = set()
+    for entry in self._entries:
+      if entry.step_number is None:
+        continue
+      if self._skip > 0:
+        self._skip -= 1
+        continue
+      digest = entry.value.get('tools_sha256')
+      tool = None
+      if digest in self._tools and digest not in attached:
+        tool = (digest, self._tools[digest])
+        attached.add(digest)
+      yield entry.line, tool
 
   def _mark_ended(self) -> None:
     assert self._map is not None
@@ -204,18 +185,14 @@ class Recorder:
         if len(entries) != 1 or entries[0].spans != (Span(0),):
           raise _Refusal(f'native run log {identifier} requires one trail spanning from step 0')
         snapshot = read(self.reader.path)
-        rows = [
-          {'run_log': STEP_LINE_FORMAT, 'body': entry.line}
-          for entry in snapshot.entries
-          if entry.step_number is not None
-        ]
+        rows = [entry.line for entry in snapshot.entries if entry.step_number is not None]
         settled = settle_record(self._map, identifier, self.store, rows)
         if settled is not None:
           self.recording = Recording(self.store, settled.entry.id, settled.extent)
           self._skip = settled.extent
           self._ended = settled.entry.ended
           return
-      edge = None
+      edge: Edge | None = None
       pointer = value.get('forked_from')
       if pointer is not None:
         parent = self.reader.path.with_name(pointer['run'] + '.jsonl')
@@ -243,25 +220,31 @@ class Recorder:
         self._predecessor._advance()
         recording = self._predecessor.recording
         assert recording is not None
-        edge = {'trail_id': recording.trail_id, 'step_id': pointer['step'], 'kind': 'resume'}
-      request = StartRequest(
-        harness='bro',
-        bro=value['bro'],
-        version=value['version'],
-        interactive=value['interactive'],
-        surface=value['surface'],
-        hold=value['hold'],
-        forked_from=edge,
-        summoned_by=None if self._historical else self.summoned_by,
-        native={
-          'llm': value['recipe'],
-          **({} if self._historical else {'ride_command': self.session.ride_command}),
-        },
-        location=self.session.location,
-        git=None if self._historical else self.session.git,
-        body={'records': []},
-      )
-      self._start = MappedStart.prepare(self._map, identifier, (Span(0),), request)
+        edge = {'trail_id': recording.trail_id, 'step': pointer['step'], 'kind': 'resume'}
+      run: Run = {
+        'harness': 'bro',
+        'bro': value['bro'],
+        'version': value['version'],
+        'interactive': value['interactive'],
+        'surface': value['surface'],
+        'hold': value['hold'],
+        'recipe': value['recipe'],
+        'location': self.session.location,
+      }
+      declaration: Declared = {
+        'record': {'format': 'bro', 'version': value['format'], 'id': identifier},
+        'run': run,
+      }
+      if edge is not None:
+        declaration['forked_from'] = edge
+      if not self._historical:
+        run['launch'] = self.session.ride_command
+        git = self.session.git
+        if git is not None:
+          run['git'] = git
+        if self.summoned_by is not None:
+          declaration['summoned_by'] = self.summoned_by
+      self._start = MappedStart.prepare(self._map, identifier, (Span(0),), declaration)
     recording = self._start.start(self.store)
     if type(recording.extent) is not int or recording.extent != 0:
       raise _Refusal(f'fresh trail {recording.trail_id} has nonzero extent {recording.extent}')
@@ -281,31 +264,10 @@ class Recorder:
   def _append(self) -> None:
     assert self.recording is not None
     batch = self._batches[0]
-    offset = self.recording.extent
-    try:
-      if batch.duplicate_only:
-        response = self.store.append_records(
-          self.recording.trail_id, offset, batch.records, tools=batch.tools
-        )
-        extent = offset + len(batch.records)
-        if response.get('duplicate') is not True or response.get('extent') != extent:
-          raise _Refusal('partially kept batch prefix was not acknowledged as a duplicate')
-        self.recording = Recording(self.store, self.recording.trail_id, extent)
-      else:
-        self.recording.append(batch.records, tools=batch.tools)
-    except AppendConflict as exception:
-      count = exception.actual - offset
-      if batch.duplicate_only or not 0 < count < len(batch.records):
-        raise _Refusal(str(exception)) from exception
-      self._batches.popleft()
-      self._batches.appendleft(batch.portion(count, len(batch.records)))
-      self._batches.appendleft(batch.portion(0, count, duplicate_only=True))
-      return
+    self.recording.append(batch.records, tools=batch.tools or None)
     self._batches.popleft()
     for digest in batch.tools:
-      self._tools.pop(digest, None)
-      for pending in self._batches:
-        pending.tools.pop(digest, None)
+      del self._tools[digest]
 
 
 @contextlib.contextmanager

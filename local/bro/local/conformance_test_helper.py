@@ -19,7 +19,7 @@ import pytest
 from bro.base import configs
 from bro.base.spawn import console_script
 from bro.harness import installed_harness_names
-from bro.trails.legacy.local import LocalStore
+from bro.trails.local import LocalStore
 from bro.workspace.paths import ride_trails_dir
 
 # the recipes each harness is supported under, as `--llm` takes them
@@ -106,8 +106,8 @@ def run_session_tree(
   trail the session and the sessions it summoned recorded, in id order."""
   environment = {**os.environ, 'XDG_DATA_HOME': str(data), 'BRO_STORE': str(configs.STORE_DIR)}
   with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(data)}):
-    trails = LocalStore(ride_trails_dir())
-  before = set(trails.stored_trail_ids())
+    trails = LocalStore(ride_trails_dir() / 'store')
+  before = {header['id'] for header in trails.iter_trails()}
   launch = [
     console_script('ride'),
     'solo',
@@ -135,9 +135,15 @@ def run_session_tree(
     timeout=_SESSION_TIMEOUT_SECONDS,
   )
   assert completed.returncode == 0, completed.stderr
-  recorded = sorted(set(trails.stored_trail_ids()) - before)
+  recorded = sorted(
+    (header for header in trails.iter_trails() if header['id'] not in before),
+    key=lambda header: header['id'],
+  )
   assert len(recorded) > 0, completed.stderr
   return [
-    Trail(trails.stored_header(trail_id), list(trails.iter_messages(trail_id)))
-    for trail_id in recorded
+    Trail(
+      dict(header),
+      [dict(message) for message in trails.collect_messages(header['id'], extent=header['extent'])],
+    )
+    for header in recorded
   ]

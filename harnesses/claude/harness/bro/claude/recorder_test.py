@@ -17,7 +17,8 @@ from bro.claude.recorder import (
   start_session_recorder,
 )
 from bro.monitor import health
-from bro.trails.legacy.local import LocalStore
+from bro.trails.local import LocalStore
+from bro.trails.model import Header
 from bro.workspace.paths import BASE_SHA_ENV, BRANCH_ENV, trails_dir
 
 
@@ -133,7 +134,7 @@ def _await_recorder(recorder: _SessionRecorder) -> None:
     raise AssertionError(f'{problem}: {_recorder_log(recorder)}')
 
 
-def _await_trail(store: LocalStore, recorder: _SessionRecorder) -> dict:
+def _await_trail(store: LocalStore, recorder: _SessionRecorder) -> Header:
   deadline = time.monotonic() + _RECORDING_TIMEOUT
   while True:
     headers = list(store.iter_trails(harness='claude'))
@@ -164,6 +165,8 @@ class TestLiveRecording:
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(claude_dir))
     monkeypatch.setenv('BRO_STORE', str(credential_store))
     monkeypatch.setenv('RIDE_WORKSPACE', 'ws')
+    monkeypatch.setenv('RIDE_BRO', 'dev')
+    monkeypatch.setenv('BRO_HOLD', 'unattended')
     monkeypatch.setenv('RIDE_HOST', 'laptop')
     monkeypatch.setenv('RIDE_HOST_TREE', str(workspace))
     monkeypatch.setenv('RIDE_ISOLATION', 'unboxed')
@@ -173,7 +176,7 @@ class TestLiveRecording:
     for variable in ('RIDE_REPO', 'RIDE_REPO_URL', BRANCH_ENV, BASE_SHA_ENV):
       session_env.pop(variable, None)
 
-    store = LocalStore(trails_dir())
+    store = LocalStore(trails_dir() / 'store')
     with contextlib.ExitStack() as running:
       recorder = start_session_recorder(workspace, session_env, llm={'model': 'm'})
       running.callback(recorder.stop)
@@ -181,9 +184,12 @@ class TestLiveRecording:
       segment.write_text('\n'.join(_TRANSCRIPT) + '\n')
       header = _await_trail(store, recorder)
 
-    assert header['native']['segment'] == 'seg-1'
-    assert header['native']['ride_command'] == 'ride along ws'
-    assert header['native']['llm'] == {'model': 'm'}
-    assert [step['body'] for step in store.iter_steps(header['id'])] == _TRANSCRIPT
-    assert store.get_trail(header['id'])['end']['reason'] == 'ok'
+    assert header['record']['id'] == 'seg-1'
+    assert header['run'].get('launch') == 'ride along ws'
+    assert header['run'].get('recipe') == {'model': 'm'}
+    assert [
+      row['record'] for row in store.collect_rows(header['id'], extent=header['extent'])
+    ] == _TRANSCRIPT
+    end = store.get_trail(header['id'])['end']
+    assert end is not None and 'reason' in end and end['reason'] == 'ok'
     assert health.problem() is None

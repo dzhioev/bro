@@ -1,5 +1,7 @@
 """Shared HTTP representations for the trails store."""
 
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
 from bro.trails.model import (
@@ -12,10 +14,54 @@ from bro.trails.model import (
   TrailHasForks,
   TrailNotFound,
   TransientUnavailable,
+  canonical_json_bytes,
 )
 
+APPEND_MAX_RECORDS = 100
+APPEND_MAX_BYTES = 8 * 1024 * 1024
 GZIP_THRESHOLD = 1024
 LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+
+
+type ToolAttachment = tuple[str, list]
+
+
+@dataclass
+class AppendBatch:
+  records: list[str] = field(default_factory=list)
+  tools: dict[str, list] = field(default_factory=dict)
+
+
+def append_batches(
+  items: Iterable[tuple[str, ToolAttachment | None]], offset: int
+) -> Iterator[AppendBatch]:
+  """Fit append bodies to the wire budget, sending an oversized item on its own."""
+
+  def envelope_size(offset: int) -> int:
+    return len(canonical_json_bytes({'offset': offset, 'records': []}))
+
+  batch = AppendBatch()
+  size = envelope_size(offset)
+  for record, tool in items:
+    record_size = len(canonical_json_bytes(record))
+    tool_size = 0 if tool is None else len(canonical_json_bytes(dict([tool]))) - 2
+    extra = record_size + bool(batch.records)
+    if tool is not None and tool[0] not in batch.tools:
+      extra += tool_size + (1 if batch.tools else len(',"tools":{}'))
+    if batch.records and (
+      len(batch.records) >= APPEND_MAX_RECORDS or size + extra > APPEND_MAX_BYTES
+    ):
+      yield batch
+      offset += len(batch.records)
+      batch = AppendBatch()
+      size = envelope_size(offset)
+      extra = record_size + (tool_size + len(',"tools":{}') if tool is not None else 0)
+    batch.records.append(record)
+    if tool is not None:
+      batch.tools[tool[0]] = tool[1]
+    size += extra
+  if batch.records:
+    yield batch
 
 
 class ErrorReply(TypedDict):

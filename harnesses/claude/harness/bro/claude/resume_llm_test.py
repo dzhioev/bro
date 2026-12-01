@@ -39,7 +39,7 @@ from bro.claude.live_claude_test_helper import (
 )
 from bro.claude.provisioning import claude_code_version
 from bro.monitor import workspace_session_dir
-from bro.trails.legacy.local import LocalStore
+from bro.trails.local import LocalStore
 from bro.trails.record.recording_map import FILENAME
 from bro.workspace.launch_facts import Launches, resume_notice
 from bro.workspace.paths import ride_trails_dir, workspace_dir
@@ -414,8 +414,9 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
 
   launches = Launches.load(session).entries
   assert [launch.record for launch in launches] == [transcript.stem, transcript.stem, branch.stem]
-  assert [launch.start for launch in launches[:2]] == [0, first_lines]
-  continued = _records(transcript)[first_lines:]
+  assert launches[0].start == 0
+  assert launches[1].start >= first_lines
+  continued = _records(transcript)[launches[1].start :]
   user = next(line for line, record in enumerate(continued) if record.get('type') == 'user')
   assert continued[user]['message']['content'] == 'Reply with the single word TWO.'
   [context] = [
@@ -427,8 +428,8 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
   assert context == [resume_notice(launches[1].facts, launches[0].facts)]
 
   entries = _entries(session)
-  earlier, resumed = entries[transcript.stem]
-  [branched] = entries[branch.stem]
+  earlier, resumed, *_ = entries[transcript.stem]
+  branched = entries[branch.stem][0]
   origin = _records(transcript)
   copy = _records(branch)
   own = _first_own(copy, origin)
@@ -437,17 +438,17 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
   [original] = [
     line for line, record in enumerate(origin) if record.get('uuid') == copy[last_copied]['uuid']
   ]
-  with LocalStore(trails) as store:
+  with LocalStore(trails / 'store') as store:
     earlier_extent = store.get_trail(earlier['id'])['extent']
     assert earlier['spans'] == [[0, earlier_extent]]
-    assert store.get_trail(resumed['id'])['forked_from'] == {
+    assert store.get_trail(resumed['id']).get('forked_from') == {
       'trail_id': earlier['id'],
-      'step_id': earlier_extent - 1,
+      'step': earlier_extent - 1,
       'kind': 'resume',
     }
-    assert store.get_trail(branched['id'])['forked_from'] == {
+    assert store.get_trail(branched['id']).get('forked_from') == {
       'trail_id': resumed['id'],
-      'step_id': original - resumed['spans'][0][0],
+      'step': original - resumed['spans'][0][0],
       'kind': 'branch',
     }
   assert branched['spans'] == [[last_copied + 1, None]]

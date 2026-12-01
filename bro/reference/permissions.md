@@ -138,7 +138,7 @@ A kind cannot be both explicitly set and dropped.
 Credential picks follow the home-layer stack, over store `defaults`, over the empty instance.
 An explicit request or operator pick overrides those defaults.
 A configuration pick selects an instance without adding a kind; a request's `--cred` or `--pass` both selects and holds it.
-`prompt`, `into`, `share`, `step_id`, and `index` are ungoverned content.
+`prompt`, `into`, `share`, `step`, and `call_id` are ungoverned content.
 The existence check verifies the target and harness are installed, the used instances exist, and `into` resolves.
 An uninstalled target normalizes without declared needs or a recipe and fails only after authorization.
 
