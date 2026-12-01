@@ -633,6 +633,8 @@ The neutral launcher, workspace, container machinery and worker lowering use onl
 
 The `repo` type ships in `bro-ride` and is the only launch syntax:
 `--repo PATH|URL` attaches a repository, while omitting it starts detached.
+A bro that is not attachable refuses `--repo` on a new session, before its workspace is created;
+a resume keeps the attachment its workspace records.
 Its attachment name is the checkout path's last component, or the normalized URL's last path segment without a trailing `.git`.
 An empty name, `.` or `..` refuses the launch.
 The name is derived at creation and recorded, not re-derived at each start.
@@ -681,12 +683,13 @@ Whatever the isolation and harness, the outer:
 - resolves and flock-holds one runtime bundle for the root's full lifetime
   — a freeze of the invoking installation, materialized for the host, or the materialized layout named by `--runtime-bundle`
   — and re-executes from its `ride`, so the rest of the launch and the broker root run that runtime;
-  then sets `RIDE_COMMAND` (including the resolved `--repo` when attached) and resolves the session's base to a sha
-  — `--into` against that attachment, or the attachment's HEAD when none was given;
+  then sets `RIDE_COMMAND` (including the resolved `--repo` when attached);
 - runs every precondition that can reject the launch
   — the harness's auth preflight and the credential/summon scope preflight
-  — before the workspace is recorded, so a refused launch creates no workspace (a URL resolution may already have refreshed its reusable mirror);
-- resolves the workspace, creating it with the selected isolation, attachment, and optional external tree when absent and refusing a mismatch or a tree another workspace records (see "Workspaces");
+  — before it resolves an attachment or records the workspace, so a refused launch creates no workspace (a URL `--repo` may already have refreshed its reusable mirror);
+- resolves the session's attachment and its base to a sha
+  — `--into` against that attachment, or the attachment's HEAD when none was given
+  — then the workspace, creating it with the selected isolation, attachment, and optional external tree when absent and refusing a mismatch or a tree another workspace records (see "Workspaces");
 - takes the workspace's session lock, before either isolation prepares anything and for the session's whole duration (see "One session per workspace"), and records the spec `ride resume` would relaunch with;
 - on a resume, fails fast when the workspace has no session to continue
   — the harness's cheap existence check with its own refusal wording (`session_exists` / `missing_session_error`), run before the tree is materialized for a mistyped name;
@@ -979,13 +982,15 @@ An unboxed child starts in its own process group;
 kill sends SIGTERM only to `do-ride` so its harness-specific shutdown can unwind and flush state, then sends SIGKILL to the group if the process tree or inherited output pipe survives that grace period.
 A boxed member’s kill follows the same TERM → grace → KILL shape through `docker exec`, signaling only while the container’s `/proc` still shows the recorded start time, so a late kill finds no target and never a reused pid.
 The request’s complete `llm` text replaces the child’s configured recipe within that harness and never switches it;
-the child inherits the root session’s attachment through its type.
+the child inherits its summoning party’s attachment through its type,
+unless its bro is not attachable ([extending](extending.md#declaring-a-bro)), which starts it detached and rejects `into`;
+a manual child learns whether its bro is attachable from the commit that admits it, before it inherits an attachment.
 A child with a `repo` attachment bases on the request's `into` ref when given.
 Otherwise a started child uses the summoner's clone `HEAD` read at summon time, and a manual child reads that clone's `HEAD` when the operator launches it.
 A joined summoner uses its party's clone.
 Local-only commits are transferred into the attached checkout or mirror before the child's host-side clone is prepared;
 uncommitted changes never transfer.
-A detached root starts detached children and rejects `into`.
+A detached party starts detached children and rejects `into`.
 A joined child uses the party’s existing tree directly, including its current uncommitted state, and runs no workspace setup or persona provisioning of its own.
 The quest carries a fixed **talk** over four rights:
 `owner.say`, `owner.question`, `worker.say`, and `worker.question`.

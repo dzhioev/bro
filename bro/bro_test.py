@@ -1296,6 +1296,19 @@ class TestProvisioning:
     Derived().provision_workspace(Path('/tree'))
     assert applied == [('base', Path('/tree')), ('derived', Path('/tree'))]
 
+  def test_an_unattachable_bro_refuses_provisioning(self):
+    class Invalid(BaseBro):
+      name = 'invalid'
+      description = 'd'
+      attachable = False
+      provisioning = (lambda workspace: None,)
+
+      def __init__(self):
+        super().__init__(system_prompt='')
+
+    with pytest.raises(ValueError, match=r'Invalid declares provisioning but is not attachable'):
+      Invalid()
+
 
 async def _collect_tool_names(servers):
   names: set[str] = set()

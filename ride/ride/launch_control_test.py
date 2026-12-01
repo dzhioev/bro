@@ -37,6 +37,8 @@ from ride.authority_test_helper import mission, reading
 from ride.launch_control import LaunchControl
 from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
+from ride.workspace.metadata import Isolation
+from ride.workspace.model import Workspace
 
 ROOT = 'ROOT'
 
@@ -648,6 +650,7 @@ def allowance_control(tmp_path, owner):
     }
   )
   owner = replace(owner, mission_record=mission(target='lead', source=source, top=True))
+  Workspace.ensure(owner.workspace, (), Isolation.BOXED)
   control, _, peers, host = _control(tmp_path, owner, Spawn(object(), object()), source=source)
   host = SimpleNamespace(
     artifacts=host.artifacts,
@@ -658,7 +661,7 @@ def allowance_control(tmp_path, owner):
     session_env={},
   )
   control._types['bro'] = BroType(cast(Any, host))
-  control._types['webview'] = installed_types()['webview'](host)
+  control._types['webview'] = installed_types()['webview'](cast(Any, host))
   return control, peers
 
 

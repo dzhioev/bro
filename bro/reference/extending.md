@@ -147,6 +147,9 @@ Declare `name`, `description`, and `system_prompt` as class attributes, and the 
   — each is a `Callable[[Path], None]` applied to the clone root by the `repo` attachment at managed session start, on either harness.
   MRO-walked and concatenated like `extra_secrets`.
   Every session start runs them, resumes included, so each step is idempotent.
+- `attachable = False` declares that the bro takes no new workspace attachment ([ride](ride.md#attachments)), for a bro that never works in the tree:
+  its new sessions start detached, without the clone and the repository and persona provisioning an attachment brings.
+  Construction refuses a bro that is not attachable and declares `provisioning`.
 - `spells = (fix, when(feature('brog'), open_task))` declares spells:
   each entry is a `SpellFile` (`bro.spells`) over a markdown file, or a `when` / `iff` of them gated like `tools`, so a spell absent from the environment is absent from the bro's roster.
   `SpellFile(path, requires=(...))` names, by spell name and in the same grammar, the spells it runs in its own session (two spells may name each other);

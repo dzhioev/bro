@@ -71,6 +71,7 @@ If a webview ends, reopen it once with `webview::reopen`, and tell the summoner 
 class Browser(Bro):
   name = 'browser'
   description = 'navigates web pages and extracts what they show, one-shot or owner-led'
+  attachable = False
   may_launch = ('webview',)
   tools = [
     mount(webview_mcp.toolset),

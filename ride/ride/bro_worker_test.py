@@ -18,7 +18,9 @@ from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, BroType, Placement, SummonLaunchSpec
 from ride.launch_control import LaunchControl
 from ride.peer_facts import WorkerFacts
+from ride.repo_attachment import repo, repository_attachment
 from ride.workspace.metadata import Isolation
+from ride.workspace.model import Workspace
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +28,16 @@ def installed_dev(register_test_bros):
   class Dev(BaseBro):
     name = 'dev'
 
-  register_test_bros(Dev)
+  class Reader(BaseBro):
+    name = 'reader'
+    attachable = False
+
+  register_test_bros(Dev, Reader)
+
+
+@pytest.fixture(autouse=True)
+def owner_workspace():
+  Workspace.ensure('ws', (), Isolation.BOXED)
 
 
 class Peers:
@@ -54,10 +65,10 @@ class Host:
     self.artifacts = MagicMock()
 
 
-def _owner(tmp_path: Path, *, type='bro', grant=('@dev',), revoke=(), source=None):
+def _owner(tmp_path: Path, *, type='bro', grant=('@dev',), revoke=(), source=None, workspace='ws'):
   return PeerDescription(
     mission='root',
-    workspace='ws',
+    workspace=workspace,
     tree=tmp_path,
     tree_view=tmp_path,
     type=type,
@@ -126,34 +137,75 @@ def test_spawn_launch_carries_the_authorized_child(tmp_path):
   assert launch.env == {'ONE': '1'}
 
 
+def _attached_owner(tmp_path, host, *, grant):
+  attachments = (repository_attachment(tmp_path / 'project', 'attached'),)
+  Workspace.ensure('attached', attachments, Isolation.BOXED)
+  return _owner(tmp_path, grant=grant, source=host.reading, workspace='attached')
+
+
 def test_manual_launch_returns_the_type_owned_pending_extension(tmp_path):
   host = Host()
-  from ride.attachments import inherited_attachment
-  from ride.repo_attachment import repository_attachment
-
-  host.workspace.attachments = (repository_attachment(tmp_path / 'project', 'ws'),)
+  owner = _attached_owner(tmp_path, host, grant=('@dev', 'bro.cred=github+work'))
   admitted = _request(
-    tmp_path,
-    host=host,
-    manual=True,
-    into='feature',
-    **{'pass': ['github+work']},
-    owner=_owner(tmp_path, grant=('@dev', 'bro.cred=github+work'), source=host.reading),
+    tmp_path, host=host, manual=True, into='feature', **{'pass': ['github+work']}, owner=owner
   )
   run = BroType(host).launch(admitted)
   assert isinstance(run, Expect)
   assert isinstance(admitted.record, Prepared)
-  inherited = inherited_attachment(host.workspace.attachments, tmp_path, 'feature')
-  assert inherited is not None
   assert run.pending == {
     'target': 'dev',
     'prompt': 'work',
     'request': dump_request(admitted.record.request, Descriptor('bro', {})),
     'root': 'ws',
     'summoner': {'trail_id': 'trail'},
-    'attachment': inherited.dump(),
+    'attachments': [attachment.dump() for attachment in Workspace.open('attached').attachments],
+    'into': 'feature',
   }
   assert cast(BroFacts, run.extension).placement == Placement('start', None)
+
+
+def test_a_child_inherits_its_summoners_attachment_rather_than_the_roots(tmp_path):
+  host = Host()
+  host.workspace.attachments = (repository_attachment(tmp_path / 'project', 'ws'),)
+  run = BroType(host).launch(_request(tmp_path, host=host))
+  assert isinstance(run, Spawn)
+  assert cast(SummonLaunchSpec, run.launch).attachment is None
+  with pytest.raises(ValueError, match='into requires an attachment'):
+    BroType(host).launch(_request(tmp_path, host=host, into='feature'))
+
+
+def test_a_started_child_of_an_unattachable_bro_starts_detached(tmp_path, monkeypatch):
+  host = Host()
+  owner = _attached_owner(tmp_path, host, grant=('@reader', '@dev'))
+  inherit = MagicMock(wraps=repo.inherit)
+  monkeypatch.setattr(repo, 'inherit', inherit)
+  run = BroType(host).launch(_request(tmp_path, host=host, target='reader', owner=owner))
+  assert isinstance(run, Spawn)
+  assert cast(SummonLaunchSpec, run.launch).attachment is None
+  inherit.assert_not_called()
+  run = BroType(host).launch(_request(tmp_path, host=host, owner=owner))
+  assert isinstance(run, Spawn)
+  assert cast(SummonLaunchSpec, run.launch).attachment is not None
+
+
+def test_into_is_refused_for_a_started_child_of_an_unattachable_bro(tmp_path):
+  host = Host()
+  owner = _attached_owner(tmp_path, host, grant=('@reader',))
+  admitted = _request(tmp_path, host=host, target='reader', into='feature', owner=owner)
+  with pytest.raises(ValueError, match='bro.into: reader is not attachable'):
+    BroType(host).launch(admitted)
+
+
+def test_a_manual_prepare_leaves_the_attachable_decision_to_its_commit(tmp_path):
+  host = Host()
+  owner = _attached_owner(tmp_path, host, grant=('@reader',))
+  admitted = _request(
+    tmp_path, host=host, target='reader', manual=True, into='feature', owner=owner
+  )
+  run = BroType(host).launch(admitted)
+  assert isinstance(run, Expect)
+  assert run.pending['attachments'] != []
+  assert run.pending['into'] == 'feature'
 
 
 @pytest.mark.parametrize(

@@ -1088,6 +1088,8 @@ class BaseBro(ABC):
   # step is idempotent and leaves state the workspace already carries alone.
   # MRO-walked and concatenated like `extra_secrets`.
   provisioning: tuple[ProvisionStep, ...] = ()
+  # whether a new session of the bro takes a workspace attachment.
+  attachable: bool = True
   # the bro's spells: `SpellFile` values, each served as `spell::<file stem>`,
   # in the declaration grammar of `tools` (`when` / `iff` gate a spell on
   # `#creds` and `#features`). MRO-walked, a derived class's file replacing a
@@ -1186,6 +1188,11 @@ class BaseBro(ABC):
     self._extra_secrets: tuple[str, ...] = tuple(extra_secret_names)
     self._may_summon: tuple[str, ...] = tuple(may_summon_names)
     self._may_launch: tuple[str, ...] = tuple(may_launch_types)
+    if provision_steps and not self.attachable:
+      raise ValueError(
+        f'{type(self).__name__} declares provisioning but is not attachable; '
+        'provisioning runs only in an attachment'
+      )
     self._provisioning: tuple[ProvisionStep, ...] = tuple(provision_steps)
     self._spell_declarations = spell_declarations
     self._features: dict[str, Condition | bool] = feature_gates

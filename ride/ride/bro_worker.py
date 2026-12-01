@@ -42,6 +42,7 @@ from bro.workspace.paths import (
   workspace_dir,
 )
 from ride.attachments import (
+  Attachment,
   AttachmentRequest,
   ResolvedAttachment,
   inherited_attachment,
@@ -111,6 +112,28 @@ def workspace_isolation(name: str) -> Isolation:
   from ride.workspace.model import Workspace
 
   return Workspace.open(name).isolation
+
+
+def workspace_attachments(name: str) -> tuple[Attachment, ...]:
+  from ride.workspace.model import Workspace
+
+  return Workspace.open(name).attachments
+
+
+def summoned_attachment(
+  target: str,
+  attachable: bool,
+  attachments: Sequence[Attachment],
+  tree: Path,
+  into: str | None,
+) -> AttachmentRequest | None:
+  """The attachment a summoned child of `target` starts with, from its summoner's
+  `attachments` in `tree`, once its start is admitted."""
+  if attachable:
+    return inherited_attachment(attachments, tree, into)
+  if into is not None:
+    raise ValueError(f'content check: bro.into: {target} is not attachable')
+  return None
 
 
 class BroHost(Protocol):
@@ -577,9 +600,8 @@ class BroType(WorkerType):
       raise LaunchDenied('content check: bro.prompt must be a non-empty string')
     attribution = self.host.peers.attribution_for_mission(self.host.journal, request.owner.mission)
     summoned_by = self._summoned_by(attribution, args)
-    inherited = inherited_attachment(
-      self.host.workspace.attachments, request.owner.tree, args.get('into')
-    )
+    into = args.get('into')
+    attachments = workspace_attachments(request.owner.workspace)
     if isinstance(record, Prepared):
       return Expect(
         {
@@ -587,7 +609,8 @@ class BroType(WorkerType):
           'prompt': prompt,
           'request': dump_request(record.request, Descriptor('bro', {})),
           'summoner': summoned_by,
-          'attachment': None if inherited is None else inherited.dump(),
+          'attachments': [attachment.dump() for attachment in attachments],
+          'into': into,
           'root': self.host.workspace.name,
         },
         BroFacts(bro=target, placement=Placement('start', None)),
@@ -604,10 +627,16 @@ class BroType(WorkerType):
         llm=args.get('llm'),
         parent=request.owner.workspace,
         parent_tree=request.owner.tree,
-        attachment=inherited,
+        attachment=summoned_attachment(
+          target,
+          cast('Reading', record.reading).installation.bro(target).attachable,
+          attachments,
+          request.owner.tree,
+          into,
+        ),
         summoner=summoned_by,
         record=record,
-        into=args.get('into'),
+        into=into,
         share=request.share,
         env=dict(self.host.session_env),
       ),
@@ -681,7 +710,8 @@ class PendingBro:
   request: dict[str, Any]
   root: str
   summoner: dict[str, Any] | None
-  attachment: AttachmentRequest | None
+  attachments: tuple[Attachment, ...]
+  into: str | None
 
   @property
   def token(self) -> str:
@@ -711,12 +741,16 @@ def pending_bro(launch: Any) -> PendingBro:
   if launch.type != BRO:
     raise ValueError(f'the launch token names worker type {launch.type!r}, not bro')
   data = launch.extension
-  expected = {'target', 'prompt', 'request', 'root', 'summoner', 'attachment'}
+  expected = {'target', 'prompt', 'request', 'root', 'summoner', 'attachments', 'into'}
   if set(data) != expected:
     raise ValueError('pending bro launch carries an invalid extension shape')
   for key in ('target', 'prompt', 'root'):
     if not isinstance(data[key], str) or not data[key]:
       raise ValueError(f'pending bro launch carries invalid {key}')
+  if not isinstance(data['attachments'], list):
+    raise ValueError('pending bro launch carries invalid attachments')
+  if data['into'] is not None and (not isinstance(data['into'], str) or not data['into']):
+    raise ValueError('pending bro launch carries invalid into')
   return PendingBro(
     launch,
     data['target'],
@@ -724,5 +758,6 @@ def pending_bro(launch: Any) -> PendingBro:
     data['request'],
     data['root'],
     data['summoner'],
-    None if data['attachment'] is None else AttachmentRequest.load(data['attachment']),
+    tuple(Attachment.load(attachment) for attachment in data['attachments']),
+    data['into'],
   )

@@ -24,6 +24,7 @@ from bro.authority.patterns import Descriptor
 from bro.authority.records import dump_request, dump_values
 from bro.authority.rules import Request
 from bro.base import credentials
+from bro.bro import BaseBro
 from bro.llm.providers import bind_recipe
 from bro.monitor import trail_pointer, workspace_party_dir, workspace_session_dir
 from bro.workspace.human import HUMAN_EMAIL_ENV, HUMAN_NAME_ENV
@@ -275,6 +276,7 @@ class _ContainerHarness:
       'required': list(self.secrets),
       'optional': list(self.optional_secrets),
       'resolved_recipe': spec.resolved_recipe,
+      'attachable': source.installation.bro(spec.bro).attachable,
       'commit': 'commit-' + token,
     }
 
@@ -530,6 +532,14 @@ class TestDetachedSession:
       assert ride_session.start_session(spec) == 1
     assert '--into requires --repo' in caplog.text
     harness.run_started_party.assert_not_called()
+
+  def test_an_unattachable_bro_refuses_an_attachment(self, caplog, register_test_bros):
+    register_test_bros(_Reader)
+    with _ContainerHarness() as harness:
+      assert ride_session.start_session(_spec(name='fresh', bro='reader')) == 1
+    assert 'reader is not attachable; drop --repo' in caplog.text
+    harness.run_started_party.assert_not_called()
+    assert not workspace_dir('fresh').exists()
 
   def test_unboxed_launch_uses_a_plain_directory_and_skips_project_setup(self, tmp_path):
     spec = replace(_spec(isolation=Isolation.UNBOXED), repo=None)
@@ -1609,21 +1619,21 @@ client.close(confirm=True)
     assert trail_pointer_module.read(pointer) is None
 
 
+class _Reader(BaseBro):
+  name = 'reader'
+  attachable = False
+
+
 def _pending_record(tmp_path, **overrides):
+  into = overrides.pop('into', None)
   extension = {
     'target': 'bro-dev',
     'prompt': 'pair on this',
     'request': dump_request(Request('bro', {'target': 'bro-dev'}), Descriptor('bro', {})),
     'root': 'root',
     'summoner': {'trail_id': 'T1'},
-    'attachment': {
-      'type': 'repo',
-      'fields': {
-        'repo': str(tmp_path),
-        'owner': str(tmp_path / 'parent-tree' / tmp_path.name),
-        'into': overrides.pop('into', None),
-      },
-    },
+    'attachments': [repository_attachment(tmp_path, 'parent').dump()],
+    'into': into,
   }
   extension.update(overrides.pop('extension', {}))
   for key in tuple(extension):
@@ -1719,6 +1729,41 @@ class TestSummonedSession:
     assert rc == 0
     assert ref.call_args.args == (tmp_path, 'release')
     assert run.call_args.args[0].base_ref == 'intosha'
+
+  def test_a_manual_child_of_an_unattachable_bro_starts_detached(
+    self, tmp_path, register_test_bros
+  ):
+    register_test_bros(_Reader)
+    record = _pending_record(tmp_path, extension={'target': 'reader'})
+    with (
+      _ContainerHarness(),
+      patch('ride.session.run_manual_started_party', return_value=0) as run,
+      patch('ride.session.broker_enabled', return_value=True),
+      patch('ride.repo_attachment.resolve_head') as head,
+    ):
+      rc = ride_session.start_session(_spec(bro='reader'), summoned=record)
+    assert rc == 0
+    head.assert_not_called()
+    assert run.call_args.args[0].base_ref is None
+    assert not Workspace.open('w').attachments
+
+  def test_a_manual_child_of_an_unattachable_bro_refuses_into_at_commit(
+    self, tmp_path, caplog, register_test_bros
+  ):
+    register_test_bros(_Reader)
+    record = _pending_record(tmp_path, into='release', extension={'target': 'reader'})
+    with (
+      _ContainerHarness(),
+      patch('ride.session.run_manual_started_party') as run,
+      patch('ride.session.broker_enabled', return_value=True),
+      patch('ride.repo_attachment.resolve_ref') as ref,
+    ):
+      rc = ride_session.start_session(_spec(bro='reader'), summoned=record)
+    assert rc == 1
+    assert 'bro.into: reader is not attachable' in caplog.text
+    ref.assert_not_called()
+    run.assert_not_called()
+    assert not workspace_dir('w').exists()
 
   def test_container_summoned_requires_the_broker_channel(self, tmp_path, caplog):
     record = _pending_record(tmp_path)
@@ -1877,7 +1922,8 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
         'request': dump_request(requested, Descriptor('bro', {})),
         'root': 'root',
         'summoner': None,
-        'attachment': None,
+        'attachments': [],
+        'into': None,
       },
     )
   )
