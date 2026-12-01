@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+import boto3
 import pytest
 
 from bro.base.args import CLIError
@@ -225,7 +226,7 @@ def test_build_dynamo_store_uses_the_shared_credential_shape(monkeypatch):
     def client(self, name):
       return clients[name]
 
-  monkeypatch.setattr(dynamo_store.boto3, 'Session', FakeSession)
+  monkeypatch.setattr(boto3, 'Session', FakeSession)
   config = {
     'backend': 'dynamo',
     'trails_table': 'headers',

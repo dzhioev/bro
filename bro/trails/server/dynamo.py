@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional
 
-import boto3
-
 from bro.trails.legacy import backends, formats, importing, model, rows
 from bro.trails.legacy.lineage import LineageDecision
 from bro.trails.legacy.model import (
@@ -1135,6 +1133,8 @@ def build_dynamo_store(config: dict[str, Any]) -> DynamoStore:
     value = config[field]
     if not isinstance(value, str) or len(value) == 0:
       raise ValueError(f'dynamo trails {field} must be a non-empty string')
+  import boto3
+
   session = boto3.Session(region_name=config['region'])
   return DynamoStore(
     dynamo=session.client('dynamodb'),
