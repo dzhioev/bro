@@ -11,7 +11,6 @@ from urllib.parse import quote, urlencode, urlparse
 from bro.base.retry import RetryPolicy, retry
 from bro.trails.legacy import formats
 from bro.trails.legacy.model import (
-  LOOPBACK_HOSTS,
   StartRequest,
   reported_collision,
   reported_forks,
@@ -31,6 +30,7 @@ from bro.trails.legacy.store import (
   TransientUnavailable,
   UnsupportedOperation,
 )
+from bro.trails.wire import LOOPBACK_HOSTS
 
 _DEFAULT_RETRY_DELAYS_SECONDS = (0.0,)
 _HARD_RETRY_DELAYS_SECONDS = (0.1, 0.5, 2.0)

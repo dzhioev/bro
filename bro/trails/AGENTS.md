@@ -20,7 +20,7 @@ the `trails` credential selects its concrete backend, and a process without that
   readers can use that prefix while a writer holds the trail lock.
 - `transfer.py` exports committed prefixes without their indexes and imports store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
-- `contract_test_helper.py` exercises the store interface against the local and PostgreSQL backends;
+- `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
   their own test modules cover file and database mechanics.
 
 ## Running your own PostgreSQL store
@@ -201,6 +201,11 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 ## Surfaces
 
+- `server/v2.py` serves the record-scheme store under `/v2` when the app is given that store.
+  Long operations stream heartbeats and end with one result or error object.
+- `network.py` implements the `service` backend over `/v2`.
+  See `NetworkStore.export_snapshot` for the consistency of an export over separate header and row requests.
+
 - `legacy/model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.
   `StartRequest.from_wire()` / `to_wire()` is the one start-envelope validator;
   harness-native validation and body opening remain in each store.
@@ -286,3 +291,4 @@ Credential schemas are documented in `bro/setup/AGENTS.md`.
 Each token is named and carries its own set of the three permissions, which are independent:
 a session's token records without reading, an analyst's reads and records, an operator's administers.
 Every route declares the permission it demands, and a handler reaching the router without a declaration is answered 500 rather than served open.
+Under `/v2`, a recording append requires write, while all three import routes, including import rows, require admin alone.

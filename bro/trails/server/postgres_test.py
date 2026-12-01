@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from shutil import copytree
 from threading import Barrier, Event
@@ -17,16 +18,19 @@ from psycopg.rows import DictRow
 
 from bro.trails.contract_test_helper import (
   Clock,
+  LocalFactory,
   Projection,
   StoreContract,
   StoreFactory,
   clock as clock,
   projection as projection,
   start_request,
+  transfer_between,
 )
 from bro.trails.local import LocalStore
 from bro.trails.model import Fold, RowEntry, StoredHeader, trail_sha256
 from bro.trails.server import postgres
+from bro.trails.server.loopback_test_helper import NetworkFactory
 from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_test_helper import (
   PostgresCluster,
@@ -68,7 +72,7 @@ class PostgresFactory:
 
 
 @pytest.fixture
-def stores(
+def postgres_factory(
   postgres_cluster: PostgresCluster,
   projection: Projection,
   clock: Clock,
@@ -78,8 +82,53 @@ def stores(
     yield PostgresFactory(postgres_cluster, projection, clock, monkeypatch, cleanup)
 
 
+@pytest.fixture(params=['postgres', 'network-postgres'])
+def stores(
+  request: pytest.FixtureRequest, postgres_factory: StoreFactory
+) -> Iterator[StoreFactory]:
+  with ExitStack() as cleanup:
+    if request.param == 'postgres':
+      yield postgres_factory
+    else:
+      yield NetworkFactory(postgres_factory, postgres_factory.after_index_refresh, cleanup)
+
+
 class TestPostgresContract(StoreContract):
   pass
+
+
+_LOCAL_KINDS = ('local', 'network-local')
+_POSTGRES_KINDS = ('postgres', 'network-postgres')
+
+
+@pytest.mark.parametrize(
+  ('source', 'destination'),
+  [
+    (source, destination)
+    for source, destination in product(_LOCAL_KINDS + _POSTGRES_KINDS, repeat=2)
+    if source != destination and (source in _POSTGRES_KINDS or destination in _POSTGRES_KINDS)
+  ],
+)
+def test_transfer_between_stores(
+  postgres_factory: StoreFactory,
+  tmp_path: Path,
+  projection: Projection,
+  clock: Clock,
+  monkeypatch: pytest.MonkeyPatch,
+  source: str,
+  destination: str,
+) -> None:
+  local = LocalFactory(tmp_path, projection, clock, monkeypatch)
+  with ExitStack() as cleanup:
+    factories: dict[str, StoreFactory] = {
+      'local': local,
+      'network-local': NetworkFactory(local, local.after_index_refresh, cleanup),
+      'postgres': postgres_factory,
+      'network-postgres': NetworkFactory(
+        postgres_factory, postgres_factory.after_index_refresh, cleanup
+      ),
+    }
+    transfer_between(factories[source], factories[destination], tmp_path)
 
 
 def test_two_starts_and_two_appenders(postgres_database: dict[str, str]) -> None:
