@@ -21,6 +21,7 @@ from bro.base import log
 from bro.trails import importing
 from bro.trails.model import (
   SCHEMA,
+  End,
   Fold,
   Header,
   Index,
@@ -483,11 +484,9 @@ class PostgresStore(TrailsStore):
         self._write_stamp(database, header['id'], index, summary)
     return True
 
-  def start_trail(self, request: StartRequest) -> Started:
-    request = validate_start(request)
-    trail_id = request['id']
+  def _new_header(self, request: StartRequest) -> StoredHeader:
     now = timestamp(self._clock())
-    header: StoredHeader = {
+    return {
       **request,
       'schema': SCHEMA,
       'started_at': now,
@@ -496,21 +495,29 @@ class PostgresStore(TrailsStore):
       'extent': 0,
       'tools': [],
     }
+
+  def start_trail(self, request: StartRequest) -> Started:
+    header = self._new_header(validate_start(request))
+    trail_id = header['id']
     with self._transaction(write='recording') as database:
       if self._insert(database, header):
-        return {'id': trail_id, 'started_at': now, 'extent': 0, 'created': True}
+        return self._started(header, created=True)
       try:
         stored, _ = self._header(database, trail_id)
       except TrailNotFound as error:
         raise TransientUnavailable('trail was deleted during start') from error
       if 'importing' in stored or not importing.same_declaration(stored, header):
         raise TrailCollision(trail_id)
-      return {
-        'id': trail_id,
-        'started_at': stored['started_at'],
-        'extent': stored['extent'],
-        'created': False,
-      }
+      return self._started(stored, created=False)
+
+  @staticmethod
+  def _started(header: StoredHeader, *, created: bool) -> Started:
+    return {
+      'id': header['id'],
+      'started_at': header['started_at'],
+      'extent': header['extent'],
+      'created': created,
+    }
 
   @staticmethod
   def _rows(
@@ -575,56 +582,72 @@ class PostgresStore(TrailsStore):
     with self._transaction(write='administration' if importing_rows else 'recording') as database:
       self._lock(database, trail_id)
       header, stamp = self._header(database, trail_id)
-      extent = header['extent']
+      return self._append_locked(
+        database, header, stamp, offset, rows, tool_lists, importing_rows=importing_rows
+      )
 
-      def stored_digests(start: int) -> Iterator[str]:
-        return (
-          row['sha256'].hex()
-          for row in database.execute(
-            'SELECT sha256 FROM rows WHERE trail_id = %s AND step >= %s ORDER BY step',
-            (trail_id, start),
-          )
-        )
+  def _append_locked(
+    self,
+    database: Connection[DictRow],
+    header: StoredHeader,
+    stamp: Index | None,
+    offset: int,
+    rows: list[StoredRow],
+    tool_lists: dict[str, list],
+    *,
+    importing_rows: bool = False,
+  ) -> Appended:
+    trail_id = header['id']
+    extent = header['extent']
 
-      if importing_rows:
-        duplicate = importing.import_append(header, offset, rows, stored_digests)
-        if duplicate is not None:
-          return duplicate
-      elif 'importing' in header:
-        raise TrailCollision(trail_id)
-      elif offset != extent:
-        return duplicate_append(offset, extent, rows, stored_digests)
+    def stored_digests(start: int) -> Iterator[str]:
+      return (
+        row['sha256'].hex()
+        for row in database.execute(
+          'SELECT sha256 FROM rows WHERE trail_id = %s AND step >= %s ORDER BY step',
+          (trail_id, start),
+        )
+      )
 
-      with database.cursor() as cursor:
-        cursor.executemany(
-          'INSERT INTO rows (trail_id, step, sha256, record) VALUES (%s, %s, %s, %s)',
-          (
-            (trail_id, row['step'], bytes.fromhex(row['sha256']), row['record'].encode('utf-8'))
-            for row in rows
-          ),
-        )
-      for digest in sorted(tool_lists):
-        database.execute(
-          'INSERT INTO tools (digest, list) VALUES (%s, %s) ON CONFLICT DO NOTHING',
-          (digest, canonical_json_bytes(tool_lists[digest]).decode('utf-8')),
-        )
-      attached = set(header['tools'])
-      for position, digest in enumerate(
-        (key for key in tool_lists if key not in attached), len(attached)
-      ):
-        database.execute(
-          'INSERT INTO trail_tools (trail_id, position, digest) VALUES (%s, %s, %s)',
-          (trail_id, position, digest),
-        )
-      new_extent = extent + len(rows)
-      if rows:
-        now = header['last_alive_at'] if importing_rows else timestamp(self._clock())
-        database.execute(
-          'UPDATE trails SET extent = %s, last_alive_at = %s WHERE id = %s',
-          (new_extent, now, trail_id),
-        )
-        self._advance_index(database, header, stamp, rows)
-      return appended(new_extent, len(rows))
+    if importing_rows:
+      duplicate = importing.import_append(header, offset, rows, stored_digests)
+      if duplicate is not None:
+        return duplicate
+    elif 'importing' in header:
+      raise TrailCollision(trail_id)
+    elif offset != extent:
+      return duplicate_append(offset, extent, rows, stored_digests)
+
+    with database.cursor() as cursor:
+      cursor.executemany(
+        'INSERT INTO rows (trail_id, step, sha256, record) VALUES (%s, %s, %s, %s)',
+        (
+          (trail_id, row['step'], bytes.fromhex(row['sha256']), row['record'].encode('utf-8'))
+          for row in rows
+        ),
+      )
+    for digest in sorted(tool_lists):
+      database.execute(
+        'INSERT INTO tools (digest, list) VALUES (%s, %s) ON CONFLICT DO NOTHING',
+        (digest, canonical_json_bytes(tool_lists[digest]).decode('utf-8')),
+      )
+    attached = set(header['tools'])
+    for position, digest in enumerate(
+      (key for key in tool_lists if key not in attached), len(attached)
+    ):
+      database.execute(
+        'INSERT INTO trail_tools (trail_id, position, digest) VALUES (%s, %s, %s)',
+        (trail_id, position, digest),
+      )
+    new_extent = extent + len(rows)
+    if rows:
+      now = header['last_alive_at'] if importing_rows else timestamp(self._clock())
+      database.execute(
+        'UPDATE trails SET extent = %s, last_alive_at = %s WHERE id = %s',
+        (new_extent, now, trail_id),
+      )
+      self._advance_index(database, header, stamp, rows)
+    return appended(new_extent, len(rows))
 
   def _advance_index(
     self,
@@ -678,16 +701,23 @@ class PostgresStore(TrailsStore):
     with self._transaction(write='recording') as database:
       self._lock(database, trail_id)
       now = timestamp(self._clock())
-      database.execute(
-        'UPDATE trails SET "end" = %s, last_alive_at = %s WHERE id = %s',
-        (_json(make_end(now, reason, detail)), now, trail_id),
-      )
+      self._update_liveness(database, trail_id, now, end=make_end(now, reason, detail))
 
   def keepalive(self, trail_id: str) -> None:
     with self._transaction(write='recording') as database:
       self._lock(database, trail_id)
+      self._update_liveness(database, trail_id, timestamp(self._clock()))
+
+  @staticmethod
+  def _update_liveness(
+    database: Connection[DictRow], trail_id: str, now: str, *, end: End | None = None
+  ) -> None:
+    if end is None:
+      database.execute('UPDATE trails SET last_alive_at = %s WHERE id = %s', (now, trail_id))
+    else:
       database.execute(
-        'UPDATE trails SET last_alive_at = %s WHERE id = %s', (timestamp(self._clock()), trail_id)
+        'UPDATE trails SET "end" = %s, last_alive_at = %s WHERE id = %s',
+        (_json(end), now, trail_id),
       )
 
   def _rebuild(
@@ -943,17 +973,20 @@ class PostgresStore(TrailsStore):
   def delete_trail(self, trail_id: str) -> TrailExtent:
     with self._transaction(write='administration', unbounded=True) as database:
       self._lock(database, trail_id)
-      forks = database.execute(
-        'SELECT id FROM trails WHERE forked_from_id = %s ORDER BY id', (trail_id,)
-      )
-      children = [child['id'] for child in forks]
-      if children:
-        raise TrailHasForks(trail_id, children)
-      deleted = database.execute(
-        'DELETE FROM trails WHERE id = %s RETURNING extent', (trail_id,)
-      ).fetchone()
-      assert deleted is not None
-      return {'trail_id': trail_id, 'extent': deleted['extent']}
+      return self._delete_locked(database, trail_id)
+
+  def _delete_locked(self, database: Connection[DictRow], trail_id: str) -> TrailExtent:
+    forks = database.execute(
+      'SELECT id FROM trails WHERE forked_from_id = %s ORDER BY id', (trail_id,)
+    )
+    children = [child['id'] for child in forks]
+    if children:
+      raise TrailHasForks(trail_id, children)
+    deleted = database.execute(
+      'DELETE FROM trails WHERE id = %s RETURNING extent', (trail_id,)
+    ).fetchone()
+    assert deleted is not None
+    return {'trail_id': trail_id, 'extent': deleted['extent']}
 
   def _reindex(self, trail_id: str, *, stale_only: bool) -> Reindexed | None:
     with self._transaction(write='administration', unbounded=True) as database:
