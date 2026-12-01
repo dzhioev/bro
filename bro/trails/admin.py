@@ -2,14 +2,14 @@
 """`trails` — the operator surface over a recorded trail registry."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Optional
 
 import bro.base.args as base_args
 from bro.base import credentials, log
-from bro.trails import transition_file
-from bro.trails.legacy import conversion, snapshot, transfer
+from bro.trails import transfer, transition_file
+from bro.trails.legacy import conversion, snapshot, transfer as legacy_transfer
 from bro.trails.legacy.network import NetworkStore
 from bro.trails.legacy.store import (
   InvalidRequest,
@@ -21,18 +21,22 @@ from bro.trails.legacy.store import (
 )
 from bro.trails.model import (
   InvalidRequest as InvalidRequestV2,
+  NoProjector,
   PermissionDenied as PermissionDeniedV2,
+  ToolNotFound,
+  TrailCollision,
+  TrailNotFound as TrailNotFoundV2,
   TransientUnavailable,
 )
 from bro.trails.network import HTTPStatusError, NetworkStore as NetworkStoreV2
-from bro.trails.store import build_store, resolve_config
+from bro.trails.store import Checked, build_store, resolve_config
 from bro.trails.transition_file import TransitionState
 
 __cli_name__ = 'trails'
 
 
 def _command_export(client: TrailsStore, args: dict[str, Any]) -> int:
-  for imported in transfer.export_trails(client, args['trail_ids'], Path(args['output'])):
+  for imported in legacy_transfer.export_trails(client, args['trail_ids'], Path(args['output'])):
     print(f'{imported["trail_id"]}: {imported["extent"]} steps')
   return 0
 
@@ -57,9 +61,70 @@ def _command_convert(directory: Path, output: Path) -> int:
   return 0
 
 
-def _command_import(client: TrailsStore, args: dict[str, Any]) -> int:
-  for imported in transfer.import_layout(Path(args['directory']), client):
+def _command_import(client: NetworkStoreV2, directory: Path, *, jobs: int, replace: bool) -> int:
+  for imported in transfer.import_layout(directory, client, jobs=jobs, replace=replace):
     print(f'{imported["trail_id"]}: {imported["extent"]} steps')
+  return 0
+
+
+def _command_check(client: NetworkStoreV2, *, against: Path | None, trail_ids: list[str]) -> int:
+  ids = list(dict.fromkeys(trail_ids))
+  results = (
+    [result for trail_id in ids for result in client.check(trail_id)] if ids else client.check()
+  )
+  actual = {checked['trail_id']: checked for checked in results}
+  if len(actual) != len(results) or (ids and actual.keys() != set(ids)):
+    raise RuntimeError('invalid trail ids in check answer')
+
+  ok = _report_corruption(results, source='store')
+  if against is not None:
+    expected = {
+      checked['trail_id']: checked for checked in transfer.check_layout(against, ids or None)
+    }
+    ok = _report_corruption(expected.values(), source='directory') and ok
+    for trail_id in sorted(expected.keys() - actual.keys()):
+      log.error('%s: missing from store', trail_id)
+      ok = False
+    for trail_id in sorted(actual.keys() - expected.keys()):
+      log.error('%s: missing from directory', trail_id)
+      ok = False
+    for trail_id in sorted(actual.keys() & expected.keys()):
+      stored, exported = actual[trail_id], expected[trail_id]
+      if stored['extent'] != exported['extent']:
+        log.error(
+          '%s: extent differs (store %s, directory %s)',
+          trail_id,
+          stored['extent'],
+          exported['extent'],
+        )
+        ok = False
+      elif stored['digest'] != exported['digest']:
+        log.error('%s: trail digest differs', trail_id)
+        ok = False
+  print(f'{len(actual)} trails checked')
+  return 0 if ok else 1
+
+
+def _report_corruption(results: Iterable[Checked], *, source: str) -> bool:
+  ok = True
+  for checked in results:
+    if not checked['ok']:
+      log.error('%s: invalid rows in %s', checked['trail_id'], source)
+      ok = False
+  return ok
+
+
+def _command_reindex(client: NetworkStoreV2, *, stale: bool, trail_ids: list[str]) -> int:
+  if stale and trail_ids:
+    raise base_args.CLIError('--stale does not take trail ids')
+  if stale:
+    rebuilt = client.reindex_stale()
+  else:
+    ids = dict.fromkeys(trail_ids) if trail_ids else (item['trail_id'] for item in client.check())
+    rebuilt = [client.reindex(trail_id) for trail_id in ids]
+  for index in rebuilt:
+    print(f'{index["trail_id"]}: {index["by"]} through {index["through"]}')
+  print(f'{len(rebuilt)} trails reindexed')
   return 0
 
 
@@ -103,19 +168,35 @@ def _command_cutover(client: NetworkStoreV2, *, file: Path | None, undo: bool) -
   return client.cutover(transition_file.decode(file.read_bytes()))
 
 
-def _dispatch_transition(command: Callable[[NetworkStoreV2], TransitionState]) -> int:
+def _dispatch_service(command: Callable[[NetworkStoreV2], int]) -> int:
   config = resolve_config(credentials.default_store())
   if config.get('backend', 'service') != 'service':
-    raise base_args.CLIError('transition commands require a trails service credential')
+    raise base_args.CLIError('a trails service credential is required')
   try:
     with build_store(config) as client:
       assert isinstance(client, NetworkStoreV2)
-      print(json.dumps(command(client), sort_keys=True))
+      return command(client)
   except PermissionDeniedV2 as error:
     raise base_args.CLIError(f'the trails credential is refused: {error}') from error
-  except (HTTPStatusError, InvalidRequestV2, TransientUnavailable, OSError) as error:
+  except (
+    HTTPStatusError,
+    ValueError,
+    TransientUnavailable,
+    OSError,
+    NoProjector,
+    ToolNotFound,
+    TrailCollision,
+    TrailNotFoundV2,
+  ) as error:
     raise base_args.CLIError(f'the trails operation failed: {error}') from error
-  return 0
+
+
+def _dispatch_transition(command: Callable[[NetworkStoreV2], TransitionState]) -> int:
+  def run(client: NetworkStoreV2) -> int:
+    print(json.dumps(command(client), sort_keys=True))
+    return 0
+
+  return _dispatch_service(run)
 
 
 def main(argv: list[str]) -> Optional[int]:
@@ -148,11 +229,31 @@ def main(argv: list[str]) -> Optional[int]:
   )
   convert_parser.set_handler(_command_convert)
 
-  import_parser = subparsers.add_parser(
-    'import', help='import every trail a local store layout holds'
+  import_parser = subparsers.add_parser('import', help='import a store directory over /v2')
+  import_parser.add_argument('directory', type=Path, help='store directory to import')
+  import_parser.add_argument(
+    '--replace', action='store_true', help='replace trails under their existing ids'
   )
-  import_parser.add_argument('directory', help='store layout to import')
-  import_parser.set_handler(lambda **args: _dispatch(_command_import, args))
+  import_parser.add_argument(
+    '--jobs', type=int, default=1, help='number of concurrent trail imports'
+  )
+  import_parser.set_handler(
+    lambda **args: _dispatch_service(lambda client: _command_import(client, **args))
+  )
+
+  check_parser = subparsers.add_parser('check', help='check stored rows and their digests')
+  check_parser.add_argument('--against', type=Path, help='store directory to compare with')
+  check_parser.add_argument('trail_ids', nargs='*', help='trail ids to check; default: all')
+  check_parser.set_handler(
+    lambda **args: _dispatch_service(lambda client: _command_check(client, **args))
+  )
+
+  reindex_parser = subparsers.add_parser('reindex', help='rebuild stored trail indexes')
+  reindex_parser.add_argument('--stale', action='store_true', help='rebuild only stale indexes')
+  reindex_parser.add_argument('trail_ids', nargs='*', help='trail ids to reindex; default: all')
+  reindex_parser.set_handler(
+    lambda **args: _dispatch_service(lambda client: _command_reindex(client, **args))
+  )
 
   migrate_parser = subparsers.add_parser(
     'migrate', help='rewrite trails into the current schema format'

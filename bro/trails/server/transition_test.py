@@ -1,3 +1,4 @@
+import http.client
 import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -13,13 +14,14 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from bro.base import credentials
+from bro.base import args, credentials
 from bro.base.lulid import lulid
 from bro.claude.trail_recorder import Recorder as ClaudeRecorder
 from bro.native.run_log import STEP_KINDS, RunFork, RunLog
 from bro.native.trail_recorder import Recorder as NativeRecorder
-from bro.trails import admin, transition_file
+from bro.trails import admin, network, transition_file
 from bro.trails.contract_test_helper import start_request
+from bro.trails.legacy import conversion
 from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.legacy.model import StartRequest
 from bro.trails.legacy.network import NetworkStore as LegacyNetworkStore
@@ -43,6 +45,7 @@ from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
 from bro.trails.record.spine import Recording
 from bro.trails.server import postgres, server, v2
+from bro.trails.server.dynamo_test_helper import emulated_dynamo
 from bro.trails.server.loopback_test_helper import (
   ALL_PERMISSIONS,
   TOKENS,
@@ -992,3 +995,222 @@ def test_repeating_a_start_is_retryable_when_the_winner_is_deleted(
     monkeypatch.setattr(TransitionStore, '_repeat_start', delete_before_lock)
     assert _response(url, 'POST', '/v1/trails', payload=payload)[0] == 503
     assert _response(url, 'POST', '/v1/trails', payload=payload)[0] == 201
+
+
+@pytest.fixture
+def moving_store(provisioned, tmp_path):
+  with emulated_dynamo() as (legacy, _, _, _):
+    app = server.create_app(legacy, TOKENS, admin=legacy, v2_store=TransitionStore(provisioned))
+    with (
+      serve(app) as url,
+      LegacyNetworkStore(url, ALL_PERMISSIONS) as recorder_client,
+      NetworkStore(url, 'read') as reader,
+      credentials.as_default_store(
+        _secrets(tmp_path, {'trails': {'base_url': url, 'token': ALL_PERMISSIONS}})
+      ),
+    ):
+      yield recorder_client, reader
+
+
+def _trails(*arguments: str | Path) -> int | None:
+  return args.run_cli('bro.trails.admin', ['trails', *map(str, arguments)])
+
+
+def _migration_recorder(root, session, client, *, name='native', fork=None, recording_map=None):
+  path = root / f'{name}.jsonl'
+  writer = _run_log(path, fork=fork)
+  recorder = NativeRecorder(
+    path,
+    client,
+    session=session,
+    log_path=root / 'recorder.log',
+    recording_map=RecordingMap.load(root / 'session') if recording_map is None else recording_map,
+  )
+  return path, writer, recorder
+
+
+def _stage_move(snapshot: Path, converted: Path, capsys) -> None:
+  assert _trails('snapshot', '--all', '--jobs', '2', '-o', snapshot) == 0
+  assert _trails('convert', snapshot, '-o', converted) == 0, (converted / 'report.json').read_text()
+  assert _trails('check') == 0
+  assert capsys.readouterr().out.endswith('0 trails checked\n')
+  assert _trails('import', '--jobs', '2', converted / 'store') == 0
+  assert _trails('check', '--against', converted / 'store') == 0
+  assert _trails('cutover', converted / 'transition.json') == 0
+
+
+def test_move_preserves_recorders_and_projects_converted_trails(
+  moving_store, recording_session, tmp_path, monkeypatch, capsys
+):
+  legacy, reader = moving_store
+  starts: dict[str, StartRequest] = {}
+  start = legacy.start_trail
+
+  def capture_start(request: StartRequest) -> dict:
+    answer = start(request)
+    starts[answer['id']] = request
+    return answer
+
+  monkeypatch.setattr(legacy, 'start_trail', capture_start)
+  session_map = RecordingMap.load(tmp_path / 'session')
+  log, writer, recorder = _migration_recorder(
+    tmp_path, recording_session, legacy, recording_map=session_map
+  )
+  tools = [{'name': 'summon', 'description': 'start a session'}]
+  parent_step = _call(writer, 'summon-call', tools=tools)
+  assert recorder.tick()
+  assert recorder.recording is not None
+  parent_id = recorder.recording.trail_id
+
+  monkeypatch.setenv(
+    'RIDE_SUMMONER', json.dumps({'trail_id': parent_id, 'step_id': parent_step, 'index': 2})
+  )
+  child_log, child_writer, child = _migration_recorder(
+    tmp_path,
+    recording_session,
+    legacy,
+    name='native-fork',
+    fork=RunFork(run=log.stem, step=parent_step),
+    recording_map=session_map,
+  )
+  child_writer.end('ok')
+  assert child.tick(final=True)
+  assert child.recording is not None
+  child_id = child.recording.trail_id
+
+  projects = tmp_path / 'projects'
+  projects.mkdir()
+  transcript = projects / 'claude.jsonl'
+  claude_line = json.dumps(
+    {
+      'type': 'user',
+      'uuid': 'u1',
+      'version': '2.3.45',
+      'message': {'role': 'user', 'content': 'claude prompt'},
+    }
+  )
+  transcript.write_text(claude_line + '\n')
+  claude = ClaudeRecorder(
+    projects,
+    legacy,
+    llm={'model': 'claude'},
+    session=recording_session,
+    started_after=0,
+    recording_map=session_map,
+  )
+  assert claude.tick()
+  [claude_entry] = session_map.records[transcript.stem]
+  frozen_lines = _step_lines(log)
+  assert _trails('freeze') == 0
+  writer.step('user_input', 'queued during the freeze', turn_index=1)
+  assert not recorder.tick()
+  assert recorder.recording.extent == len(frozen_lines)
+
+  _stage_move(tmp_path / 'snapshot', tmp_path / 'converted', capsys)
+
+  def records(trail_id: str) -> list[str]:
+    return [row['record'] for row in reader.get_rows(trail_id)['rows']]
+
+  assert records(parent_id) == frozen_lines
+  assert records(child_id) == _step_lines(child_log)
+  assert records(claude_entry.id) == [claude_line]
+  assert reader.get_tool(tools_sha256(tools)) == tools
+  child_header = reader.get_trail(child_id)
+  assert child_header.get('forked_from') == {
+    'trail_id': parent_id,
+    'step': parent_step,
+    'kind': 'resume',
+  }
+  assert child_header.get('summoned_by') == {
+    'trail_id': parent_id,
+    'step': parent_step,
+    'call_id': 'summon-call',
+  }
+  assert reader.get_messages(claude_entry.id)['messages'][0].get('content') == 'claude prompt'
+
+  assert _trails('unfreeze') == 0
+  repeated = legacy.start_trail(starts[parent_id])
+  assert repeated['id'] == parent_id and repeated['created'] is False
+  assert repeated['extent'] == len(frozen_lines)
+  assert recorder.tick()
+  assert records(parent_id) == _step_lines(log)
+  assert reader.get_messages(parent_id)['messages'][-1].get('content') == 'queued during the freeze'
+
+
+def test_move_can_be_undone_before_unfreeze(moving_store, recording_session, tmp_path, capsys):
+  legacy, reader = moving_store
+  log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
+  assert recorder.tick()
+  assert recorder.recording is not None
+  trail_id = recorder.recording.trail_id
+  before = _step_lines(log)
+  original = list(legacy.iter_steps(trail_id))
+  assert _trails('freeze') == 0
+  _stage_move(tmp_path / 'snapshot', tmp_path / 'converted', capsys)
+
+  assert _trails('cutover', '--undo') == 0
+  assert _trails('unfreeze') == 0
+
+  assert list(legacy.iter_steps(trail_id)) == original
+  writer.step('user_input', 'written to dynamo again', turn_index=1)
+  assert recorder.tick()
+  assert [row['body'] for row in legacy.iter_steps(trail_id)] == _step_lines(log)
+  assert [row['record'] for row in reader.get_rows(trail_id)['rows']] == before
+
+
+def test_move_repairs_a_conversion_but_cannot_replace_new_rows(
+  moving_store, recording_session, tmp_path, monkeypatch, capsys
+):
+  legacy, reader = moving_store
+  log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
+  tools = [{'name': 'summon'}]
+  _call(writer, 'repair-call', tools=tools)
+  assert recorder.tick()
+  assert recorder.recording is not None
+  trail_id = recorder.recording.trail_id
+  snapshot = tmp_path / 'snapshot'
+  correct = tmp_path / 'correct'
+  expected = _step_lines(log)
+  convert_row = conversion.convert_row
+
+  def add_trailing_space(row: dict, harness: str):
+    converted = convert_row(row, harness)
+    return replace(converted, record=converted.record + ' ')
+
+  assert _trails('freeze') == 0
+  with monkeypatch.context() as defective:
+    defective.setattr(conversion, 'convert_row', add_trailing_space)
+    _stage_move(snapshot, tmp_path / 'defective', capsys)
+  assert _trails('unfreeze') == 0
+  assert reader.get_row(trail_id, 0)['record'] == expected[0] + ' '
+  assert _trails('convert', snapshot, '-o', correct) == 0
+  assert _trails('check', '--against', correct / 'store') == 1
+  assert _trails('import', correct / 'store') == 1
+
+  exchange = network._exchange
+  replies_lost = 0
+
+  def lose_begin_reply(connection, method, path, headers, body, *, long):
+    nonlocal replies_lost
+    answer = exchange(connection, method, path, headers, body, long=long)
+    if method == 'POST' and path.endswith('/import'):
+      replies_lost += 1
+      raise http.client.RemoteDisconnected('lost reply after replacing begin committed')
+    return answer
+
+  with monkeypatch.context() as disrupted:
+    disrupted.setattr(network, '_exchange', lose_begin_reply)
+    assert _trails('import', '--replace', correct / 'store') == 1
+  assert replies_lost == 1
+  assert reader.get_trail(trail_id)['extent'] == 0
+  assert _trails('import', correct / 'store') == 0
+  assert _trails('check', '--against', correct / 'store') == 0
+  assert [row['record'] for row in reader.get_rows(trail_id)['rows']] == expected
+  assert reader.get_tool(tools_sha256(tools)) == tools
+
+  writer.step('user_input', 'recorded after cutover', turn_index=1)
+  assert recorder.tick()
+  current = reader.get_rows(trail_id)
+  assert _trails('import', '--replace', correct / 'store') == 1
+  assert f'cannot replace trail {trail_id}' in capsys.readouterr().err
+  assert reader.get_rows(trail_id) == current
