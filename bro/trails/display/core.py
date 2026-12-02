@@ -32,7 +32,6 @@ from bro.trails.display.records import (
   DisplayRecord,
   Error,
   HarnessEvent,
-  InlineStepBody,
   InterimAssistantText,
   LineageNode,
   LiveSource,
@@ -45,7 +44,6 @@ from bro.trails.display.records import (
   RecordedSource,
   RecordKind,
   SegmentBoundary,
-  SpilledStepBody,
   SystemPrompt,
   ToolCall,
   ToolResult,
@@ -406,28 +404,12 @@ class DisplaySession:
         self._item(value, record.kind, label=label, style=style) for label, value in record.fields
       )
     if isinstance(record, SegmentBoundary):
-      segment_items = [BlockItem(record.trail_id, style=style, label='trail')]
-      if record.segment is not None:
-        segment_items.append(BlockItem(record.segment, style=style, label='segment'))
-      if record.edge_kind is not None:
-        segment_items.append(BlockItem(record.edge_kind, style=style, label='kind'))
-      return tuple(segment_items)
-    if isinstance(record, NativeStep):
-      if isinstance(record.body, InlineStepBody):
-        body = self._item(record.body.value, record.kind, label=record.step_kind, style=style)
-      elif isinstance(record.body, SpilledStepBody):
-        body = BlockItem(
-          f'<{record.body.size} bytes spilled> {record.body.url}',
-          style=StyleRole.MUTED,
-          label=record.step_kind,
-        )
-      else:
-        raise AssertionError(f'unhandled native step body: {record.body!r}')
-      attributes = tuple(
-        self._item(value, record.kind, label=label, style=StyleRole.MUTED)
-        for label, value in record.attributes
+      return (
+        BlockItem(record.trail_id, style=style, label='trail'),
+        BlockItem(record.edge_kind, style=style, label='kind'),
       )
-      return (body, *attributes)
+    if isinstance(record, NativeStep):
+      return (self._item(record.record, record.kind, label=record.step_kind, style=style),)
     if isinstance(record, TrailListRow):
       trail_items = [
         BlockItem(record.harness, style=StyleRole.REASONING, label='harness'),
@@ -435,16 +417,16 @@ class DisplaySession:
         BlockItem(record.model or '?', style=StyleRole.MUTED, label='model'),
         BlockItem(
           record.status,
-          style=(
-            StyleRole.ERROR
-            if record.status == 'lost'
-            else StyleRole.SUCCESS
-            if record.status.startswith('done:')
-            else StyleRole.NOTICE
-          ),
+          style=(StyleRole.SUCCESS if record.status.startswith('done:') else StyleRole.NOTICE),
           label='status',
         ),
       ]
+      if record.record_format is not None:
+        trail_items.append(
+          self._item(record.record_format, record.kind, label='record', style=style)
+        )
+      if record.index_status is not None:
+        trail_items.append(self._item(record.index_status, record.kind, label='index', style=style))
       if record.forked_from is not None:
         trail_items.append(BlockItem(record.forked_from, style=StyleRole.MUTED, label='fork of'))
       if record.subject is not None:
@@ -464,6 +446,14 @@ class DisplaySession:
         lineage_items.append(BlockItem(record.owner, style=style, label='owner'))
       if record.model is not None:
         lineage_items.append(BlockItem(record.model, style=style, label='model'))
+      if record.record_format is not None:
+        lineage_items.append(
+          self._item(record.record_format, record.kind, label='record', style=style)
+        )
+      if record.index_status is not None:
+        lineage_items.append(
+          self._item(record.index_status, record.kind, label='index', style=style)
+        )
       if record.fork_step_id is not None:
         lineage_items.append(BlockItem(str(record.fork_step_id), style=style, label='step'))
       if record.edge_kind is not None:

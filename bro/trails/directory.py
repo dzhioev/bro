@@ -8,7 +8,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import IO, BinaryIO
+from typing import IO, Any, BinaryIO
 
 from bro.trails.model import (
   SCHEMA,
@@ -99,14 +99,25 @@ def open_file(directory: int, name: str) -> Iterator[BinaryIO]:
     yield stream
 
 
+class StoreDirectoryError(ValueError):
+  pass
+
+
+def _decode_json(data: bytes, name: str) -> Any:
+  try:
+    return json.loads(data)
+  except (ValueError, RecursionError) as error:
+    raise StoreDirectoryError(f'invalid {name}: {error}') from error
+
+
 def read_boundary(directory: int) -> Boundary:
   with open_file(directory, 'header.json') as stream:
-    document = json.load(stream)
+    document = _decode_json(stream.read(), 'header.json')
   if not isinstance(document, dict):
     raise InvalidRequest('stored header must be an object')
   length = document.pop('bytes', None)
   if type(length) is not int or length < 0:
-    raise ValueError(f'invalid committed byte length: {length!r}')
+    raise StoreDirectoryError(f'invalid committed byte length: {length!r}')
   return Boundary(validate_stored_header(document), length)
 
 
@@ -115,8 +126,8 @@ def read_rows(stream: BinaryIO, length: int, *, verify_digest: bool = True) -> I
   while remaining:
     line = stream.readline(remaining)
     if not line.endswith(b'\n'):
-      raise ValueError('committed rows end before the byte boundary')
-    yield validate_stored_row(json.loads(line), verify_digest=verify_digest)
+      raise StoreDirectoryError('committed rows end before the byte boundary')
+    yield validate_stored_row(_decode_json(line, 'rows.jsonl'), verify_digest=verify_digest)
     remaining -= len(line)
 
 
@@ -130,7 +141,7 @@ def _validate_layout(document: object) -> None:
 
 def _validate_tool(tool_list: list, digest: str) -> list:
   if tools_sha256(tool_list) != digest:
-    raise ValueError(f'stored tool list does not match digest {digest}')
+    raise StoreDirectoryError(f'stored tool list does not match digest {digest}')
   return tool_list
 
 
@@ -159,7 +170,7 @@ class StoreReader:
   def get_tool(self, digest: str) -> list:
     try:
       with open_file(self.tools, f'{digest}.json') as stream:
-        tool_list = json.load(stream)
+        tool_list = _decode_json(stream.read(), f'tool list {digest}')
     except FileNotFoundError as error:
       raise ToolNotFound(digest) from error
     return _validate_tool(tool_list, digest)
@@ -170,7 +181,7 @@ def read_store(root: Path | int) -> Iterator[StoreReader]:
   with ExitStack() as stack:
     descriptor = root if isinstance(root, int) else stack.enter_context(open_directory(root))
     with open_file(descriptor, 'layout.json') as stream:
-      _validate_layout(json.load(stream))
+      _validate_layout(_decode_json(stream.read(), 'layout.json'))
     trails = stack.enter_context(open_directory('trails', parent=descriptor))
     tools = stack.enter_context(open_directory('tools', parent=descriptor))
     yield StoreReader(trails, tools)
@@ -187,7 +198,7 @@ class StoreDirectory:
       root.mkdir(parents=True, exist_ok=True)
       if not layout.exists():
         replace_json(layout, {'schema': SCHEMA})
-    _validate_layout(json.loads(layout.read_bytes()))
+    _validate_layout(_decode_json(layout.read_bytes(), 'layout.json'))
     if create:
       for directory in (self.trails, self.tools, self.staging):
         directory.mkdir(exist_ok=True)
@@ -203,7 +214,7 @@ class StoreDirectory:
       except FileNotFoundError:
         continue
       if not is_trail_id(path.name) or not stat.S_ISDIR(mode):
-        raise ValueError(f'invalid trail directory: {path}')
+        raise StoreDirectoryError(f'invalid trail directory: {path}')
       yield path.name
 
   @contextmanager
@@ -230,7 +241,7 @@ class StoreDirectory:
 
   def get_tool(self, digest: str) -> list:
     try:
-      tool_list = json.loads((self.tools / f'{digest}.json').read_bytes())
+      tool_list = _decode_json((self.tools / f'{digest}.json').read_bytes(), f'tool list {digest}')
     except FileNotFoundError as error:
       raise ToolNotFound(digest) from error
     return _validate_tool(tool_list, digest)

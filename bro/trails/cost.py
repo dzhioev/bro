@@ -4,13 +4,20 @@ from decimal import Decimal
 from typing import Any
 
 from bro.llm import providers
-from bro.trails.legacy.store import TrailsStore
+from bro.trails import reading
+from bro.trails.model import Header
+from bro.trails.projectors import Message
+from bro.trails.store import TrailsStore
 
 
 class UnpricedCallError(ValueError):
-  def __init__(self, provider: str, model: str, service_tier: str | None):
+  def __init__(self, provider: str | None, model: str, service_tier: str | None):
     tier = '' if service_tier is None else f' at service tier {service_tier!r}'
-    super().__init__(f'no {provider} price for model {model!r}{tier}')
+    if provider is None:
+      detail = f'no provider declared for model {model!r}{tier}'
+    else:
+      detail = f'no {provider} price for model {model!r}{tier}'
+    super().__init__(detail)
     self.provider = provider
     self.model = model
     self.service_tier = service_tier
@@ -22,17 +29,14 @@ def _required_string(value: Any, field: str) -> str:
   return value
 
 
-def _provider(header: dict[str, Any]) -> str:
-  native = header.get('native')
-  if not isinstance(native, dict):
-    raise ValueError('trail header native must be an object')
-  llm = native.get('llm')
-  if not isinstance(llm, dict):
-    raise ValueError('trail header native.llm must be an object')
-  return _required_string(llm.get('type'), 'trail header native.llm.type')
+def _provider(header: Header) -> str | None:
+  recipe = header['run'].get('recipe')
+  if recipe is None:
+    return None
+  return _required_string(recipe.get('type'), 'trail header run.recipe.type')
 
 
-def _call(message: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
+def _call(message: Message) -> tuple[str, dict[str, Any], str | None]:
   model = _required_string(message.get('model'), 'llm_call model')
   usage = message.get('usage')
   if not isinstance(usage, dict):
@@ -44,11 +48,12 @@ def _call(message: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
 
 
 def _trail_cost(store: TrailsStore, trail_id: str, *, strict: bool) -> Decimal | None:
-  provider = _provider(store.get_trail(trail_id))
+  header = store.get_trail(trail_id)
+  provider = _provider(header)
   total = Decimal(0)
-  for message in store.iter_messages(trail_id, types={'llm_call'}):
+  for message in reading.messages(store, header, extent=header['extent'], types={'llm_call'}):
     model, usage, service_tier = _call(message)
-    cost = providers.price(provider, model, usage, service_tier)
+    cost = None if provider is None else providers.price(provider, model, usage, service_tier)
     if cost is None:
       if strict:
         raise UnpricedCallError(provider, model, service_tier)

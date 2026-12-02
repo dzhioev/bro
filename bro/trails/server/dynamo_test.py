@@ -1434,7 +1434,9 @@ def _snapshot_network(client, token: str) -> NetworkStore:
 
 
 async def _run_snapshot(client, root: Path, monkeypatch) -> None:
-  monkeypatch.setattr(admin, 'default_store', lambda: _snapshot_network(client, 'reader'))
+  monkeypatch.setattr(
+    admin.legacy_store, 'default_store', lambda: _snapshot_network(client, 'reader')
+  )
   status = await asyncio.to_thread(
     admin.main, ['trails', 'snapshot', '--all', '-o', str(root), '--jobs', '2']
   )
