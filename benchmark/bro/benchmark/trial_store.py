@@ -1,37 +1,55 @@
-"""the local trail store a trial's run leaves under its collected agent directory."""
+"""Read the local record store collected with a trial's agent output."""
 
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
 from bro.llm import providers, usage
 from bro.llm.usage import Counts
-from bro.trails.legacy.local import LocalStore
-
-# the store's data home is the agent directory, so its layout sits at this path
-# below it
-TRAILS_DIRECTORY = Path('ride') / 'trails'
+from bro.trails import reading
+from bro.trails.local import LocalStore
+from bro.trails.model import Header
 
 
-def recorded_a_trail(store_root: Path) -> bool:
-  """whether the store holds one. Opening a store creates its own directories,
-  so a run that ended before starting a trail leaves the layout behind with
-  nothing in it."""
-  if not (store_root / 'trails').is_dir():
-    return False
-  with LocalStore(store_root) as store:
-    return next(store.iter_trails(max_items=1), None) is not None
-
-
-def token_totals(store_root: Path) -> Optional[Counts]:
-  """the token classes summed over every LLM call of every trail the store
-  holds, or None when it holds no trail."""
-  if not recorded_a_trail(store_root):
+def open_store(root: Path) -> LocalStore | None:
+  if not root.exists():
     return None
-  totals = usage.zero()
-  with LocalStore(store_root) as store:
+  return LocalStore(root, read_only=True)
+
+
+def recorded_a_trail(root: Path) -> bool:
+  store = open_store(root)
+  if store is None:
+    return False
+  with store:
+    return bool(store.list_trails(limit=1)['trails'])
+
+
+def trail_recipe(header: Header) -> dict[str, Any]:
+  recipe = header['run'].get('recipe')
+  if recipe is None:
+    raise ValueError(f'trail {header["id"]} requires run.recipe')
+  return recipe
+
+
+def trail_provider(header: Header) -> str:
+  name = trail_recipe(header).get('type')
+  if not isinstance(name, str) or not name:
+    raise ValueError(f'trail {header["id"]} requires a non-empty run.recipe.type')
+  return name
+
+
+def token_totals(root: Path) -> Counts | None:
+  """Sum token classes across the trial, or return None when it recorded no trail."""
+  store = open_store(root)
+  if store is None:
+    return None
+  totals: Counts | None = None
+  with store:
     for header in store.iter_trails():
-      wire = providers.declaration(header['native']['llm']['type']).Recipe.WIRE
-      for message in store.iter_messages(header['id'], types={'llm_call'}):
+      if totals is None:
+        totals = usage.zero()
+      wire = providers.declaration(trail_provider(header)).Recipe.WIRE
+      for message in reading.messages(store, header, extent=header['extent'], types={'llm_call'}):
         raw_usage = message.get('usage')
         if not isinstance(raw_usage, dict):
           raise ValueError('llm_call usage must be an object')

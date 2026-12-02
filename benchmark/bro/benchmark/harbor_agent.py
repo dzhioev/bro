@@ -46,10 +46,12 @@ from harbor.models.trial.paths import EnvironmentPaths
 from harbor.models.trial.result import AgentInfo
 
 from bro.base import credentials
+from bro.bench.trial import AGENT_STORE_DIRECTORY
 from bro.benchmark.bundle import Bundle, built, default_root, workspace_root
-from bro.benchmark.trial_store import TRAILS_DIRECTORY, token_totals
+from bro.benchmark.trial_store import token_totals
 from bro.llm.llm import FAILURE_CATEGORIES
 from bro.llm.providers import declarations, parse_recipe
+from bro.trails.model import NoProjector, TransientUnavailable
 from ride.workspace.spawn import PROCESS_TERM_GRACE
 
 AGENT_NAME = 'bro'
@@ -427,10 +429,10 @@ class BroAgent(BaseInstalledAgent):
     `n_input_tokens` as including cache, so it takes the whole prompt. Cost
     stays unset: pricing runs after the run, over the retained trails.
     """
-    store_root = self.logs_dir / TRAILS_DIRECTORY
+    store_root = self.logs_dir / AGENT_STORE_DIRECTORY
     try:
       totals = token_totals(store_root)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, NoProjector, TransientUnavailable) as error:
       # this runs in the trial's own cleanup, where an exception would abort the
       # trial before it is graded — so an unreadable store costs the token counts
       # and nothing else

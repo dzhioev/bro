@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from harbor.models.job.result import JobResult
 from harbor.models.trajectories import (
@@ -21,11 +21,19 @@ from harbor.models.trajectories import (
   Trajectory,
 )
 
+from bro.bench.trial import AGENT_STORE_DIRECTORY
 from bro.benchmark.harbor_agent import reported_agent_name
-from bro.benchmark.trial_store import TRAILS_DIRECTORY, recorded_a_trail
+from bro.benchmark.trial_store import (
+  open_store,
+  recorded_a_trail,
+  trail_provider,
+)
 from bro.llm import providers
 from bro.llm.usage import from_wire_counts
-from bro.trails.legacy.local import LocalStore
+from bro.trails import reading
+from bro.trails.model import Header
+from bro.trails.projectors import Message
+from bro.trails.store import TrailsStore
 
 TRAJECTORY_FILENAME = 'trajectory.json'
 
@@ -33,8 +41,7 @@ TRAJECTORY_FILENAME = 'trajectory.json'
 @dataclass
 class _ConvertedSteps:
   steps: list[Step]
-  calls_by_source: dict[tuple[int, int], str]
-  results_by_call: dict[str, ObservationResult]
+  observations_by_call: dict[tuple[int, str], ObservationResult | None]
   cost_usd: Decimal | None
   # the model most calls ran, which a step running another one names itself
   model: str | None
@@ -50,22 +57,6 @@ def _required_string(value: Any, field: str) -> str:
   if not isinstance(value, str) or len(value) == 0:
     raise ValueError(f'{field} must be a non-empty string')
   return value
-
-
-def _nonnegative_integer(value: Any, field: str) -> int:
-  if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-    raise ValueError(f'{field} must be a non-negative int')
-  return value
-
-
-def _source(message: dict[str, Any]) -> tuple[int, int]:
-  source = message.get('source')
-  if not isinstance(source, dict):
-    raise ValueError('projected message source must be an object')
-  return (
-    _nonnegative_integer(source.get('step_id'), 'projected message source.step_id'),
-    _nonnegative_integer(source.get('index'), 'projected message source.index'),
-  )
 
 
 def _content(value: Any) -> str | None:
@@ -106,7 +97,7 @@ def _metrics(
   )
 
 
-def _standalone_step(step_id: int, message: dict[str, Any]) -> Step:
+def _standalone_step(step_id: int, message: Message) -> Step:
   message_type = message.get('type')
   timestamp = message.get('ts')
   if timestamp is not None and not isinstance(timestamp, str):
@@ -128,7 +119,7 @@ def _standalone_step(step_id: int, message: dict[str, Any]) -> Step:
   return Step(step_id=step_id, timestamp=timestamp, source=source, message=rendered)
 
 
-def _llm_call(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _llm_call(messages: list[Message]) -> Message | None:
   llm_calls = [message for message in messages if message.get('type') == 'llm_call']
   if len(llm_calls) > 1:
     raise ValueError(
@@ -140,13 +131,12 @@ def _llm_call(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
 def _agent_step(
   step_id: int,
   provider: str,
-  llm_call: dict[str, Any],
-  messages: list[dict[str, Any]],
-  tool_results: dict[str, dict[str, Any]],
+  llm_call: Message,
+  messages: list[Message],
+  tool_results: Mapping[tuple[int, str], Message],
   price_tables: Mapping[str, Any],
   default_model: str,
-) -> tuple[Step, dict[tuple[int, int], str], dict[str, ObservationResult], Decimal | None]:
-  raw_step_id, _ = _source(llm_call)
+) -> tuple[Step, dict[tuple[int, str], ObservationResult | None], Decimal | None]:
   assistant_messages = [message for message in messages if message.get('type') == 'assistant']
   reasoning_messages = [message for message in messages if message.get('type') == 'reasoning']
   tool_messages = [message for message in messages if message.get('type') == 'tool_call']
@@ -162,18 +152,16 @@ def _agent_step(
     _required_string(message.get('content'), 'reasoning content') for message in reasoning_messages
   ]
   calls: list[ToolCall] = []
-  calls_by_source: dict[tuple[int, int], str] = {}
   observations: list[ObservationResult] = []
-  results_by_call: dict[str, ObservationResult] = {}
+  observations_by_call: dict[tuple[int, str], ObservationResult | None] = {}
   for message in tool_messages:
     call_id = _required_string(message.get('call_id'), 'tool_call call_id')
-    position = _source(message)
-    if position in calls_by_source:
-      raise ValueError(f'multiple tool calls occupy projected source {position}')
+    key = (message['source']['step'], call_id)
+    if key in observations_by_call:
+      raise ValueError(f'multiple tool calls have id {call_id} at step {key[0]}')
     arguments = message.get('arguments')
     if not isinstance(arguments, dict):
       raise ValueError(f'tool_call {call_id} arguments must be an object')
-    calls_by_source[position] = call_id
     calls.append(
       ToolCall(
         tool_call_id=call_id,
@@ -181,8 +169,9 @@ def _agent_step(
         arguments=arguments,
       )
     )
-    result_message = tool_results.pop(call_id, None)
+    result_message = tool_results.get(key)
     if result_message is None:
+      observations_by_call[key] = None
       continue
     extra = {'is_error': True} if result_message.get('is_error') is True else None
     result = ObservationResult(
@@ -191,7 +180,7 @@ def _agent_step(
       extra=extra,
     )
     observations.append(result)
-    results_by_call[call_id] = result
+    observations_by_call[key] = result
 
   timestamp = llm_call.get('ts')
   if timestamp is not None and not isinstance(timestamp, str):
@@ -213,25 +202,31 @@ def _agent_step(
     metrics=metrics,
     llm_call_count=1,
   )
-  if any(source_step_id != raw_step_id for source_step_id, _ in calls_by_source):
-    raise ValueError('tool_call projected outside its llm_call source group')
-  return step, calls_by_source, results_by_call, cost
+  return step, observations_by_call, cost
 
 
 def _convert_steps(
-  provider: str, messages: list[dict[str, Any]], price_tables: Mapping[str, Any]
+  provider: str, messages: list[Message], price_tables: Mapping[str, Any]
 ) -> _ConvertedSteps:
-  groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
-  tool_results: dict[str, dict[str, Any]] = {}
+  groups: dict[int, list[Message]] = defaultdict(list)
+  pending: dict[str, int] = {}
+  tool_results: dict[tuple[int, str], Message] = {}
   for message in messages:
-    source_step_id, _ = _source(message)
-    if message.get('type') == 'tool_result':
+    source_step = message['source']['step']
+    kind = message['type']
+    if kind == 'tool_result':
       call_id = _required_string(message.get('call_id'), 'tool_result call_id')
-      if call_id in tool_results:
-        raise ValueError(f'multiple tool results answer call {call_id}')
-      tool_results[call_id] = message
+      call_step = pending.pop(call_id, None)
+      if call_step is None:
+        raise ValueError(f'tool result at step {source_step} has no pending call {call_id}')
+      tool_results[call_step, call_id] = message
     else:
-      groups[source_step_id].append(message)
+      if kind == 'tool_call':
+        call_id = _required_string(message.get('call_id'), 'tool_call call_id')
+        if call_id in pending:
+          raise ValueError(f'multiple pending tool calls have id {call_id} at step {source_step}')
+        pending[call_id] = source_step
+      groups[source_step].append(message)
 
   llm_calls = {raw_step_id: _llm_call(group) for raw_step_id, group in groups.items()}
   models = Counter(
@@ -241,22 +236,17 @@ def _convert_steps(
   )
   default_model = models.most_common(1)[0][0] if len(models) > 0 else None
   steps: list[Step] = []
-  calls_by_source: dict[tuple[int, int], str] = {}
-  results_by_call: dict[str, ObservationResult] = {}
+  observations_by_call: dict[tuple[int, str], ObservationResult | None] = {}
   total_cost: Decimal | None = Decimal(0)
   for raw_step_id in sorted(groups):
     group = groups[raw_step_id]
     llm_call = llm_calls[raw_step_id]
     if llm_call is not None:
       assert default_model is not None
-      step, group_calls, group_results, cost = _agent_step(
+      step, group_observations, cost = _agent_step(
         len(steps) + 1, provider, llm_call, group, tool_results, price_tables, default_model
       )
-      overlapping_calls = set(calls_by_source) & set(group_calls)
-      if len(overlapping_calls) > 0:
-        raise ValueError(f'duplicate projected tool-call sources: {sorted(overlapping_calls)}')
-      calls_by_source.update(group_calls)
-      results_by_call.update(group_results)
+      observations_by_call.update(group_observations)
       if cost is None:
         total_cost = None
       elif total_cost is not None:
@@ -267,47 +257,13 @@ def _convert_steps(
       raise ValueError(f'projected source step {raw_step_id} does not form one ATIF step')
     steps.append(_standalone_step(len(steps) + 1, group[0]))
 
-  if len(tool_results) > 0:
-    raise ValueError(f'tool results have no projected calls: {sorted(tool_results)}')
-  return _ConvertedSteps(steps, calls_by_source, results_by_call, total_cost, default_model)
-
-
-def _provider(header: dict[str, Any]) -> str:
-  native = header.get('native')
-  if not isinstance(native, dict):
-    raise ValueError('trail header native must be an object')
-  llm = native.get('llm')
-  if not isinstance(llm, dict):
-    raise ValueError('trail header native.llm must be an object')
-  return _required_string(llm.get('type'), 'trail header native.llm.type')
-
-
-def _summoner(header: dict[str, Any]) -> tuple[str, tuple[int, int] | None] | None:
-  pointer = header.get('summoned_by')
-  if pointer is None:
-    return None
-  if not isinstance(pointer, dict):
-    raise ValueError('trail header summoned_by must be an object')
-  trail_id = _required_string(pointer.get('trail_id'), 'trail header summoned_by.trail_id')
-  raw_step_id = pointer.get('step_id')
-  raw_index = pointer.get('index')
-  if raw_step_id is None:
-    if raw_index is not None:
-      raise ValueError('trail header summoned_by.index requires step_id')
-    return trail_id, None
-  return (
-    trail_id,
-    (
-      _nonnegative_integer(raw_step_id, 'trail header summoned_by.step_id'),
-      _nonnegative_integer(raw_index, 'trail header summoned_by.index'),
-    ),
-  )
+  return _ConvertedSteps(steps, observations_by_call, total_cost, default_model)
 
 
 def _build_trajectory(
   trail_id: str,
-  headers: dict[str, dict[str, Any]],
-  messages: dict[str, list[dict[str, Any]]],
+  headers: dict[str, Header],
+  messages: dict[str, list[Message]],
   children: dict[str, list[str]],
   agent_version: str,
   price_tables: Mapping[str, Any],
@@ -318,22 +274,21 @@ def _build_trajectory(
     raise ValueError(f'summoned trail cycle reaches {trail_id}')
   visiting.add(trail_id)
   header = headers[trail_id]
-  converted = _convert_steps(_provider(header), messages[trail_id], price_tables)
+  converted = _convert_steps(trail_provider(header), messages[trail_id], price_tables)
   total_cost = converted.cost_usd
   subagents: list[Trajectory] = []
   for child_id in children.get(trail_id, []):
-    pointer = _summoner(headers[child_id])
+    pointer = headers[child_id].get('summoned_by')
     assert pointer is not None
-    _, source = pointer
     result: ObservationResult | None = None
-    if source is not None:
-      call_id = converted.calls_by_source.get(source)
-      if call_id is None:
+    if 'call_id' in pointer:
+      call_id = pointer['call_id']
+      source = (pointer['step'], call_id)
+      if source not in converted.observations_by_call:
         raise ValueError(
-          f'summoned trail {child_id} points to missing tool call '
-          f'{trail_id}:{source[0]}:{source[1]}'
+          f'summoned trail {child_id} points to missing tool call {trail_id}:{source[0]}:{call_id}'
         )
-      result = converted.results_by_call.get(call_id)
+      result = converted.observations_by_call[source]
       if result is None:
         raise ValueError(f'summoned trail {child_id} has no tool result for call {call_id}')
     child = _build_trajectory(
@@ -365,8 +320,8 @@ def _build_trajectory(
     trajectory_id=trail_id,
     agent=Agent(
       name=reported_agent_name(
-        _required_string(header.get('bro'), 'trail header bro'),
-        _required_string(header.get('harness'), 'trail header harness'),
+        _required_string(header['run'].get('bro'), 'trail header run.bro'),
+        header['run']['harness'],
       ),
       version=agent_version,
       model_name=converted.model,
@@ -379,30 +334,31 @@ def _build_trajectory(
 
 
 def trajectory_from_store(
-  store: LocalStore, *, agent_version: str, price_tables: Mapping[str, Any]
+  store: TrailsStore, *, agent_version: str, price_tables: Mapping[str, Any]
 ) -> Trajectory:
-  headers = {
-    _required_string(header.get('id'), 'trail header id'): header for header in store.iter_trails()
-  }
-  if len(headers) == 0:
-    raise ValueError(f'trails store at {store.root} holds no trails')
-  roots = [trail_id for trail_id, header in headers.items() if _summoner(header) is None]
+  headers = {header['id']: header for header in store.iter_trails()}
+  if not headers:
+    raise ValueError('trails store holds no trails')
+  roots = [trail_id for trail_id, header in headers.items() if 'summoned_by' not in header]
   if len(roots) != 1:
     raise ValueError(f'trails store must hold exactly one root trail, found {len(roots)}')
 
   children: dict[str, list[str]] = defaultdict(list)
   for trail_id, header in headers.items():
-    pointer = _summoner(header)
+    pointer = header.get('summoned_by')
     if pointer is None:
       continue
-    parent_id, _ = pointer
+    parent_id = pointer['trail_id']
     if parent_id not in headers:
       raise ValueError(f'summoned trail {trail_id} names missing parent {parent_id}')
     children[parent_id].append(trail_id)
   for child_ids in children.values():
     child_ids.sort()
 
-  projected = {trail_id: list(store.iter_messages(trail_id)) for trail_id in headers}
+  projected = {
+    trail_id: reading.messages(store, header, extent=header['extent'])
+    for trail_id, header in headers.items()
+  }
   visited: set[str] = set()
   built_trajectory = _build_trajectory(
     roots[0],
@@ -425,12 +381,12 @@ def trajectory_from_store(
 def convert_trial_trajectory(
   agent_directory: Path, *, agent_version: str, price_tables: Mapping[str, Any]
 ) -> Path:
-  store_root = agent_directory / TRAILS_DIRECTORY
-  if not (store_root / 'trails').is_dir():
+  store = open_store(agent_directory / AGENT_STORE_DIRECTORY)
+  if store is None:
     raise ValueError(f'trial agent directory holds no trails store: {agent_directory}')
-  with LocalStore(store_root) as store:
+  with store:
     trajectory = trajectory_from_store(
-      cast(LocalStore, store), agent_version=agent_version, price_tables=price_tables
+      store, agent_version=agent_version, price_tables=price_tables
     )
   destination = agent_directory / TRAJECTORY_FILENAME
   destination.write_text(trajectory.model_dump_json(indent=2, exclude_none=True) + '\n')
@@ -452,7 +408,7 @@ def convert_job_trajectories(
     if not trial_directory.is_dir() or not (trial_directory / 'result.json').is_file():
       continue
     agent_directory = trial_directory / 'agent'
-    if not recorded_a_trail(agent_directory / TRAILS_DIRECTORY):
+    if not recorded_a_trail(agent_directory / AGENT_STORE_DIRECTORY):
       continue
     destinations.append(
       convert_trial_trajectory(

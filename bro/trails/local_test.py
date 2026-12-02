@@ -16,6 +16,7 @@ from bro.trails.directory import Boundary
 from bro.trails.local import LocalStore
 from bro.trails.model import (
   InvalidRequest,
+  PermissionDenied,
   StoredHeader,
   StoredRow,
   TrailCollision,
@@ -105,6 +106,29 @@ def test_read_only_index_repair_is_served_but_not_saved(
   assert store.get_trail(trail)['index'] != original
   assert store.get_messages(trail)['messages'][0].get('content') == 'first'
   assert store.list_trails()['trails'][0]['index'] == original
+
+
+def test_an_explicitly_read_only_store_cannot_change_the_directory(tmp_path: Path) -> None:
+  projection = Projection()
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  request = start_request()
+  trail = store.start_trail(request)['id']
+  store.append_records(trail, 0, ['first'])
+  projection.revision += 1
+  index_path = tmp_path / 'trails' / trail / 'index.json'
+  original = index_path.read_bytes()
+  (tmp_path / 'staging').rmdir()
+
+  with LocalStore(tmp_path, read_only=True, projector_for=projection.get) as reader:
+    assert reader.get_messages(trail)['messages'][0].get('content') == 'first'
+    with pytest.raises(PermissionDenied, match='read-only'):
+      reader.start_trail(start_request())
+    with pytest.raises(PermissionDenied, match='read-only'):
+      reader.end_trail(trail, 'ok')
+
+  assert not (tmp_path / 'staging').exists()
+  assert index_path.read_bytes() == original
+  assert store.get_trail(trail)['end'] is None
 
 
 def test_check_reports_digest_mismatch(tmp_path: Path) -> None:

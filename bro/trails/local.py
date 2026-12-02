@@ -23,6 +23,7 @@ from bro.trails.model import (
   Index,
   InvalidRequest,
   NoProjector,
+  PermissionDenied,
   Record,
   Row,
   RowEntry,
@@ -178,10 +179,12 @@ class LocalStore(TrailsStore):
     root: Path,
     *,
     allow_external_parents: bool = False,
+    read_only: bool = False,
     projector_for: Callable[[Record], Projector | None] = registry.get,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
   ):
-    self._layout = StoreDirectory(root, create=True)
+    self._layout = StoreDirectory(root, create=not read_only)
+    self._read_only = read_only
     self._allow_external_parents = allow_external_parents
     self._projector_for = projector_for
     self._clock = clock
@@ -191,6 +194,7 @@ class LocalStore(TrailsStore):
 
   @contextmanager
   def _write_lock(self, trail_id: str, *, blocking: bool = True) -> Iterator[Path]:
+    self._require_writable()
     path = self._layout.trail_path(trail_id)
     with self._layout.open_trail(trail_id) as descriptor:
       with directory.open_file(descriptor, '.lock') as lock:
@@ -208,7 +212,12 @@ class LocalStore(TrailsStore):
       with directory.open_file(descriptor, 'rows.jsonl') as stream:
         yield _Snapshot(boundary, stream, _index_at(value, boundary.header))
 
+  def _require_writable(self) -> None:
+    if self._read_only:
+      raise PermissionDenied('local trails store is open read-only')
+
   def _create(self, header: StoredHeader) -> bool:
+    self._require_writable()
     path = self._layout.trail_path(header['id'])
     with self._layout.stage_trail() as staging:
       (staging / 'rows.jsonl').touch()
@@ -372,7 +381,7 @@ class LocalStore(TrailsStore):
           yield snapshot
           return
         try:
-          if self._refresh_index(trail_id, projector):
+          if not self._read_only and self._refresh_index(trail_id, projector):
             attempted = True
             continue
           index = self._rebuild(snapshot, projector, whole=False)

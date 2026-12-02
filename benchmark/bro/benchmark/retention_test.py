@@ -10,11 +10,11 @@ from uuid import UUID
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
+from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.benchmark import retention
 from bro.benchmark.bundle import MANIFEST_FORMAT, Bundle
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.recording_test_helper import LegacyRecording
+from bro.benchmark.trial_store_test_helper import record_trial
+from bro.trails.local import LocalStore
 
 JOB_ID = UUID('12345678-1234-5678-1234-567812345678')
 SOURCE_COMMIT = 'b' * 40
@@ -124,41 +124,29 @@ def _trial_result(
 
 
 def _record_trail(trial_directory: Path) -> str:
-  store = LocalStore(trial_directory / retention.TRAILS_DIRECTORY)
-  recording = LegacyRecording.create(
-    store,
-    StartRequest(
-      harness='bro',
-      bro='dev',
-      version='test',
-      native={'llm': {'type': 'openai', 'model': MODEL, 'effort': 'high'}},
-      body={'records': [{'kind': 'system_prompt', 'body': 'prompt'}]},
-      interactive=False,
-      surface='benchmark',
-    ),
-  )
-  recording.append(
-    [
-      {
-        'kind': 'llm_call',
-        'body': {
-          'request': {'model': MODEL},
-          'response': {
-            'model': MODEL,
-            'usage': {
-              'input_tokens': 10,
-              'input_tokens_details': {'cached_tokens': 3, 'cache_write_tokens': 2},
-              'output_tokens': 4,
+  with LocalStore(trial_directory / TRIAL_STORE_DIRECTORY) as store:
+    return record_trial(
+      store,
+      [
+        {
+          'kind': 'llm_call',
+          'wire': 'responses',
+          'body': {
+            'request': {'model': MODEL},
+            'response': {
+              'model': MODEL,
+              'usage': {
+                'input_tokens': 10,
+                'input_tokens_details': {'cached_tokens': 3, 'cache_write_tokens': 2},
+                'output_tokens': 4,
+              },
+              'output': [],
             },
-            'output': [],
           },
-        },
-      }
-    ]
-  )
-  recording.end('ok')
-  store.close()
-  return recording.trail_id
+        }
+      ],
+      recipe={'type': 'openai', 'model': MODEL, 'effort': 'high'},
+    )
 
 
 def _write_job(
@@ -271,7 +259,7 @@ def test_every_source_file_and_a_last_manifest_land_under_the_flat_key(monkeypat
   assert [key.removeprefix(f'{retained.prefix}/') for key in keys[:-1]] == source_names
 
   manifest = _retained_manifest(s3, retained)
-  assert manifest['format'] == 4
+  assert manifest['format'] == retention.MANIFEST_FORMAT
   assert manifest['job'] == {
     'id': str(JOB_ID),
     'started_at': '2026-08-24T20:36:50.123456+00:00',
@@ -396,6 +384,45 @@ def test_a_trail_header_must_agree_with_the_trial_config(monkeypatch, tmp_path):
 
   with pytest.raises(ValueError, match="reports bro 'dev', expected 'terminal'"):
     retention.retain_job(job_directory)
+
+
+@pytest.mark.parametrize('saved_index', [False, True])
+def test_retention_projects_without_repairing_the_raw_job(monkeypatch, tmp_path, saved_index):
+  job = tmp_path / 'job'
+  _, _, trail_id = _write_job(job)
+  index_path = job / 'trial-one' / TRIAL_STORE_DIRECTORY / 'trails' / trail_id / 'index.json'
+  if saved_index:
+    index = json.loads(index_path.read_bytes())
+    index['by'] = 'bro@1'
+    index_path.write_text(json.dumps(index))
+  else:
+    index_path.unlink()
+  before = {path: path.read_bytes() for path in job.rglob('*') if path.is_file()}
+  storage = FakeS3()
+  _configure(monkeypatch, storage)
+
+  retained = retention.retain_job(job)
+
+  [trial] = _retained_manifest(storage, retained)['trials']
+  assert trial['root_trail_id'] == trail_id
+  assert trial['llm_calls'] == 1
+  assert trial['tokens']['output'] == 4
+  assert {path: path.read_bytes() for path in job.rglob('*') if path.is_file()} == before
+
+
+def test_retention_refuses_the_earlier_raw_store_layout_before_upload(monkeypatch, tmp_path):
+  job = tmp_path / 'job'
+  _write_job(job)
+  current = job / 'trial-one' / TRIAL_STORE_DIRECTORY
+  (current / 'trails').rename(current.parent / 'trails')
+  current.rename(tmp_path / 'not-collected')
+  storage = FakeS3()
+  _configure(monkeypatch, storage)
+
+  with pytest.raises(ValueError, match=f'earlier trail store layout at {current.parent}'):
+    retention.retain_job(job)
+
+  assert storage.puts == []
 
 
 def test_a_partial_retry_skips_an_identical_object(monkeypatch, tmp_path):

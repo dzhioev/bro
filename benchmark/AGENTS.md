@@ -80,14 +80,15 @@ uv run --directory benchmark pytest bro/benchmark/benchmark_job_e2e_test.py
   the retry classification is the roster providers' declared failure signatures;
   the token counters harbor keeps are summed from the trial's trail store
 - `bro/benchmark/trial_store.py` — the trail store a trial's run leaves under its collected agent directory:
-  its path, whether a run recorded into it, and the token totals over its trails
+  its record-store path, whether a run recorded into it, and the token totals over its trails
 - `bro/benchmark/harbor_environment.py` — `UnmountedDockerEnvironment`, the environment the job
   config names:
   it keeps a trial's logs, artifacts and reward inside the task container for harbor
   to copy out, so a job runs wherever the docker daemon is reachable and leaves nothing on the
   docker host
 - `bro/benchmark/trajectory.py` — converts the projected local trail in each finished trial into
-  Harbor's ATIF v1.7 models at `agent/trajectory.json`, including normalized counts for reporting and step/final metrics priced through caller-supplied provider tables
+  Harbor's ATIF v1.7 models at `agent/trajectory.json`,
+  linking a summoned trail to its recorded tool call and pricing metrics through caller-supplied provider tables
 - `bro/benchmark/job.py` (`bro.benchmark.job`) — runs Harbor on the `cached` bundle against a known concrete job directory and adds the run's provenance to that raw result:
   the built bundle's manifest, and the presets record its config carries.
   A config Harbor would read lossily, or a docker-environment job on a host without the compose plugin, fails before Harbor runs
