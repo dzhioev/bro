@@ -1,0 +1,235 @@
+# Trails
+
+A trail records the stretch of one record file written by one lifetime of a session's harness.
+The harness writes its own file, and its recorder sends lines from that file to the trail store.
+The store keeps a header and ordered rows; it does not have to understand the record format to accept the recording.
+
+## Records, headers and indexes
+
+A row is `{trail_id, step, sha256, record, index}`.
+`step` counts from zero with no gaps, and `record` is the original line text without its line delimiter.
+`sha256` covers the UTF-8 bytes of that text alone, not the row around it.
+A row's `index` is a derived entry, or null if there is none; the record does not change when the index does.
+
+The header separates three kinds of information:
+
+- **Declared by the recorder:** `record` identifies the file by `format`, `version` and `id`; `run` describes the lifetime, including its harness, framework version, bro, hold, launch surface, interactivity and model recipe.
+  A managed run can also declare its launch line, workspace location and git state.
+  `forked_from`, when present, names the source trail, the last step included from it and the edge kind (`resume`, `trail` or `branch`).
+  `summoned_by` names the summoner's trail and, when known, the `step` and `call_id` of the tool call that made the summon.
+- **Kept by the store:** `id` and the document layout's `schema`; `started_at` and `last_alive_at`; `end`; `extent`, the number of stored rows; `tools`, the attached tool-list digests; and `importing` while an import runs.
+  An open trail stores `end: null`.
+  An `end` with `inference: unreported` is a read-time inference from stale liveness, not a verdict from the writer.
+- **Computed from the records:** `index` is null if absent.
+  Otherwise `by` is the projector's `<format>@<revision>` stamp and `through` is the number of rows covered.
+  The index summarizes row kinds, user turns and provider-raw usage by model, with a subject if the records name one.
+  A row entry carries its timestamp and kind when known and may carry the usage billed to that row.
+
+| Record format | Version | What becomes a row |
+|---|---|---|
+| `bro` | The native run log's `open.format` (2) | A step line. `open`, `tools` and `end` supply metadata, not rows. |
+| `claude` | 1 | A Claude Code transcript line. The lifetime's Claude Code release is `run.harness_version`, not the record version. |
+
+A projector reads the declared record format and version.
+It folds the records into a rebuildable index and computes conversation messages on read.
+A message's `source.step` names its row; `source.index` can be shared by several messages from the same wire part, so it is not a unique message key.
+Compare `index.through` with `extent` to see how much of the trail is indexed, and check `index.by` to see which revision produced it.
+A list reads the stored index without refreshing it.
+A read of one trail can catch up or rebuild the index; if that work cannot finish in time, headers and rows can still be served with the stored index while projected messages are temporarily unavailable.
+If the store has no matching projector, a reader with one can project locally; if neither has one, `rewind show` displays the records as raw text.
+
+### Example
+
+This native recording contains a system prompt, a user input and a model call.
+The header declares the run log once and the index covers all three rows (workspace and launch details omitted):
+
+```json
+{
+  "end": {
+    "at": "2026-12-02T10:52:45.430736Z",
+    "reason": "ok"
+  },
+  "extent": 3,
+  "id": "01m8v65adv-mzh8hsfr-byhbx9qv",
+  "index": {
+    "by": "bro@2",
+    "kinds": {
+      "llm_call": 1,
+      "system_prompt": 1,
+      "user_input": 1
+    },
+    "through": 3,
+    "turns": 1,
+    "usage": {}
+  },
+  "last_alive_at": "2026-12-02T10:52:45.430736Z",
+  "record": {
+    "format": "bro",
+    "id": "01m8v659sf-qyp4074t-acjaa1dk",
+    "version": 2
+  },
+  "run": {
+    "bro": "dev",
+    "harness": "bro",
+    "hold": "unattended",
+    "interactive": false,
+    "recipe": {
+      "model": "echo",
+      "type": "echo"
+    },
+    "surface": "test",
+    "version": "0.1.0"
+  },
+  "schema": 1,
+  "started_at": "2026-12-02T10:52:45.381611Z",
+  "tools": [
+    "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  ]
+}
+```
+
+The user-input row's `record` is the run-log line as written, escaped here only because it is a JSON string:
+
+```json
+{
+  "index": {
+    "kind": "user_input",
+    "ts": "2026-12-02T10:52:44.722535Z"
+  },
+  "record": "{\"turn_index\":1,\"body\":\"How many moons does Mars have?\",\"kind\":\"user_input\",\"at\":\"2026-12-02T10:52:44.722535Z\"}",
+  "sha256": "9b3de4b7764fb6c8fb13e208076de79549862f44a39b9a1235c41ddf42fbcdb2",
+  "step": 1,
+  "trail_id": "01m8v65adv-mzh8hsfr-byhbx9qv"
+}
+```
+
+## Choosing a store
+
+The `trails` credential selects the store for recording and for `rewind`.
+[Ride's credential rules](ride.md#session-permissions-and-credentials) determine which instance a managed session sees.
+
+- **Local files.** With no `trails` credential, or with `{"backend":"local"}`, the store is `store/` under the trails root.
+  On the host that root is `<runtime-root>/trails`; a boxed session with the local backend normally sees it at `/var/ride/trails`.
+  A boxed member joining an existing party instead uses its [member-specific trails root](ride.md#workspaces).
+  Inside `store/`, `layout.json` identifies the layout;
+  each `trails/<id>/` has a header, `rows.jsonl`, and an index when one has been computed.
+  An atomic header commits the row file's byte prefix, so ordinary reads do not wait on an append.
+  Shared tool lists live under `tools/`, keyed by digest.
+- **Service.** The client credential is `{"base_url":"https://trails.example.net","token":"<client-token>"}`.
+  `"backend":"service"` is optional.
+  Give the base URL without `/v2`; the client adds the API path.
+  The client requires HTTPS except on loopback.
+- **PostgreSQL.** `"backend":"postgres"` opens a database directly using libpq keywords from the credential's `connection` object.
+  Use this shape for the server's credential; clients of that server need only its URL and their own token.
+
+## Running the service
+
+`trails-server` with a PostgreSQL credential exposes the store over `/v2`.
+The separate `trails_tokens` credential is the server's table of named bearer tokens.
+Bearer authentication is required unless the server is bound to loopback and explicitly started with `--trails-allow-no-auth` without that credential.
+Token permissions are independent:
+
+| Permission | Allows |
+|---|---|
+| `read` | List trails and fetch headers, rows, messages and tool lists. |
+| `write` | Start trails, append records, report ends and keep trails alive. |
+| `admin` | Import trails, delete them, rebuild indexes and check integrity. |
+
+Grant a token only the permissions its holder needs.
+A recorder can use a write-only token; an operator who exports as well as administers needs both `read` and `admin`.
+
+### Running your own PostgreSQL store
+
+The store supports PostgreSQL 14 through 18 and does not require AWS.
+Install the framework with its `trails-server` extra, and install the trail-projector distributions for the formats you want the server to project.
+For native conversations, also install the [decode-side distribution](llm_providers.md#choosing-or-adding-a-wire) for every recorded wire you want rendered; the `client` extras are not needed.
+Without a call's decoder, the native projector can still index the trail but returns that call as a raw harness event.
+
+As a database administrator, run this in `psql` to create a database and login role with access to its `public` schema:
+
+```sql
+CREATE ROLE trails LOGIN;
+CREATE DATABASE trails;
+\connect trails
+GRANT USAGE, CREATE ON SCHEMA public TO trails;
+```
+
+Use `\password trails` in `psql` to set the password.
+For certificate authentication instead, configure `pg_hba.conf` and map the client certificate's identity to the login role.
+Use the same role on later opens so it owns the objects it migrates.
+The store creates and upgrades its schema on open, before the server listens.
+A server can open a database at a newer revision only if that revision's recorded compatibility floor permits it.
+
+Create a private credential-store directory with a `creds/` subdirectory.
+For this plain-file setup, put the PostgreSQL credential in `creds/trails.cred`; no `creds.json` is needed.
+The `connection` object takes libpq keywords, including the required `host`, `dbname` and `user`.
+For password login over TLS using the system CA store:
+
+```json
+{"backend":"postgres","connection":{"host":"db.example.net","port":5432,"dbname":"trails","user":"trails","password":"<password>","sslmode":"verify-full","sslrootcert":"system"}}
+```
+
+For client certificate authentication:
+
+```json
+{"backend":"postgres","connection":{"host":"db.example.net","dbname":"trails","user":"trails","sslmode":"verify-full","sslrootcert":"system","sslcert":"/path/to/client.crt","sslkey":"/path/to/client.key"}}
+```
+
+If your database server's certificate was issued by your own CA, set `sslrootcert` to its trust bundle, such as `/path/to/ca.crt`, in either example.
+For RDS IAM login, add `iam_region` at the top level, keep `sslmode` set to `verify-full`, omit `password`, and install the `aws` extra.
+The server uses its AWS credentials to mint a login token for each new database connection.
+
+In the same store, put the token table in `creds/trails_tokens.cred`, replacing the placeholders with distinct secrets:
+
+```json
+{"tokens":{"recorder":{"token":"<write-token>","permissions":["write"]},"reader":{"token":"<read-token>","permissions":["read"]}}}
+```
+
+Start the server on loopback behind a reverse proxy that terminates TLS:
+
+```bash
+BRO_STORE=/path/to/store trails-server --host 127.0.0.1
+```
+
+The server speaks HTTP to the proxy.
+Give each client the proxy's HTTPS base URL and its own token in its `trails` credential, not the database login or token table.
+The operator manages certificates, TLS, database backups and failover.
+The store connects directly through libpq; a database connection proxy is outside this setup.
+For the AWS deployment, see the repository's [trails service deployment guide](https://github.com/dzhioev/bro/blob/master/oops/README.md#trails-service).
+
+## Reading and administering
+
+`rewind` uses the selected store to read recordings across harnesses.
+
+| Command | Result |
+|---|---|
+| `rewind list` | Recent trails, newest first; accepts filters for harness, bro, time range and fork parent. |
+| `rewind show ID` | The conversation, including fork history up to each inclusive fork step. |
+| `rewind steps ID` | The trail's original records, labeled with step, timestamp and kind when available. |
+| `rewind grep PATTERN [ID…]` | Search rendered conversations with a regular expression. |
+| `rewind tree ID` | The fork hierarchy, with edge kinds and steps. |
+
+`rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
+
+| Command | Result |
+|---|---|
+| `trails export [--jobs N] -o DIR ID…` | Write the selected trails and their fork ancestors to an empty store directory, without derived indexes. Use `--all` instead of ids to export the whole store. |
+| `trails import [--jobs N] [--replace] DIR` | Import a store directory into the service, in fork order. The destination computes its own indexes. |
+| `trails delete ID…` | Delete the selected trails. A trail with remaining forks cannot be deleted. |
+| `trails reindex [--stale] [ID…]` | Rebuild each selected trail's index from the start. Use `--stale` on its own for missing or stale indexes, or omit both for the whole store. |
+| `trails check [--against DIR] [ID…]` | Check steps, extents and record digests. With `--against`, also compare each trail's extent and aggregate digest with the directory; when no ids are given, require matching inventories. |
+
+Export uses the read permission on a service, while import, delete, reindex and check use administer permission.
+Export and delete also work directly on a local store.
+Import, reindex and check require a service credential.
+A service export fetches each trail's header and rows separately:
+a delete followed by a re-import under the same id can mix lifetimes during the export.
+
+Rerun an interrupted import from the same directory: it verifies the prefix already copied and resumes at the next row.
+`--replace` discards an existing trail's rows, index and tool attachments under that id and refuses to replace it with a shorter trail.
+A replacing begin is not retried automatically.
+If its reply is lost, try a plain import first to resume a committed replacement; request `--replace` again only if the old trail is still there.
+
+## Extending
+
+To add a record format, install a projector through [`bro.trail_projectors`](extending.md#entry-point-groups).
