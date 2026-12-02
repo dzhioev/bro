@@ -2,7 +2,7 @@
 
 Trails is the universal registry for LLM runs across harnesses.
 Recorders and readers use the synchronous `TrailsStore` contract;
-the `trails` credential selects its concrete backend, and a process without that credential records locally.
+see the [trails reference](../reference/trails.md) for the record scheme, credential shapes and operator commands.
 
 `legacy/` holds the store generation being retired.
 
@@ -11,7 +11,6 @@ the `trails` credential selects its concrete backend, and a process without that
 - `model.py` owns the start, stored and served documents, and record and tool digests.
   `validate_exported_header` reads an import's input without accepting a served inference or index.
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
-  An index has one stamp for the whole trail.
 
 - `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
@@ -29,58 +28,22 @@ the `trails` credential selects its concrete backend, and a process without that
   `record/session.py` supplies managed-session facts from the launcher environment.
 - `wire.py` bounds append batches by both record count and encoded body size, allowing a single oversized record to travel alone.
 
-## Running your own PostgreSQL store
+- `network.py` and `server/v2.py` implement the client and server sides of the store protocol.
+  Long operations stream heartbeats and end with one result or error object.
+- `server/auth.py` requires each route to declare its permission; an undeclared handler answers 500.
 
-`PostgresStore` supports PostgreSQL 14 through 18, including self-managed databases without AWS.
-Install the `trails-server` extra for PostgreSQL support.
+## Readers
 
-Create a database and a login role that can create and use tables in its `public` schema.
-As a database administrator, run the following in `psql`:
+`display/` owns the display records, presets and renderers.
+Structured values render as YAML, using block form with literal scalars when a flow line does not fit.
+The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
 
-```sql
-CREATE ROLE trails LOGIN;
-CREATE DATABASE trails;
-\connect trails
-GRANT USAGE, CREATE ON SCHEMA public TO trails;
-```
-
-Set the role's password with `\password trails` for password authentication,
-or configure the server's `pg_hba.conf` for certificate authentication and map the certificate identity to the role.
-Use the same role on subsequent opens so it owns the objects it migrates.
-The store creates and upgrades its schema when opened.
-
-The `trails` credential uses `backend: postgres` and a `connection` object of libpq keywords.
-For a password login over TLS using the system's CA store:
-
-```json
-{"backend":"postgres","connection":{"host":"db.example.net","port":5432,"dbname":"trails","user":"trails","password":"<password>","sslmode":"verify-full","sslrootcert":"system"}}
-```
-
-For client certificate authentication:
-
-```json
-{"backend":"postgres","connection":{"host":"db.example.net","dbname":"trails","user":"trails","sslmode":"verify-full","sslrootcert":"system","sslcert":"/path/to/client.crt","sslkey":"/path/to/client.key"}}
-```
-
-For a server certificate issued by your own CA, pass its trust bundle:
-
-```json
-{"backend":"postgres","connection":{"host":"db.example.net","dbname":"trails","user":"trails","password":"<password>","sslmode":"verify-full","sslrootcert":"/path/to/ca.crt"}}
-```
-
-Backups and failover remain the operator's responsibility.
-The store connects directly through libpq; a connection proxy is outside this setup.
-
-To serve the store over HTTP, keep the PostgreSQL configuration above without a `legacy` member in `$BRO_STORE/creds/trails.cred`.
-In the same private directory, put the server's token table in `$BRO_STORE/creds/trails_tokens.cred`:
-
-```json
-{"tokens":{"recorder":{"token":"<secret>","permissions":["write"]}}}
-```
-
-Start `BRO_STORE=/path/to/store trails-server --host 127.0.0.1` behind a reverse proxy that terminates TLS.
-Give clients the proxy's `https://` base URL and their own token in their `trails` credential, not the database login or the token table.
-The server speaks HTTP to the proxy; certificates and TLS configuration are the operator's responsibility.
+Finite reads collect ordered row windows concurrently;
+follow reads only the rows beyond its cursor.
+`reading.py` folds the trail prefix locally if the store has no projector and the reader does.
+`cost.py` prices one trail's projected `llm_call` messages through the provider named by `run.recipe.type`.
+`trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
+neither follows lineage or summon edges.
 
 ## Dual-store transition
 
@@ -110,6 +73,21 @@ These lines identify installations still on `/v1` but do not prove every older s
 
 ### Moving the hosted store
 
+- `trails snapshot --all -o DIR [--jobs N]` copies the legacy service's inventory under the read permission, without importing into a local store.
+  Start in an empty output directory or reuse a directory owned by an earlier snapshot attempt.
+  Freeze writers for a complete point-in-time copy.
+  The command reads each trail's served header, streams its counted row prefix with inline bodies, and copies its referenced tool lists into the legacy local layout.
+  Every run reads the inventory, headers and counted rows afresh:
+  equal headers do not prove equal rows.
+  Reruns reuse content-addressed tool blobs and prune trails absent from the new inventory.
+  A successful run publishes `snapshot.json` with the inventory capture time and then `inventory.json`, a sorted JSON array of trail ids.
+- `trails convert DIR -o OUT` reads a completed legacy snapshot without contacting the service.
+  Run it with an empty destination outside the snapshot, where it writes `store/`, `report.json` and `transition.json`.
+  A conversion holds a shared snapshot lock so a snapshot refresh cannot replace its inputs between passes.
+  `report.json` separates blocking findings from legacy fills and other differences that do not stop the move;
+  the command returns nonzero after writing the report if a blocking check failed.
+  Rerun `snapshot` before converting a copy that lacks capture metadata.
+
 Use a `trails` service credential with read and administer permissions throughout the move.
 Rehearse with recording running: time a full snapshot, then convert, import, check and sample the `/v2` reads before `trails reset`.
 A rehearsal can see legacy headers and rows from different moments;
@@ -133,6 +111,10 @@ If a trail has grown since the snapshot, use the corrected snapshot rows followe
 
 With no `legacy` member a PostgreSQL server listens on `/v2` alone and does not read transition state.
 A legacy credential without PostgreSQL keeps serving `/v1` alone.
+
+To exercise the dual-store configuration locally, set `TRAILS_POSTGRES_DSN` to a disposable database's libpq DSN and run `uv run -q oops/trails/server/run_local.sh --host 127.0.0.1`.
+The script provisions the transition tables and keeps the local legacy store in a temporary directory;
+use a fresh database for a fresh cutover.
 
 ## Legacy architecture
 
@@ -242,15 +224,7 @@ landing-2 recorders                  legacy readers
 - Bro tool schemas are content-addressed and referenced by `tools_sha256` on a row;
   `legacy/model.py` owns its digest.
 
-Writer-reported outcomes use `end.reason`.
-Absence of a writer verdict is represented as `end.inference = unreported`, not as a failure verdict.
-
-## Surfaces
-
-- `server/v2.py` serves the record-scheme store under `/v2` when the app is given that store.
-  Long operations stream heartbeats and end with one result or error object.
-- `network.py` implements the `service` backend over `/v2`.
-  See `NetworkStore.export_snapshot` for the consistency of an export over separate header and row requests.
+## Legacy surfaces
 
 - `legacy/model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.
   `StartRequest.from_wire()` / `to_wire()` is the one start-envelope validator;
@@ -302,57 +276,9 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   a chunk stores rows verbatim from an offset, verifies by digest the ones already present, and adds none past the recorded extent or to a sealed trail;
   seal refuses until every recorded row is stored, then refolds the aggregate, records the end and drops the mark.
   A different trail under the same id answers `model.trail_collision_body`, so a restart over a partly imported run converges.
-## Readers and operator commands
 
-`rewind` reads the local record store or the service's `/v2` wire through `TrailsStore`.
-`show` walks a trail's fork ancestry through each inclusive fork step, and `tree` names each edge's kind beside its step.
-`steps` prints each recorded line with its row entry's timestamp and kind, when present.
-`grep` searches the same conversation `show` renders.
-Both `show` and `steps` can follow a live trail by its counted row extent.
-Headers with no current index show its absence or lag without hiding the fields it already holds.
+## Legacy tests
 
-`display/` owns the display records, presets and renderers.
-Structured values render as YAML, using block form with literal scalars when a flow line does not fit.
-The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
-
-Finite reads collect ordered row windows concurrently;
-follow reads only the rows beyond its cursor.
-`reading.py` folds the trail prefix locally if the store has no projector and the reader does.
-If neither can project the record format, `rewind show` labels that segment and displays its raw records.
-`cost.py` prices one trail's projected `llm_call` messages through the provider named by `run.recipe.type`.
-`trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
-neither follows lineage or summon edges.
-
-- `trails export [--jobs N] -o DIR ID…` writes the named trails and their fork ancestry to an empty store directory;
-  use `--all` in place of ids for the whole store.
-  On the service, a delete followed by re-import under the same id can mix lifetimes while an export reads that trail.
-- `trails delete ID…` removes the named trails under the administer permission, in passes until no more can go.
-  It reports missing trails and remaining forks on stderr and exits nonzero if any requested deletion failed.
-- `trails snapshot --all -o DIR [--jobs N]` copies the legacy service's inventory under the read permission, without importing into a local store.
-  Start in an empty output directory or reuse a directory owned by an earlier snapshot attempt.
-  Freeze writers for a complete point-in-time copy.
-  The command reads each trail's served header, streams its counted row prefix with inline bodies, and copies its referenced tool lists into the legacy local layout.
-  Every run reads the inventory, headers and counted rows afresh:
-  equal headers do not prove equal rows.
-  Reruns reuse content-addressed tool blobs and prune trails absent from the new inventory.
-  A successful run publishes `snapshot.json` with the inventory capture time and then `inventory.json`, a sorted JSON array of trail ids.
-- `trails convert DIR -o OUT` reads a completed legacy snapshot without contacting the service.
-  Run it with an empty destination outside the snapshot, where it writes `store/`, `report.json` and `transition.json`.
-  A conversion holds a shared snapshot lock so a snapshot refresh cannot replace its inputs between passes.
-  `report.json` separates blocking findings from legacy fills and other differences that do not stop the move;
-  the command returns nonzero after writing the report if a blocking check failed.
-  Rerun `snapshot` before converting a copy that lacks capture metadata.
-- `trails import [--replace] [--jobs N] DIR` streams the whole store directory under the administer permission.
-  A child trail starts importing after its in-directory fork parent has sealed.
-  Rerun an interrupted import against the same directory to verify the stored prefix and resume at its end.
-  `--replace` discards existing rows, index and tool attachments in PostgreSQL before transferring a trail anew, and refuses a trail whose stored extent exceeds the incoming extent.
-  If the replacing begin loses its reply, first try a plain import; explicitly request replacement again if the old trail is still there.
-- `trails check [--against DIR] [ID…]` verifies row order, extent and record digests under the administer permission.
-  With a directory it also compares trail digests and extents;
-  without ids it checks the whole store, reports the count, and requires matching inventories when comparing.
-- `trails reindex [--stale] [ID…]` rebuilds indexes under the administer permission.
-  Use `--stale` on its own to rebuild only stale indexes, or give ids to rebuild those trails from the start.
-  With neither, it rebuilds every trail returned by the store check.
 - `legacy/contract_test.py` runs the same contract suite against `LocalStore` and `NetworkStore` over a real loopback aiohttp server backed by `LocalStore`, the import wire and the blob read among it;
   `legacy/transfer_test.py` round-trips layouts between local stores;
   `harnesses/claude/trails/bro/claude_trails/lineage_test.py` drives the Claude resolver over a real store.
@@ -360,16 +286,3 @@ neither follows lineage or summon edges.
   `legacy/network_test.py` owns transport/retry/error mapping;
   `server/dynamo_test.py` owns Dynamo mechanics over moto-emulated DynamoDB and S3.
   `server/dynamo.py` owns the table, key, and index schema consumed by that fixture and by `bro.oops.cdk.trails.TrailsServerStack`.
-
-## Service auth
-
-Bearer auth is mandatory outside an explicit loopback-only `TRAILS_ALLOW_NO_AUTH=1` server run (`--trails-allow-no-auth`).
-The hosted backend comes from the `trails` credential and the tokens it accepts from `trails_tokens`, a server-side credential of its own
-— a client holds the one token it presents, never the table naming every token there is.
-Credential schemas are documented in `bro/setup/AGENTS.md`.
-
-`server/auth.py` owns the vocabulary.
-Each token is named and carries its own set of the three permissions, which are independent:
-a session's token records without reading, an analyst's reads and records, an operator's administers.
-Every route declares the permission it demands, and a handler reaching the router without a declaration is answered 500 rather than served open.
-Under `/v2`, a recording append requires write, while all three import routes, including import rows, require admin alone.

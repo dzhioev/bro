@@ -51,6 +51,15 @@ ride = FileSource(
   path=reference.DIRECTORY / 'ride.md',
 )
 
+trails = FileSource(
+  'trails',
+  summary=(
+    'record files and projectors, store selection, running the PostgreSQL trails '
+    'service, and reading and administering trails.'
+  ),
+  path=reference.DIRECTORY / 'trails.md',
+)
+
 dive_in = FileSource(
   'dive-in',
   summary=(

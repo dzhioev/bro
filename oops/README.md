@@ -78,11 +78,8 @@ The image uses the shared `bro-server-base`, and `image_build.sh` stages the fra
 Its baked `trails/server/creds.json` is a self-contained store config whose `sources` map annotates the `trails` and `trails_tokens` SSM names;
 the image therefore ships the store shape beside the framework version that reads it (`bro/reference/ride.md`, "Session permissions and credentials").
 
-The hosted deployment is one way to run the store.
-See [Running your own PostgreSQL store](../bro/trails/AGENTS.md#running-your-own-postgresql-store) for an alternative that does not need AWS.
-To exercise the dual-store configuration locally, set `TRAILS_POSTGRES_DSN` to a disposable database's libpq DSN and run `uv run -q oops/trails/server/run_local.sh --host 127.0.0.1`.
-The script provisions the transition tables and keeps the local legacy store in a temporary directory;
-use a fresh database for a fresh cutover.
+See the [trails reference](../bro/reference/trails.md#running-your-own-postgresql-store) for a self-managed PostgreSQL setup.
+For the dual-store rehearsal, see [Moving the hosted store](../bro/trails/AGENTS.md#moving-the-hosted-store).
 
 ## Development
 

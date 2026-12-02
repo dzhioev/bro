@@ -1,5 +1,5 @@
 from bro.claude import references as claude_references
-from bro.datasources.references import conditions, dive_in, environment, ride, template
+from bro.datasources.references import conditions, dive_in, environment, ride, template, trails
 from bro.local import references
 from bro.local.prompts import FRAMEWORK_PROJECT
 from bro.mcp import man
@@ -24,6 +24,7 @@ class BroDev(Dev):
     man(template),
     man(conditions),
     man(ride),
+    man(trails),
     man(native_references.harness),
     man(claude_references.harness),
     man(dive_in),

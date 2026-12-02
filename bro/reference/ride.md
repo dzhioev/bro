@@ -1435,22 +1435,15 @@ Wrappers and session daemons rely on a small set of env vars:
 
 ## Session recording
 
-A managed session records its trail through the backend the session's own `trails` credential selects, and to the local filesystem where that kind's unpicked empty instance is absent.
-A selected or present `trails` name must load like every other held credential;
-`--no-trails` removes the recording need, and the session records no trail.
-The service backend records over `/v2`.
-For local storage, the launch description binds the host's `<runtime-root>/trails` at `/var/ride/trails` inside the container, and the recorder writes under `store/` in that root.
+A managed session starts a recorder with the session's own `trails` credential.
+Use `--no-trails` to launch without recording.
+See the [trails reference](trails.md) for store selection, record formats and reading trails.
 A boxed joined member writes to a private store in its party records;
 when that member settles, the host imports it, preserving edges into another store.
 If the import is refused, the member's records are kept even after a clean exit.
 
-Whichever harness records it, the trail carries the launch recipe and the managed-session facts
-— its location, launch line and attached tree's state under `run` in the header
-— and the session publishes its current trail id to its trail pointer (`bro/monitor/trail_pointer.py`),
+The session publishes its current trail id to its trail pointer (`bro/monitor/trail_pointer.py`),
 from which summon control stamps the session's summoned children with `summoned_by.trail_id` (see "Summoning another bro").
-Each harness writes a local record of its run, a native run log or Claude transcript.
-Its recorder declares that file in the trail header and appends the record lines as text.
-No lifetime reopens a trail an earlier one recorded.
 A native lifetime writes a new log and records a new trail, with a `resume` edge to the trail of the log it continues.
 Its recorder completes predecessor trails from the local logs before forking, recording unknown ancestors oldest first.
 A Claude lifetime appends to the transcript it resumes and records each stretch of a transcript it writes into a trail of its own,

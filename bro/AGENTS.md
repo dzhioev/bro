@@ -144,7 +144,7 @@ A subpackage with a map of its own is pointed at, not described here.
   the recording health file (`health.py`) and a managed session's current-trail pointer (`trail_pointer.py`)
 - `prompts/` — the prompt store;
   see `prompts/AGENTS.md`
-- `reference/` — the reference docs that ship in the wheel (`extending.md`, `conditions.md`, `template.md`, `ride.md`, `dive_in.md`, `llm_providers.md`, `mu.md`, and the three permission pages).
+- `reference/` — the reference docs that ship in the wheel (`extending.md`, `conditions.md`, `template.md`, `ride.md`, `trails.md`, `dive_in.md`, `llm_providers.md`, `mu.md`, and the three permission pages).
   They are served to bros on demand through `datasources/references.py`
 - `runtime/` — fronts that compose lower-level packages into runnable services;
   see `runtime/AGENTS.md`

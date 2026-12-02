@@ -36,6 +36,7 @@ def test_repository_packaging_policy():
       'bro/pdf/manual.md',
       'bro/reference/llm_providers.md',
       'bro/reference/mu.md',
+      'bro/reference/trails.md',
       *_WEBVIEW_MODULE_PATHS,
       *_CLAUDE_PLUGIN_PATHS,
       *_PERMISSION_REFERENCE_PATHS,
