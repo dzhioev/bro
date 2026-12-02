@@ -1,17 +1,17 @@
 """Adapt trails-server read responses into semantic display records."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
+from bro.trails import reading
 from bro.trails.display.core import DisplayDataError
 from bro.trails.display.records import (
   AssistantText,
   DisplayRecord,
   Error,
   HarnessEvent,
-  InlineStepBody,
   InterimAssistantText,
   LineageNode,
   LLMCall,
@@ -21,7 +21,6 @@ from bro.trails.display.records import (
   Reasoning,
   RecordedSource,
   SegmentBoundary,
-  SpilledStepBody,
   SystemPrompt,
   ToolCall,
   ToolResult,
@@ -29,10 +28,10 @@ from bro.trails.display.records import (
   TrailMetadata,
   UserInput,
 )
-from bro.trails.legacy import backends
-from bro.trails.legacy.lineage import walk_header_chain
-from bro.trails.legacy.model import MESSAGE_TYPES, UNREPORTED_END_INFERENCE, spill_descriptor
-from bro.trails.legacy.store import TrailsStore
+from bro.trails.lineage import fork_chain
+from bro.trails.model import CallPointer, Header, NoProjector, Row, TrailPointer
+from bro.trails.projectors import MESSAGE_TYPES, Projector, registry
+from bro.trails.store import TrailsStore
 
 
 def _require_string(value: Any, name: str, *, nonempty: bool = False) -> str:
@@ -86,13 +85,6 @@ def _format_timestamp(timestamp: Any) -> str:
   return _require_string(timestamp, 'timestamp', nonempty=True).replace('T', ' ')[:19]
 
 
-def _parse_timestamp(timestamp: str) -> datetime | None:
-  try:
-    return datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-  except ValueError:
-    return None
-
-
 def _format_duration(seconds: float) -> str:
   whole_seconds = int(seconds)
   if whole_seconds < 60:
@@ -103,51 +95,40 @@ def _format_duration(seconds: float) -> str:
   return f'{hours}h {remainder // 60}m'
 
 
-def _format_end(header: dict[str, Any]) -> str:
-  end = header.get('end')
+def _format_end(header: Header) -> str:
+  end = header['end']
   if end is None:
     return 'live'
-  if not isinstance(end, dict):
-    raise ValueError('trail end must be an object or null')
-  reason = end.get('reason')
-  if reason is None and end.get('inference') == UNREPORTED_END_INFERENCE:
-    reason = UNREPORTED_END_INFERENCE
-  reason = _require_string(reason, 'trail end reason', nonempty=True)
-  ended_at = end.get('at')
-  duration = ''
-  started_at = header.get('started_at')
-  if isinstance(started_at, str) and isinstance(ended_at, str):
-    start_moment = _parse_timestamp(started_at)
-    end_moment = _parse_timestamp(ended_at)
-    if start_moment is not None and end_moment is not None:
-      duration = f', {_format_duration((end_moment - start_moment).total_seconds())}'
-  return f'{_format_timestamp(ended_at)} ({reason}{duration})'
+  reason = end['inference'] if 'inference' in end else end['reason']
+  duration = datetime.fromisoformat(end['at']) - datetime.fromisoformat(header['started_at'])
+  return f'{_format_timestamp(end["at"])} ({reason}, {_format_duration(duration.total_seconds())})'
 
 
-def _format_pointer(pointer: Any) -> str:
-  if not isinstance(pointer, dict):
-    raise ValueError('trail pointer must be an object')
-  trail_id = _require_string(pointer.get('trail_id'), 'trail pointer trail_id', nonempty=True)
-  step_id = _require_integer(pointer.get('step_id'), 'trail pointer step_id')
-  rendered = f'{trail_id} @ step {step_id}'
-  if 'index' in pointer and pointer['index'] is not None:
-    rendered += f':{_require_integer(pointer["index"], "trail pointer index")}'
-  return rendered
+def _format_summon(pointer: TrailPointer | CallPointer) -> str:
+  if 'call_id' in pointer:
+    return f'{pointer["trail_id"]} @ step {pointer["step"]}: call {pointer["call_id"]}'
+  return pointer['trail_id']
 
 
-def _owner(header: dict[str, Any]) -> str | None:
-  return backends.get_format(header['harness']).owner(header)
+def _record_format(header: Header) -> str:
+  record = header['record']
+  return f'{record["format"]} v{record["version"]}'
 
 
-def _model(header: dict[str, Any]) -> str | None:
-  native = header.get('native')
-  llm = native.get('llm') if isinstance(native, dict) else None
-  model = llm.get('model') if isinstance(llm, dict) else None
+def _index_status(header: Header, projector: Projector | None) -> str | None:
+  index = header['index']
+  if index is None:
+    return 'absent'
+  if index['through'] != header['extent'] or (
+    projector is not None and index['by'] != projector.by
+  ):
+    return f'behind ({index["by"]} through {index["through"]}/{header["extent"]})'
+  return None
+
+
+def _model(header: Header) -> str | None:
+  model = header['run'].get('recipe', {}).get('model')
   return model if isinstance(model, str) else None
-
-
-def _native_header_fields(header: dict[str, Any]) -> list[tuple[str, Any]]:
-  return backends.get_format(header['harness']).native_header_fields(header)
 
 
 class MessageAdapter:
@@ -157,14 +138,14 @@ class MessageAdapter:
     self._source_occurrences: dict[tuple[str, int, int], int] = {}
 
   def message_records(
-    self, trail_id: str, messages: Iterable[dict[str, Any]]
+    self, trail_id: str, messages: Iterable[Mapping[str, Any]]
   ) -> list[DisplayRecord]:
     records: list[DisplayRecord] = []
     for message in messages:
       records.append(self._message_record(trail_id, message))
     return records
 
-  def _message_record(self, trail_id: str, message: dict[str, Any]) -> DisplayRecord:
+  def _message_record(self, trail_id: str, message: Mapping[str, Any]) -> DisplayRecord:
     source = self._message_source(trail_id, message)
     try:
       message_type = _require_string(message.get('type'), 'message type', nonempty=True)
@@ -265,8 +246,8 @@ class MessageAdapter:
       ) from exception
 
   @staticmethod
-  def _message_source(trail_id: str, message: dict[str, Any]) -> RecordedSource:
-    if not isinstance(message, dict):
+  def _message_source(trail_id: str, message: Mapping[str, Any]) -> RecordedSource:
+    if not isinstance(message, Mapping):
       raise DisplayDataError(f'malformed recorded message in trail {trail_id!r}: expected object')
     source = message.get('source')
     if not isinstance(source, dict):
@@ -276,8 +257,8 @@ class MessageAdapter:
     try:
       return RecordedSource(
         trail_id,
-        _require_integer(source.get('step_id'), 'message source step_id'),
-        _require_integer(source.get('index', 0), 'message source index'),
+        _require_integer(source.get('step'), 'message source step'),
+        _require_integer(source.get('index'), 'message source index'),
       )
     except ValueError as exception:
       raise DisplayDataError(
@@ -290,238 +271,167 @@ class RecordedAdapter(MessageAdapter):
 
   def __init__(self, client: TrailsStore):
     self.client = client
+    self._raw_notices: set[str] = set()
     super().__init__()
 
-  def conversation_records(self, header: dict[str, Any]) -> list[DisplayRecord]:
-    target_id = _require_string(header.get('id'), 'trail id', nonempty=True)
-    with _trail_provenance(target_id):
-      records: list[DisplayRecord] = [self.trail_metadata(header)]
-      segments = walk_header_chain(header, self.client.get_trail)
-      for segment_index, (segment_header, bound) in enumerate(segments):
-        segment_id = _require_string(segment_header.get('id'), 'segment trail id', nonempty=True)
-        if segment_index > 0:
-          native = segment_header.get('native')
-          segment = native.get('segment') if isinstance(native, dict) else None
-          if segment is not None:
-            segment = _require_string(segment, 'segment id', nonempty=True)
-          records.append(
-            SegmentBoundary(
-              key=f'recorded:{segment_id}:segment-boundary',
-              origin=Origin.RECORDED,
-              timestamp=(
-                segment_header.get('started_at')
-                if isinstance(segment_header.get('started_at'), str)
-                else None
-              ),
-              trail_id=segment_id,
-              segment=segment,
-              edge_kind=segment_header['forked_from'].get('kind'),
-            )
+  def conversation_records(self, header: Header) -> Iterator[DisplayRecord]:
+    with _trail_provenance(header['id']):
+      yield self.trail_metadata(header)
+      for segment, bound in fork_chain(header, self.client.get_trail):
+        segment_id = segment['id']
+        if 'forked_from' in segment:
+          yield SegmentBoundary(
+            key=f'recorded:{segment_id}:segment-boundary',
+            origin=Origin.RECORDED,
+            timestamp=segment['started_at'],
+            trail_id=segment_id,
+            edge_kind=segment['forked_from']['kind'],
           )
-        messages = self._segment_messages(segment_id, segment_header, bound)
-        records.extend(self.message_records(segment_id, messages))
-      return records
+        extent = segment['extent']
+        if bound is not None:
+          if bound >= extent:
+            raise ValueError(
+              f'fork step {bound} lies past the {extent} rows trail {segment_id} holds'
+            )
+          extent = bound + 1
+        yield from self.segment_records(segment, extent=extent)
 
-  def native_step_records(self, trail_id: str, steps: Iterable[dict[str, Any]]) -> list[NativeStep]:
-    return [self.native_step(trail_id, step) for step in steps]
+  def segment_records(
+    self, header: Header, *, extent: int, tail_from: int | None = None
+  ) -> Iterator[DisplayRecord]:
+    trail_id = header['id']
+    with _trail_provenance(trail_id):
+      try:
+        messages = reading.messages(self.client, header, extent=extent, tail_from=tail_from)
+      except NoProjector as error:
+        if trail_id not in self._raw_notices:
+          yield Notice(
+            key=f'recorded:{trail_id}:raw-records',
+            origin=Origin.RECORDED,
+            content=f'{error}; showing raw records',
+          )
+        yield from self.native_step_records(header, extent=extent, tail_from=tail_from)
+        self._raw_notices.add(trail_id)
+      else:
+        yield from self.message_records(trail_id, messages)
 
-  def trail_metadata(self, header: dict[str, Any]) -> TrailMetadata:
-    trail_id = _require_string(header.get('id'), 'trail id', nonempty=True)
-    harness = _require_string(header.get('harness'), 'trail harness', nonempty=True)
+  def native_step_records(
+    self, header: Header, *, extent: int, tail_from: int | None = None
+  ) -> Iterator[NativeStep]:
+    for row in self.client.collect_rows(header['id'], extent=extent, tail_from=tail_from):
+      yield self.native_step(row)
+
+  def trail_metadata(self, header: Header) -> TrailMetadata:
+    trail_id, run, index = header['id'], header['run'], header['index']
+    projector = registry.get(header['record'])
     fields: list[tuple[str, Any]] = [
       ('trail', trail_id),
-      ('harness', harness),
-      ('started', _format_timestamp(header.get('started_at'))),
+      ('record', _record_format(header)),
+      ('started', _format_timestamp(header['started_at'])),
       ('ended', _format_end(header)),
-      ('bro', header.get('bro')),
-      ('version', header.get('version')),
-      ('interactive', header.get('interactive')),
-      ('surface', header.get('surface')),
     ]
-    location = header.get('location')
-    if isinstance(location, dict):
-      fields.extend((key, location[key]) for key in ('workspace', 'host') if key in location)
-    git = header.get('git')
-    if isinstance(git, dict):
-      fields.extend(
-        (label, git[key])
-        for key, label in (
-          ('repo', 'repo'),
-          ('url', 'url'),
-          ('branch', 'branch'),
-          ('base_sha', 'base sha'),
-        )
-        if key in git
-      )
-    elif git is not None:
-      raise ValueError('trail git metadata must be an object')
-    if 'legacy_launch_context' in header:
-      fields.append(('legacy launch context', header['legacy_launch_context']))
-    if header.get('subject') is not None:
-      fields.append(('subject', header['subject']))
-    if header.get('forked_from') is not None:
-      fields.append(('forked from', _format_pointer(header['forked_from'])))
-    if header.get('summoned_by') is not None:
-      fields.append(('summoned by', header['summoned_by']))
+    fields.extend((key, run[key]) for key in ('harness', 'interactive', 'surface'))
+    fields.extend((key, run.get(key, 'absent')) for key in ('bro', 'version', 'hold', 'recipe'))
     fields.extend(
-      [
-        ('turns', header.get('turn_count')),
-        ('usage', header.get('usage', {})),
-        ('models', header.get('models', [])),
-      ]
+      (label, run[key])
+      for key, label in (
+        ('harness_version', 'harness version'),
+        ('launch', 'launch'),
+        ('location', 'location'),
+        ('git', 'git'),
+        ('launch_context', 'launch context'),
+        ('summoner_session', 'summoner session'),
+      )
+      if key in run
     )
-    fields.extend(_native_header_fields(header))
+    if 'forked_from' in header:
+      edge = header['forked_from']
+      fields.append(('forked from', f'{edge["trail_id"]} @ step {edge["step"]} ({edge["kind"]})'))
+    if 'summoned_by' in header:
+      fields.append(('summoned by', _format_summon(header['summoned_by'])))
+    status = _index_status(header, projector)
+    if status is not None:
+      fields.append(('index', status))
+    elif index is not None:
+      fields.append(('index', f'{index["by"]} through {index["through"]}'))
+    if index is not None:
+      if 'subject' in index:
+        fields.append(('subject', index['subject']))
+      fields.extend((key, index[key]) for key in ('turns', 'usage', 'kinds'))
     return TrailMetadata(
       key=f'recorded:{trail_id}:metadata',
       origin=Origin.RECORDED,
-      timestamp=header.get('started_at') if isinstance(header.get('started_at'), str) else None,
+      timestamp=header['started_at'],
       fields=tuple(fields),
     )
 
-  def native_step(self, trail_id: str, step: dict[str, Any]) -> NativeStep:
-    try:
-      step_id = _require_integer(step.get('step_id'), 'step_id')
-      timestamp = step.get('ts')
-      if timestamp is not None:
-        timestamp = _require_string(timestamp, 'step timestamp', nonempty=True)
-      kind = step.get('kind')
-      if kind is not None:
-        kind = _require_string(kind, 'step kind', nonempty=True)
-      body_value = step.get('body')
-      descriptor = spill_descriptor(body_value)
-      body = (
-        SpilledStepBody(
-          storage_key=descriptor['s3'],
-          url=descriptor['url'],
-          size=descriptor['size'],
-        )
-        if descriptor is not None
-        else InlineStepBody(body_value)
-      )
-      omitted = {
-        'trail_id',
-        'step_id',
-        'kind',
-        'ts',
-        'turn_index',
-        'body',
-        'where',
-      }
-      attributes = []
-      if 'turn_index' in step:
-        attributes.append(('turn_index', step['turn_index']))
-      attributes.extend((key, value) for key, value in step.items() if key not in omitted)
-      return NativeStep(
-        key=f'recorded:{trail_id}:step:{step_id}',
-        origin=Origin.RECORDED,
-        source=RecordedSource(trail_id, step_id),
-        timestamp=timestamp,
-        step_id=step_id,
-        step_kind=kind,
-        body=body,
-        attributes=tuple(attributes),
-      )
-    except (KeyError, TypeError, ValueError) as exception:
-      raise DisplayDataError(
-        f'malformed native step in trail {trail_id!r}: {exception}'
-      ) from exception
+  @staticmethod
+  def native_step(row: Row) -> NativeStep:
+    trail_id, step, entry = row['trail_id'], row['step'], row['index']
+    return NativeStep(
+      key=f'recorded:{trail_id}:step:{step}',
+      origin=Origin.RECORDED,
+      source=RecordedSource(trail_id, step),
+      timestamp=entry['ts'] if entry is not None else None,
+      step_id=step,
+      step_kind=entry['kind'] if entry is not None else None,
+      record=row['record'],
+    )
 
-  def trail_list_row(self, header: dict[str, Any]) -> TrailListRow:
-    trail_id = _require_string(header.get('id'), 'trail id', nonempty=True)
-    harness = _require_string(header.get('harness'), 'trail harness', nonempty=True)
-    end = header.get('end')
-    if end is None:
-      status = 'live'
-    elif not isinstance(end, dict):
-      raise DisplayDataError(f'trail {trail_id!r} end must be an object or null')
-    elif end.get('inference') == UNREPORTED_END_INFERENCE:
-      status = UNREPORTED_END_INFERENCE
-    elif end.get('reason') == 'lost':
-      status = 'lost'
-    else:
-      status = f'done:{_require_string(end.get("reason"), "trail end reason", nonempty=True)}'
-    forked_from = header.get('forked_from')
-    forked_from_id = None
-    if forked_from is not None:
-      if not isinstance(forked_from, dict):
-        raise DisplayDataError(f'trail {trail_id!r} forked_from must be an object')
-      forked_from_id = _require_string(
-        forked_from.get('trail_id'), 'forked_from trail_id', nonempty=True
-      )
-    subject = header.get('subject')
-    if subject is not None and not isinstance(subject, str):
-      raise DisplayDataError(f'trail {trail_id!r} subject must be a string')
+  def trail_list_row(self, header: Header) -> TrailListRow:
+    trail_id, end, index = header['id'], header['end'], header['index']
+    status = (
+      'live'
+      if end is None
+      else (end['inference'] if 'inference' in end else f'done:{end["reason"]}')
+    )
+    fork = header.get('forked_from')
+    projector = registry.get(header['record'])
     return TrailListRow(
       key=f'recorded:{trail_id}:list-row',
       origin=Origin.RECORDED,
-      timestamp=header.get('started_at') if isinstance(header.get('started_at'), str) else None,
+      timestamp=header['started_at'],
       trail_id=trail_id,
-      harness=harness,
-      owner=_owner(header),
+      harness=header['run']['harness'],
+      owner=projector.owner(header) if projector is not None else None,
       model=_model(header),
       status=status,
-      subject=subject,
-      forked_from=forked_from_id,
+      subject=index.get('subject') if index is not None else None,
+      forked_from=f'{fork["trail_id"]} ({fork["kind"]})' if fork is not None else None,
+      record_format=_record_format(header),
+      index_status=_index_status(header, projector),
     )
 
-  def lineage_records(self, trail_id: str) -> list[LineageNode]:
-    selected = self.client.get_trail(trail_id)
-    root = walk_header_chain(selected, self.client.get_trail)[0][0]
-    records: list[LineageNode] = []
+  def lineage_records(self, trail_id: str) -> Iterator[LineageNode]:
+    root = fork_chain(self.client.get_trail(trail_id), self.client.get_trail)[0][0]
+    seen: set[str] = set()
 
     def collect(
-      header: dict[str, Any], depth: int, is_last: bool, ancestor_last: tuple[bool, ...]
-    ) -> None:
-      current_id = _require_string(header.get('id'), 'trail id', nonempty=True)
-      forked_from = header.get('forked_from')
-      fork_step_id = None
-      if forked_from is not None:
-        if not isinstance(forked_from, dict):
-          raise DisplayDataError(f'trail {current_id!r} forked_from must be an object')
-        fork_step_id = _require_integer(forked_from.get('step_id'), 'forked_from step_id')
-      records.append(
-        LineageNode(
-          key=f'recorded:{current_id}:lineage',
-          origin=Origin.RECORDED,
-          trail_id=current_id,
-          depth=depth,
-          is_last=is_last,
-          ancestor_last=ancestor_last,
-          highlighted=current_id == trail_id,
-          model=_model(header),
-          owner=_owner(header),
-          fork_step_id=fork_step_id,
-          edge_kind=forked_from.get('kind') if forked_from is not None else None,
-        )
+      header: Header, depth: int, is_last: bool, ancestor_last: tuple[bool, ...]
+    ) -> Iterator[LineageNode]:
+      current_id = header['id']
+      if current_id in seen:
+        raise DisplayDataError(f'lineage contains trail {current_id} more than once')
+      seen.add(current_id)
+      fork = header.get('forked_from')
+      projector = registry.get(header['record'])
+      yield LineageNode(
+        key=f'recorded:{current_id}:lineage',
+        origin=Origin.RECORDED,
+        trail_id=current_id,
+        depth=depth,
+        is_last=is_last,
+        ancestor_last=ancestor_last,
+        highlighted=current_id == trail_id,
+        model=_model(header),
+        owner=projector.owner(header) if projector is not None else None,
+        fork_step_id=fork['step'] if fork is not None else None,
+        edge_kind=fork['kind'] if fork is not None else None,
+        record_format=_record_format(header),
+        index_status=_index_status(header, projector),
       )
       children = list(self.client.iter_trails(forked_from=current_id))
-      children.reverse()
-      child_ancestors = (*ancestor_last, is_last)
-      for index, child in enumerate(children):
-        collect(child, depth + 1, index == len(children) - 1, child_ancestors)
+      for index, child in enumerate(reversed(children), start=1):
+        yield from collect(child, depth + 1, index == len(children), (*ancestor_last, is_last))
 
-    collect(root, 0, True, ())
-    return records
-
-  def _segment_messages(
-    self, trail_id: str, header: dict[str, Any], bound: dict[str, Any] | None
-  ) -> list[dict[str, Any]]:
-    extent = _require_integer(header.get('extent'), 'trail extent')
-    if bound is None:
-      return self.client.collect_messages(trail_id, extent=extent)
-    bound_step_id = _require_integer(bound.get('step_id'), 'fork bound step_id')
-    if bound_step_id >= extent:
-      raise ValueError(
-        f'fork bound step {bound_step_id} lies past the {extent} steps trail {trail_id} holds'
-      )
-    messages = self.client.collect_messages(trail_id, extent=bound_step_id + 1)
-    bound_index_value = bound.get('index')
-    if bound_index_value is None:
-      return messages
-    bound_index = _require_integer(bound_index_value, 'fork bound index')
-
-    def within_bound(message: dict[str, Any]) -> bool:
-      source = self._message_source(trail_id, message)
-      return source.step_id < bound_step_id or source.index <= bound_index
-
-    return [message for message in messages if within_bound(message)]
+    yield from collect(root, 0, True, ())

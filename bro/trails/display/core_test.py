@@ -13,7 +13,6 @@ from bro.trails.display import (
   DisplayConfig,
   DisplayDataError,
   DisplaySession,
-  InlineStepBody,
   Layout,
   LineageNode,
   LiveSource,
@@ -376,7 +375,7 @@ class TestPresentation:
             origin=Origin.RECORDED,
             step_id=1,
             step_kind='user_input',
-            body=InlineStepBody('hello'),
+            record='hello',
           ),
           TrailListRow(
             key='row',

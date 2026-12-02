@@ -1052,7 +1052,8 @@ underneath it are two client surfaces over the same request, each split into the
   A blocking `mission ask` has the same exits and reply handling as `quest ask`, printing a JSON payload and putting `<json>` in the ready counter-question command.
   `share <id> <ref> [--timeout <seconds>]` hands an owner-reachable artifact to a live worker.
   List and watch accept `--type`, and watch cuts chat lines over 1 KiB with a history pointer.
-  `rewind show <trail-id>` peeks at a long summon mid-run.
+  `rewind show --follow <trail-id>` follows a summon’s recorded conversation until the trail ends.
+  `rewind steps <trail-id>` shows the harness’s recorded lines.
   Contract details in `bro/summon.py`, `bro/mission.py`, and `bro/quest.py`.
 - Every harness mounts the same service tools:
   `bro::summon`, then `bro::quest_check` / `quest_history` / `quest_memo` / `quest_notice` / `quest_reply` / `quest_ask` / `quest_share` / `quest_list` / `quest_cancel` on the `quest_id` it returns,

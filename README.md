@@ -188,7 +188,7 @@ This is what the model sees:
 
 ```json
 {
-  "trail_id": {"type": "string", "description": "trail id (or a legacy claude session id)"},
+  "trail_id": {"type": "string", "description": "trail id"},
   "timeout_seconds": {"type": "integer", "minimum": 1, "description": "seconds before the command is killed (default 60)"}
 }
 ```

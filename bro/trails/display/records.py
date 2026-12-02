@@ -181,29 +181,7 @@ class TrailMetadata(Record):
 class SegmentBoundary(Record):
   kind: ClassVar[RecordKind] = RecordKind.SEGMENT_BOUNDARY
   trail_id: str
-  segment: str | None = None
-  edge_kind: str | None = None
-
-
-@dataclass(frozen=True)
-class InlineStepBody:
-  value: Any
-
-
-@dataclass(frozen=True)
-class SpilledStepBody:
-  storage_key: str
-  url: str
-  size: int
-
-  def __post_init__(self) -> None:
-    if len(self.storage_key) == 0 or len(self.url) == 0:
-      raise ValueError('spill descriptor storage key and URL must not be empty')
-    if self.size < 0:
-      raise ValueError('spill descriptor size must be non-negative')
-
-
-type StepBody = InlineStepBody | SpilledStepBody
+  edge_kind: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -211,8 +189,7 @@ class NativeStep(Record):
   kind: ClassVar[RecordKind] = RecordKind.NATIVE_STEP
   step_id: int
   step_kind: str | None
-  body: StepBody
-  attributes: tuple[tuple[str, Any], ...] = ()
+  record: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -225,6 +202,8 @@ class TrailListRow(Record):
   status: str
   subject: str | None = None
   forked_from: str | None = None
+  record_format: str | None = None
+  index_status: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -238,6 +217,8 @@ class LineageNode(Record):
   model: str | None = None
   owner: str | None = None
   fork_step_id: int | None = None
+  record_format: str | None = None
+  index_status: str | None = None
   edge_kind: str | None = None
 
   def __post_init__(self) -> None:
