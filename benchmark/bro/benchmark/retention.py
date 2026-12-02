@@ -18,16 +18,22 @@ from harbor.models.trial.result import TrialResult
 from bro import artifact
 from bro.base import credentials
 from bro.bench.presets import Presets
+from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.benchmark.bundle import Bundle
 from bro.benchmark.job import PRESETS_RECORD
+from bro.benchmark.trial_store import (
+  open_store,
+  trail_provider,
+  trail_recipe,
+)
 from bro.llm import providers, usage
-from bro.trails.legacy.local import LocalStore
+from bro.trails import reading
+from bro.trails.projectors import Message
 
 RETENTION_CREDENTIAL = 'benchmark_retention'
 MANIFEST_FILENAME = 'retention.json'
-MANIFEST_FORMAT = 4
+MANIFEST_FORMAT = 5
 PREFIX_ROOT = 'runs'
-TRAILS_DIRECTORY = Path('agent') / 'ride' / 'trails'
 _DIGEST_PREFIX = 'sha256:'
 
 
@@ -171,25 +177,7 @@ def _agent_dimensions(config_path: Path) -> tuple[str, str, str]:
   return harness, bro, model
 
 
-def _root_header(store: LocalStore) -> dict[str, Any]:
-  headers = list(store.iter_trails())
-  roots = [header for header in headers if header.get('summoned_by') is None]
-  if len(roots) != 1:
-    raise ValueError(f'trails store at {store.root} must hold exactly one root, found {len(roots)}')
-  return roots[0]
-
-
-def _header_llm(header: dict[str, Any]) -> dict[str, Any]:
-  native = header.get('native')
-  if not isinstance(native, dict):
-    raise ValueError('trail header native must be an object')
-  llm = native.get('llm')
-  if not isinstance(llm, dict):
-    raise ValueError('trail header native.llm must be an object')
-  return llm
-
-
-def _message_call(message: dict[str, Any]) -> tuple[str, dict[str, Any], Optional[str]]:
+def _message_call(message: Message) -> tuple[str, dict[str, Any], Optional[str]]:
   model = _required_string(message.get('model'), 'llm_call model')
   raw_usage = message.get('usage')
   if not isinstance(raw_usage, dict):
@@ -226,51 +214,54 @@ def _trail_summary(
   Optional[float],
   dict[str, set[str]],
 ]:
-  if not (store_root / 'trails').is_dir():
+  store = open_store(store_root)
+  if store is None:
+    earlier = store_root.parent / 'trails'
+    if earlier.is_dir():
+      raise ValueError(f'trial has the earlier trail store layout at {earlier.parent}')
     return None, None, 0, None, None, {}
-  store = LocalStore(store_root)
   with store:
-    first = next(store.iter_trails(max_items=1), None)
-    if first is None:
+    headers = list(store.iter_trails())
+    if not headers:
       return None, None, 0, None, None, {}
-    root = _root_header(store)
-    if root.get('harness') != expected_harness:
+    roots = [header for header in headers if 'summoned_by' not in header]
+    if len(roots) != 1:
       raise ValueError(
-        f'trail {root.get("id")} reports harness {root.get("harness")!r}, '
-        f'expected {expected_harness!r}'
+        f'trails store at {store_root} must hold exactly one root, found {len(roots)}'
       )
-    if root.get('bro') != expected_bro:
+    [root] = roots
+    run = root['run']
+    if run['harness'] != expected_harness:
       raise ValueError(
-        f'trail {root.get("id")} reports bro {root.get("bro")!r}, expected {expected_bro!r}'
+        f'trail {root["id"]} reports harness {run["harness"]!r}, expected {expected_harness!r}'
+      )
+    if run.get('bro') != expected_bro:
+      raise ValueError(
+        f'trail {root["id"]} reports bro {run.get("bro")!r}, expected {expected_bro!r}'
       )
 
     llm_calls = 0
     tokens = usage.zero()
     cost: Optional[Decimal] = Decimal(0)
     priced_models: dict[str, set[str]] = {}
-    for header in store.iter_trails():
-      trail_id = _required_string(header.get('id'), 'trail header id')
-      provider = _required_string(
-        _header_llm(header).get('type'), f'trail {trail_id} native.llm.type'
-      )
-      for message in store.iter_messages(trail_id, types={'llm_call'}):
+    for header in headers:
+      name = trail_provider(header)
+      wire = providers.declaration(name).Recipe.WIRE
+      for message in reading.messages(store, header, extent=header['extent'], types={'llm_call'}):
         model, raw_usage, service_tier = _message_call(message)
         llm_calls += 1
-        tokens = usage.add(
-          tokens, usage.from_wire_counts(providers.declaration(provider).Recipe.WIRE, raw_usage)
-        )
-        price = providers.price(provider, model, raw_usage, service_tier)
+        tokens = usage.add(tokens, usage.from_wire_counts(wire, raw_usage))
+        price = providers.price(name, model, raw_usage, service_tier)
         if price is None:
           cost = None
         else:
           if cost is not None:
             cost += price
-          priced_models.setdefault(provider, set()).add(model)
+          priced_models.setdefault(name, set()).add(model)
 
-    root_id = _required_string(root.get('id'), 'root trail id')
     return (
-      root_id,
-      _header_llm(root),
+      root['id'],
+      trail_recipe(root),
       llm_calls,
       tokens,
       None if cost is None else float(cost),
@@ -305,7 +296,7 @@ def _trial_row(
     )
 
   root_trail_id, llm, llm_calls, tokens, cost_usd, priced_models = _trail_summary(
-    trial_directory / TRAILS_DIRECTORY, harness, bro
+    trial_directory / TRIAL_STORE_DIRECTORY, harness, bro
   )
   error = _trial_error(result)
   if error is None:
@@ -544,10 +535,15 @@ def read_manifest(client: Any, config: RetentionConfig, prefix: str) -> dict[str
     ) from error
   if not isinstance(value, dict):
     raise ValueError('retention manifest must be an object')
-  if value.get('format') != MANIFEST_FORMAT:
+  format_found = value.get('format')
+  if type(format_found) is int and 0 < format_found < MANIFEST_FORMAT:
     raise ValueError(
-      f'retention manifest must have format {MANIFEST_FORMAT}, got {value.get("format")!r}'
+      f'retention manifest format {format_found} uses the earlier trial store layout '
+      f'({TRIAL_STORE_DIRECTORY.parent}/); expected format {MANIFEST_FORMAT} '
+      f'with {TRIAL_STORE_DIRECTORY}/'
     )
+  if type(format_found) is not int or format_found != MANIFEST_FORMAT:
+    raise ValueError(f'retention manifest must have format {MANIFEST_FORMAT}, got {format_found!r}')
   return value
 
 

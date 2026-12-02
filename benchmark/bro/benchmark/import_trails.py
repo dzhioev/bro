@@ -9,21 +9,33 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from bro.base import credentials
+from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.benchmark import retention
-from bro.trails.legacy import network, store, transfer
+from bro.trails import transfer
+from bro.trails.directory import StoreDirectory
+from bro.trails.model import (
+  AppendConflict,
+  PermissionDenied,
+  ToolNotFound,
+  TrailCollision,
+  TrailNotFound,
+  TransientUnavailable,
+)
+from bro.trails.network import HTTPStatusError
+from bro.trails.store import TrailsStore
 
-# `HTTPStatusError` is a trails server answering a route it does not serve yet
 FAILURES = (
   credentials.SecretNotFound,
   OSError,
   ValueError,
   retention.RetentionError,
-  store.PermissionDenied,
-  store.TrailCollision,
-  store.AppendConflict,
-  store.TrailNotFound,
-  store.TransientUnavailable,
-  network.HTTPStatusError,
+  PermissionDenied,
+  TrailCollision,
+  AppendConflict,
+  TrailNotFound,
+  TransientUnavailable,
+  ToolNotFound,
+  HTTPStatusError,
 )
 
 
@@ -49,7 +61,7 @@ def _trial_rows(manifest: dict[str, Any]) -> list[dict[str, Any]]:
   return rows
 
 
-def import_run(run_prefix: str, registry: store.TrailsStore) -> list[ImportedTrial]:
+def import_run(run_prefix: str, registry: TrailsStore) -> list[ImportedTrial]:
   """Import every trail the retained run's trials recorded into `registry`,
   each trial's store whole and parents first."""
   prefix = retention.run_prefix(run_prefix)
@@ -68,14 +80,15 @@ def import_run(run_prefix: str, registry: store.TrailsStore) -> list[ImportedTri
       root_trail_id = row.get('root_trail_id')
       if root_trail_id is None:
         continue
-      store_directory = Path(trial) / retention.TRAILS_DIRECTORY
+      store_directory = Path(trial) / TRIAL_STORE_DIRECTORY
       retained = [file for file in files if file.path.is_relative_to(store_directory)]
       if len(retained) == 0:
         raise ValueError(f'trial {trial} reports trail {root_trail_id} but retains no trail store')
       retention.download_files(client, config, prefix, retained, scratch)
-      trail_ids = [
-        result['trail_id'] for result in transfer.import_layout(scratch / store_directory, registry)
-      ]
+      root = scratch / store_directory
+      # Retention stores files, not empty directories.
+      StoreDirectory(root).tools.mkdir(exist_ok=True)
+      trail_ids = [result['trail_id'] for result in transfer.import_layout(root, registry)]
       if root_trail_id not in trail_ids:
         raise ValueError(
           f'trial {trial} reports trail {root_trail_id}, which its store does not hold'

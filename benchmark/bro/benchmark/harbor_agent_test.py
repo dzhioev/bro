@@ -17,6 +17,7 @@ from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.agent.context import AgentContext
 
 from bro.base import credentials
+from bro.bench.trial import AGENT_STORE_DIRECTORY
 from bro.benchmark import harbor_agent
 from bro.benchmark.harbor_agent import (
   BUNDLE,
@@ -31,10 +32,8 @@ from bro.benchmark.harbor_agent import (
   run_timeout,
   scoped_store,
 )
-from bro.benchmark.trial_store import TRAILS_DIRECTORY
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.recording_test_helper import LegacyRecording
+from bro.benchmark.trial_store_test_helper import record_trial
+from bro.trails.local import LocalStore
 from ride.workspace.spawn import PROCESS_TERM_GRACE
 
 CREDENTIAL = 'openai'
@@ -389,33 +388,23 @@ def test_a_transport_failure_still_classifies(tmp_path):
 
 def _record_trail(agent_directory: Path, calls: list[dict[str, Any]]) -> None:
   """one trail under the agent directory's store, an `llm_call` per usage record."""
-  store = LocalStore(agent_directory / TRAILS_DIRECTORY)
-  recording = LegacyRecording.create(
-    store,
-    StartRequest(
-      harness='bro',
+  with LocalStore(agent_directory / AGENT_STORE_DIRECTORY) as store:
+    record_trial(
+      store,
+      [
+        {
+          'kind': 'llm_call',
+          'wire': 'responses',
+          'body': {
+            'request': {'model': 'gpt-5.6-terra'},
+            'response': {'model': 'gpt-5.6-terra', 'usage': usage, 'output': []},
+          },
+        }
+        for usage in calls
+      ],
+      recipe={'type': 'openai', 'model': 'gpt-5.6-terra', 'effort': 'high'},
       bro='terminal',
-      version='test',
-      native={'llm': {'type': 'openai', 'model': 'gpt-5.6-terra', 'effort': 'high'}},
-      body={'records': [{'kind': 'system_prompt', 'body': 'prompt'}]},
-      interactive=False,
-      surface='benchmark',
-    ),
-  )
-  recording.append(
-    [
-      {
-        'kind': 'llm_call',
-        'body': {
-          'request': {'model': 'gpt-5.6-terra'},
-          'response': {'model': 'gpt-5.6-terra', 'usage': usage, 'output': []},
-        },
-      }
-      for usage in calls
-    ]
-  )
-  recording.end('ok')
-  store.close()
+    )
 
 
 def test_the_whole_prompt_is_reported_as_input(tmp_path):
@@ -448,10 +437,13 @@ def test_a_run_that_recorded_no_trail_reports_nothing(tmp_path):
   assert context.is_empty()
 
 
-def test_an_unreadable_store_does_not_cost_the_trial_its_grade(tmp_path):
+@pytest.mark.parametrize('saved_index', [False, True])
+def test_an_unreadable_store_does_not_cost_the_trial_its_grade(tmp_path, saved_index):
   _record_trail(tmp_path, [{'input_tokens': 5, 'output_tokens': 1}])
-  for steps in (tmp_path / TRAILS_DIRECTORY).rglob('steps.jsonl'):
-    steps.write_text('{ truncated')
+  [rows] = (tmp_path / AGENT_STORE_DIRECTORY).rglob('rows.jsonl')
+  if not saved_index:
+    rows.with_name('index.json').unlink()
+  rows.write_text('{ truncated')
   context = AgentContext()
 
   agent(tmp_path, bro='terminal').populate_context_post_run(context)
