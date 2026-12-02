@@ -97,7 +97,7 @@ def test_the_bundle_rides_a_bro_where_no_python_is_installed(tmp_path):
       '-c',
       f'cd /task && {ride}',
     )
-    trails = _in(container, 'sh', '-c', 'ls /logs/agent/ride/trails/trails | wc -l')
+    trails = _in(container, 'sh', '-c', 'ls /logs/agent/ride/trails/store/trails | wc -l')
     workspaces = _in(container, 'sh', '-c', 'ls /logs/agent/ride/workspaces | wc -l')
 
   assert 'terminal: ' in listed

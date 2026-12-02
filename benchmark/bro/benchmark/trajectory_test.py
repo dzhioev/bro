@@ -12,33 +12,21 @@ from bro.benchmark.trajectory import (
   convert_trial_trajectory,
   trajectory_from_store,
 )
+from bro.benchmark.trial_store_test_helper import record_trial
 from bro.llm import providers
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.recording_test_helper import LegacyRecording
-from bro.trails.legacy.store import local_root
+from bro.trails.local import LocalStore
+from bro.trails.store import local_root
 
 IDENTITY = f'sha256:{"1" * 64}'
 MODEL = 'gpt-5.6-terra'
 PRICE_TABLES = {'openai': providers.price_table('openai')}
-
-
-def _request(*, summoned_by=None, model: str | None = MODEL) -> StartRequest:
-  return StartRequest(
-    harness='bro',
-    bro='dev',
-    version='test',
-    native={'llm': {'type': 'openai', 'model': model}},
-    body={'records': [{'kind': 'system_prompt', 'body': 'You are a bro.'}]},
-    interactive=False,
-    surface='benchmark',
-    summoned_by=summoned_by,
-  )
+RECIPE = {'type': 'openai', 'model': MODEL}
 
 
 def _llm_call(*output: dict, usage: dict | None = None, model: str = MODEL) -> dict:
   return {
     'kind': 'llm_call',
+    'wire': 'responses',
     'body': {
       'request': {'model': model, 'input': []},
       'response': {
@@ -65,9 +53,9 @@ def _assistant(text: str) -> dict:
 
 
 def _record_trial(store: LocalStore) -> tuple[str, str]:
-  recording = LegacyRecording.create(store, _request())
   call_id = 'call-1'
-  recording.append(
+  trail_id = record_trial(
+    store,
     [
       {'kind': 'user_input', 'body': 'Read the project.'},
       _llm_call(
@@ -89,10 +77,10 @@ def _record_trial(store: LocalStore) -> tuple[str, str]:
         {'type': 'reasoning', 'summary': [{'type': 'summary_text', 'text': 'I read it.'}]},
         _assistant('Done.'),
       ),
-    ]
+    ],
+    recipe=RECIPE,
   )
-  recording.end('ok')
-  return recording.trail_id, call_id
+  return trail_id, call_id
 
 
 def _trial_store(agent_directory, monkeypatch) -> LocalStore:
@@ -152,65 +140,151 @@ def test_a_recorded_trail_round_trips_through_harbors_validator(tmp_path, monkey
   assert converted.final_metrics.total_cost_usd == pytest.approx(0.0000796)
 
 
-def test_summoned_trails_are_embedded_and_linked_to_their_call(tmp_path):
-  store = LocalStore(tmp_path / 'ride')
-  parent = LegacyRecording.create(store, _request())
+def test_summoned_trails_link_to_the_named_call(tmp_path, monkeypatch):
+  agent_directory = tmp_path / 'agent'
+  store = _trial_store(agent_directory, monkeypatch)
   call_id = 'summon-call'
-  source_step_id = (
-    parent.append(
-      [
-        {'kind': 'user_input', 'body': 'Delegate.'},
-        _llm_call(_tool_call(call_id, 'bro__summon')),
-        {
-          'kind': 'tool_result',
-          'body': 'child answer',
-          'tool_name': 'bro__summon',
-          'call_id': call_id,
-          'is_error': False,
-        },
-      ]
-    )
-    + 1
-  )
-  child = LegacyRecording.create(
+  other_call = 'other-call'
+  parent = record_trial(
     store,
-    _request(summoned_by={'trail_id': parent.trail_id, 'step_id': source_step_id, 'index': 1}),
+    [
+      {'kind': 'user_input', 'body': 'Delegate.'},
+      _llm_call(
+        {
+          'type': 'reasoning',
+          'summary': [
+            {'type': 'summary_text', 'text': 'First.'},
+            {'type': 'summary_text', 'text': 'Second.'},
+          ],
+        },
+        _tool_call(other_call),
+        _tool_call(call_id, 'bro__summon'),
+      ),
+      {'kind': 'tool_result', 'body': 'read answer', 'call_id': other_call},
+      {'kind': 'tool_result', 'body': 'child answer', 'call_id': call_id},
+    ],
+    recipe=RECIPE,
   )
-  child.append([{'kind': 'user_input', 'body': 'Do it.'}, _llm_call(_assistant('Done.'))])
-  child.end('ok')
-  parent.end('ok')
+  child = record_trial(
+    store,
+    [{'kind': 'user_input', 'body': 'Do it.'}, _llm_call(_assistant('Done.'))],
+    recipe=RECIPE,
+    summoned_by={'trail_id': parent, 'step': 2, 'call_id': call_id},
+  )
 
-  converted = trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
+  destination = convert_trial_trajectory(
+    agent_directory, agent_version=IDENTITY, price_tables=PRICE_TABLES
+  )
 
+  validator = TrajectoryValidator()
+  assert validator.validate(destination), validator.get_errors()
+  converted = Trajectory.model_validate_json(destination.read_text())
   assert converted.subagent_trajectories is not None
-  assert [item.trajectory_id for item in converted.subagent_trajectories] == [child.trail_id]
-  observation = converted.steps[2].observation
-  assert observation is not None
-  references = observation.results[0].subagent_trajectory_ref
-  assert references is not None
-  assert references[0].trajectory_id == child.trail_id
+  assert [item.trajectory_id for item in converted.subagent_trajectories] == [child]
+  step = converted.steps[2]
+  assert step.reasoning_content == 'First.\n\nSecond.'
+  assert step.observation is not None
+  other, summon = step.observation.results
+  assert other.source_call_id == other_call
+  assert other.subagent_trajectory_ref is None
+  assert summon.source_call_id == call_id
+  assert summon.subagent_trajectory_ref is not None
+  assert [ref.trajectory_id for ref in summon.subagent_trajectory_ref] == [child]
   assert converted.final_metrics is not None
   assert converted.final_metrics.total_cost_usd == pytest.approx(0.000032)
   assert converted.subagent_trajectories[0].final_metrics is not None
   assert converted.subagent_trajectories[0].final_metrics.total_cost_usd == pytest.approx(0.000016)
 
 
+def test_a_reused_call_id_links_only_to_the_named_occurrence(tmp_path):
+  store = LocalStore(tmp_path / 'store')
+  call_id = 'wire-call-0'
+  parent = record_trial(
+    store,
+    [
+      _llm_call(_tool_call(call_id)),
+      {'kind': 'tool_result', 'body': 'read answer', 'call_id': call_id},
+      _llm_call(_tool_call(call_id, 'bro__summon')),
+      {'kind': 'tool_result', 'body': 'accepted summon', 'call_id': call_id},
+    ],
+    recipe=RECIPE,
+  )
+  child = record_trial(
+    store,
+    [],
+    recipe=RECIPE,
+    summoned_by={'trail_id': parent, 'step': 3, 'call_id': call_id},
+  )
+
+  converted = trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
+
+  _, first, second = converted.steps
+  assert first.observation is not None
+  assert second.observation is not None
+  [first_result] = first.observation.results
+  [second_result] = second.observation.results
+  assert first_result.content == 'read answer'
+  assert first_result.subagent_trajectory_ref is None
+  assert second_result.content == 'accepted summon'
+  assert second_result.subagent_trajectory_ref is not None
+  assert [ref.trajectory_id for ref in second_result.subagent_trajectory_ref] == [child]
+
+
+def test_a_tool_result_with_two_outstanding_occurrences_is_ambiguous(tmp_path):
+  store = LocalStore(tmp_path / 'store')
+  call_id = 'wire-call-0'
+  record_trial(
+    store,
+    [
+      _llm_call(_tool_call(call_id)),
+      _llm_call(_tool_call(call_id, 'bro__summon')),
+      {'kind': 'tool_result', 'body': 'ambiguous answer', 'call_id': call_id},
+    ],
+    recipe=RECIPE,
+  )
+
+  with pytest.raises(ValueError, match=f'multiple pending tool calls have id {call_id}'):
+    trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
+
+
+def test_a_summons_call_id_must_appear_at_its_recorded_step(tmp_path):
+  store = LocalStore(tmp_path / 'store')
+  call_id = 'summon-call'
+  parent = record_trial(
+    store,
+    [
+      _llm_call(_tool_call(call_id, 'bro__summon')),
+      {'kind': 'tool_result', 'body': 'child answer', 'call_id': call_id},
+    ],
+    recipe=RECIPE,
+  )
+  record_trial(
+    store,
+    [],
+    recipe=RECIPE,
+    summoned_by={'trail_id': parent, 'step': 0, 'call_id': call_id},
+  )
+
+  with pytest.raises(ValueError, match=f'missing tool call {parent}:0:{call_id}'):
+    trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
+
+
 def test_a_summon_without_a_step_attaches_at_the_trajectory_root(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  parent = LegacyRecording.create(store, _request())
-  parent.append([{'kind': 'user_input', 'body': 'Delegate outside a tool call.'}])
-  child = LegacyRecording.create(
-    store,
-    _request(summoned_by={'trail_id': parent.trail_id}),
+  parent = record_trial(
+    store, [{'kind': 'user_input', 'body': 'Delegate outside a tool call.'}], recipe=RECIPE
   )
-  child.append([{'kind': 'user_input', 'body': 'Do it.'}, _llm_call(_assistant('Done.'))])
-  child.end('ok')
-  parent.end('ok')
+  child = record_trial(
+    store,
+    [{'kind': 'user_input', 'body': 'Do it.'}, _llm_call(_assistant('Done.'))],
+    recipe=RECIPE,
+    summoned_by={'trail_id': parent},
+  )
 
   converted = trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
 
   assert converted.subagent_trajectories is not None
-  assert [item.trajectory_id for item in converted.subagent_trajectories] == [child.trail_id]
+  assert [item.trajectory_id for item in converted.subagent_trajectories] == [child]
   assert all(
     result.subagent_trajectory_ref is None
     for step in converted.steps
@@ -221,14 +295,14 @@ def test_a_summon_without_a_step_attaches_at_the_trajectory_root(tmp_path):
 
 def test_an_unpriced_model_keeps_atif_costs_optional_but_fails_a_cost_report(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  recording = LegacyRecording.create(store, _request(model='unpriced-model'))
-  recording.append(
+  record_trial(
+    store,
     [
       {'kind': 'user_input', 'body': 'Do it.'},
       _llm_call(_assistant('Done.'), model='unpriced-model'),
-    ]
+    ],
+    recipe={**RECIPE, 'model': 'unpriced-model'},
   )
-  recording.end('ok')
 
   converted = trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
 
@@ -239,16 +313,16 @@ def test_an_unpriced_model_keeps_atif_costs_optional_but_fails_a_cost_report(tmp
 
 def test_the_model_comes_from_the_trails_calls_not_the_launch_recipe(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  recording = LegacyRecording.create(store, _request(model=None))
-  recording.append(
+  record_trial(
+    store,
     [
       {'kind': 'user_input', 'body': 'Do it.'},
       _llm_call(_assistant('Thinking.'), model='gpt-6.1-sol'),
       _llm_call(_assistant('Still.')),
       _llm_call(_assistant('Done.')),
-    ]
+    ],
+    recipe={'type': 'openai'},
   )
-  recording.end('ok')
 
   converted = trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)
 
@@ -258,8 +332,8 @@ def test_the_model_comes_from_the_trails_calls_not_the_launch_recipe(tmp_path):
 
 def test_multiple_root_trails_are_rejected(tmp_path):
   store = LocalStore(tmp_path / 'ride')
-  LegacyRecording.create(store, _request())
-  LegacyRecording.create(store, _request())
+  record_trial(store, [], recipe=RECIPE)
+  record_trial(store, [], recipe=RECIPE)
 
   with pytest.raises(ValueError, match='exactly one root trail, found 2'):
     trajectory_from_store(store, agent_version=IDENTITY, price_tables=PRICE_TABLES)

@@ -9,7 +9,8 @@ import bro.base.args as base_args
 from bro import artifact
 from bro.base import credentials, log
 from bro.benchmark import bundle, import_trails, publication, query, retention
-from bro.trails.legacy.store import configured_store
+from bro.trails.model import NoProjector, TransientUnavailable
+from bro.trails.store import configured_store
 
 __cli_name__ = 'benchmark'
 
@@ -23,6 +24,8 @@ def _retain(source: str) -> int:
     OSError,
     ValueError,
     retention.RetentionError,
+    NoProjector,
+    TransientUnavailable,
   ) as error:
     log.error('benchmark retain failed: %s', error)
     return 1
@@ -40,6 +43,8 @@ def _publish(source: str, public: bool) -> int:
     ValueError,
     publication.PublicationError,
     retention.RetentionError,
+    NoProjector,
+    TransientUnavailable,
   ) as error:
     log.error('benchmark publish failed: %s', error)
     return 1

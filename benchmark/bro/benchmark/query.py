@@ -8,6 +8,7 @@ from typing import Optional
 
 import duckdb
 
+from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.benchmark import retention
 
 _MANIFEST_KEY = "regexp_replace(manifest.filename, '^s3://[^/]+/', '')"
@@ -94,7 +95,7 @@ def define_views(connection: duckdb.DuckDBPyConnection, source: str) -> None:
       trial.tokens AS tokens,
       trial.cost_usd AS cost_usd,
       regexp_replace({_MANIFEST_KEY}, '/retention[.]json$', '')
-        || '/' || trial.trial || '/agent/ride/trails/' AS store_prefix
+        || '/' || trial.trial || '/{TRIAL_STORE_DIRECTORY}/' AS store_prefix
     FROM {reader} AS manifest
     CROSS JOIN UNNEST(manifest.trials) AS trial_rows(trial)
     WHERE manifest.format = {retention.MANIFEST_FORMAT}

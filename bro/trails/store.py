@@ -420,3 +420,8 @@ def selects_local_storage(store: credentials.Store) -> bool:
 
 def default_store() -> TrailsStore:
   return build_store(resolve_config(credentials.default_store()))
+
+
+def configured_store() -> TrailsStore:
+  """Open the store named by the required trails credential."""
+  return build_store(credentials.get_json('trails'))

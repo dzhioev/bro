@@ -17,8 +17,9 @@ from bro.base import credentials
 from bro.base.suite_environment import host_credential_store
 from bro.bench.job import compose_missing
 from bro.bench.presets import compose
+from bro.bench.trial import AGENT_STORE_DIRECTORY
 from bro.benchmark.bundle import built, default_root, host_mismatch, workspace_root
-from bro.benchmark.trial_store import TRAILS_DIRECTORY
+from bro.benchmark.trial_store import recorded_a_trail
 
 # the smallest image in the set, and one carrying neither python3 nor a CA
 # store — so a single trial exercises the bundle's own interpreter and CA roots
@@ -107,7 +108,7 @@ def trailed_agent_directories(job: Path) -> set[Path]:
     agent
     for trial in job.iterdir()
     for agent in [trial / 'agent']
-    if len(list((agent / TRAILS_DIRECTORY).glob('*/*/header.json'))) > 0
+    if recorded_a_trail(agent / AGENT_STORE_DIRECTORY)
   }
   assert len(found) > 0, 'no trial kept a trail'
   return found
