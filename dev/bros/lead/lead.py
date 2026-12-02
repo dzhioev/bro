@@ -10,6 +10,7 @@ from bro.datasources.references import (
   permissions,
   permissions_cheatsheet,
   ride,
+  trails,
 )
 from bro.dev import references
 from bro.mcp import cli, man, mount
@@ -82,6 +83,7 @@ class Lead(Bro):
     man(environment),
     man(dive_in),
     man(ride),
+    man(trails),
     man(references.delivery),
     man(llm_providers),
     man(mu),

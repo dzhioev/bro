@@ -1440,27 +1440,16 @@ Wrappers and session daemons rely on a small set of env vars:
 
 ## Session recording
 
-A managed session records its trail through the backend the session's own `trails` credential selects, and to the local filesystem where that kind's unpicked empty instance is absent.
-A selected or present `trails` name must load like every other held credential;
-`--no-trails` removes the recording need, and the session records no trail.
-The service backend records over `/v2`.
-For local storage, the launch description binds the host's `<runtime-root>/trails` at `/var/ride/trails` inside the container, and the recorder writes under `store/` in that root.
-A boxed joined member writes to a private store in its party records;
-when that member settles, the host imports it, preserving edges into another store.
-If the import is refused, the member's records are kept even after a clean exit.
+A managed session records with the `trails` credential selected for its own scope.
+A selected or present credential must load like every other held credential;
+`--no-trails` removes the recording need without disabling the harness's local record file.
+See the [Trails reference](trails.md) for the trail layout, storage selection, service setup and reader commands.
 
-Whichever harness records it, the trail carries the launch recipe and the managed-session facts
-— its location, launch line and attached tree's state under `run` in the header
-— and the session publishes its current trail id to its trail pointer (`bro/monitor/trail_pointer.py`),
-from which summon control stamps the session's summoned children with `summoned_by.trail_id` (see "Summoning another bro").
-Each harness writes a local record of its run, a native run log or Claude transcript.
-Its recorder declares that file in the trail header and appends the record lines as text.
-No lifetime reopens a trail an earlier one recorded.
-A native lifetime writes a new log and records a new trail, with a `resume` edge to the trail of the log it continues.
-Its recorder completes predecessor trails from the local logs before forking, recording unknown ancestors oldest first.
-A Claude lifetime appends to the transcript it resumes and records each stretch of a transcript it writes into a trail of its own,
-with a `resume` edge to the trail holding the transcript's last recorded line, or a `branch` edge where Claude Code copied another transcript into a new one (`harnesses/claude/harness/bro/claude/reference.md`, "Session recording").
-The recording map in the session's records retains those trail identities across lifetimes; continuation reads only the local records, not the map or the pointer.
+For a boxed member of a joined party that records locally, the host adopts the member's private store on settlement, preserving edges into other stores.
+If adoption is refused, the member's records are kept even after a clean exit.
+The recorder publishes its current trail id to the session's trail pointer, which summon control uses to attribute child sessions to their summoner.
+Continuation uses the harness's record files, not the trail pointer or store.
+
 The recorder beats the recording health file (`bro/monitor/health.py`) on every attempt, naming the log where a failure's cause is read, and `ride banner` surfaces it.
 The beat carries the outcome and the age at which the reader must give the recorder up, so both a recorder that fails loudly and one that is simply gone
 — killed by a signal, OOM, a crashed container process
