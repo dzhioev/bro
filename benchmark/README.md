@@ -131,7 +131,7 @@ The score lands in the job directory's `result.json`, under
 `n_trials`, `n_errors`.
 Each trial keeps its own directory beside it, with the ride's activity log
 (`agent/bro.log`) and its runtime root (`agent/ride/`) as the run's record:
-the trail store (`agent/ride/trails/`), the workspace records, and the launch audit.
+the trail store (`agent/ride/trails/store/`), the workspace records, and the launch audit.
 
 They are copied out of the container once the trial ends,
 so a job runs wherever the docker daemon is reachable and leaves nothing of a trial on the docker host.
@@ -167,7 +167,7 @@ Every object put is conditional on absence and carries its SHA-256 checksum.
 A restart skips an already-written object only when its stored checksum matches, while any collision is refused.
 `retention.json` is written last as the completion marker, and an existing marker refuses a second retain of that job.
 
-The format 4 marker records:
+The format 5 marker records:
 
 - `job`: `id`, `started_at`, `finished_at`, and Harbor's `n_retries`
 - `config`, `score_config_sha256`, and `roster_sha256`: the resolved job config and its score and roster identities
@@ -179,12 +179,13 @@ The format 4 marker records:
 - `trials`: one row per trial directory with `trial`, `task`, `harness`, `bro`, `model`, `llm`, `rewards`, `reward`, `error`, `started_at`, `finished_at`, `root_trail_id`, `llm_calls`, `tokens`, and `cost_usd`
 - `files`: the copied files as ordered `path`, `sha256`, and `size` rows
 
-The files under each trial remain Harbor's raw output, including its local trail store at `<trial>/agent/ride/trails/`.
+The files under each trial remain Harbor's raw output, including the trial's store directory.
+Retention refuses a raw trial that has only the earlier trail layout.
 Trajectories are produced only by publication and are not part of a raw run.
 
 ## Querying retained runs
 
-`benchmark query` loads DuckDB's `httpfs` and `aws` extensions and reads every complete format 4 marker directly from S3:
+`benchmark query` loads DuckDB's `httpfs` and `aws` extensions and reads every complete marker of the current format directly from S3:
 
 ```
 uv run --project benchmark benchmark query 'SELECT * FROM runs ORDER BY started_at DESC'
@@ -226,7 +227,7 @@ ORDER BY task;
 To inspect one retained trail, first select its `store_prefix` and `root_trail_id`, then sync that prefix into the local-store layout and point `rewind` at its data home:
 
 ```
-aws s3 sync s3://<retention-bucket>/<store-prefix> /tmp/benchmark-trial/agent/ride/trails
+aws s3 sync s3://<retention-bucket>/<store-prefix> /tmp/benchmark-trial/agent/ride/trails/store
 mkdir -p /tmp/empty-bro-store
 BRO_STORE=/tmp/empty-bro-store XDG_DATA_HOME=/tmp/benchmark-trial/agent rewind show <root-trail-id>
 ```
@@ -258,6 +259,8 @@ uv run --project benchmark benchmark import-trails runs/<date>/<job-id>
 A managed session running it needs `aws`, `benchmark_retention`, and `trails` with the administer permission granted at launch.
 Each trial's store is downloaded and verified against the manifest, then imported whole, parents first, under the trail ids the run recorded;
 a trial that recorded no trail is skipped.
+Runs retained in the earlier trail layout cannot be imported;
+the command reports the layout and its retention format.
 The import restarts safely:
 a trail the registry already holds identically answers as success, and a different trail under the same id is refused.
 The command prints each trial with the trail ids it imported.

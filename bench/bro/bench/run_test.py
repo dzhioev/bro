@@ -47,7 +47,7 @@ def _write_job(job: Path) -> Path:
   """a finished job directory, laid out the way harbor leaves one: the run's own
   result beside a trial directory holding its result and its collected trail."""
   trial = job / TRIAL
-  trails = trial / 'agent' / 'ride' / 'trails' / 'trails' / TRAIL
+  trails = trial / 'agent/ride/trails/store/trails' / TRAIL
   trails.mkdir(parents=True)
   (trails / 'header.json').write_text('{}')
   (trial / 'result.json').write_text(json.dumps(TRIAL_RESULT))
@@ -108,6 +108,13 @@ class TestReport:
     assert lines[2] == '  183973 input tokens (158632 cached), 13407 output'
     assert lines[3] == f'  {TRIAL}: reward 1.0, 5m51s, trail {TRAIL}'
 
+  def test_the_report_ignores_trails_beside_the_record_store(self, job):
+    earlier = job / TRIAL / 'agent/ride/trails/trails/earlier'
+    earlier.mkdir(parents=True)
+    (earlier / 'header.json').write_text('{}')
+
+    assert report(job)[3].endswith(f'trail {TRAIL}')
+
   def test_pass_at_k_is_reported_where_the_run_computed_one(self, job):
     result = job / 'result.json'
     scored = json.loads(result.read_text())
@@ -118,7 +125,7 @@ class TestReport:
     assert report(job)[1].endswith('pass@k 1 0.5')
 
   def test_a_trial_that_recorded_no_trail_says_so(self, job):
-    (job / TRIAL / 'agent/ride/trails/trails' / TRAIL / 'header.json').unlink()
+    (job / TRIAL / 'agent/ride/trails/store/trails' / TRAIL / 'header.json').unlink()
 
     assert report(job)[3].endswith('no trail')
 

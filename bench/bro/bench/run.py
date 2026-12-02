@@ -27,6 +27,7 @@ from bro.base import log, spawn
 from bro.base.lulid import lulid
 from bro.bench.job import JobError, run_job
 from bro.bench.presets import PresetError, compose
+from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.broker.environment import BROKER_CHANNEL, BROKER_UPSTREAM
 from bro.broker.job import OUTPUT_DIRECTORY, TERM_GRACE
 from bro.workspace.git import git_out
@@ -99,7 +100,7 @@ def _trails(trial: Path) -> list[str]:
   """the ids of the trails the trial recorded, under the data home its run
   rooted at `agent/`."""
   return sorted(
-    header.parent.name for header in (trial / 'agent' / 'ride').rglob('trails/*/header.json')
+    header.parent.name for header in (trial / TRIAL_STORE_DIRECTORY).glob('trails/*/header.json')
   )
 
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import duckdb
 
-from bro.benchmark import query
+from bro.benchmark import query, retention
 
 
 def _manifest(format: int, *, job_id: str, source_commit: str, trial: str) -> dict[str, object]:
@@ -60,13 +60,18 @@ def test_views_project_current_format_runs_and_trial_stores(tmp_path):
     tmp_path,
     '2026-09-11',
     'current',
-    _manifest(4, job_id='current-job', source_commit='candidate', trial='trial-current'),
+    _manifest(
+      retention.MANIFEST_FORMAT,
+      job_id='current-job',
+      source_commit='candidate',
+      trial='trial-current',
+    ),
   )
   _write_manifest(
     tmp_path,
     '2026-08-24',
     'legacy',
-    _manifest(3, job_id='legacy-job', source_commit='baseline', trial='trial-legacy'),
+    _manifest(4, job_id='legacy-job', source_commit='baseline', trial='trial-legacy'),
   )
 
   with duckdb.connect() as connection:
@@ -84,7 +89,7 @@ def test_views_project_current_format_runs_and_trial_stores(tmp_path):
         'baseline',
         '1',
         5,
-        str(current_path.parent / 'trial-current' / 'agent' / 'ride' / 'trails') + '/',
+        str(current_path.parent / 'trial-current' / 'agent/ride/trails/store') + '/',
       )
     ]
 
