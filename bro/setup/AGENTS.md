@@ -185,16 +185,8 @@ Common material paths and shapes:
 - `creds/brog.cred` — task-tracker backend selection.
   The built-in GitHub backend accepts `{"backend": "github", "token": ..., "repo": "owner/name"?}`;
   omitting `repo` derives it from the workspace's origin remote.
-- `creds/trails.cred` — trail storage selection.
-  Absent means local storage;
-  `{"base_url": ..., "token": ...}` selects a trails server, with `backend: service` optional.
-  The record-scheme store uses `/v2`, and the legacy store uses `/v1`.
-  The DynamoDB/S3 shape belongs to a legacy trails-server scope.
-  `{"backend": "postgres", "connection": {...}}` selects the PostgreSQL store;
-  the connection holds libpq keywords including `host`, `dbname` and `user` (see [Running your own PostgreSQL store](../trails/AGENTS.md#running-your-own-postgresql-store)).
-  Optional `iam_region` selects RDS IAM authentication and requires the `aws` extra, `sslmode: verify-full` and no `password` keyword.
-  On a PostgreSQL server credential, optional `legacy` holds a legacy store configuration (the DynamoDB/S3 configuration on the hosted service) and enables the [dual-store transition](../trails/AGENTS.md#dual-store-transition).
-- `creds/trails_tokens.cred` — tokens accepted by a trails server.
+- `creds/trails.cred` and `creds/trails_tokens.cred` — storage selection and server tokens, documented in the [Trails reference](../reference/trails.md).
+  The `legacy` member of a server credential belongs to the [dual-store transition](../trails/AGENTS.md#dual-store-transition).
 - `creds/openai.cred`, `creds/anthropic.cred`, and `creds/brave.cred` — JSON objects carrying each service's `api_key`.
 - `creds/claude_code.cred` — the scalar long-lived OAuth token `claude-setup-token` mints and stores.
   The `claude_code` install hook exports it as `CLAUDE_CODE_OAUTH_TOKEN`.
