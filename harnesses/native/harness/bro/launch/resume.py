@@ -9,10 +9,10 @@ from bro.llm.llm import Recipe
 from bro.llm.resolved import ResolvedRecipe
 from bro.native.run_log import Snapshot, chain, latest, read
 from bro.native.runner import Runner
-from bro.native_trails.format import STEP_LINE_FORMAT
+from bro.native_trails.projector import BRO_PROJECTOR
 from bro.trails.display import DisplayRecord
 from bro.trails.display.recorded import MessageAdapter
-from bro.trails.legacy.backends import get_format
+from bro.trails.projectors import empty_fold
 
 RESUME_LATEST = 'latest'
 
@@ -26,22 +26,18 @@ class ResumedCall:
 
 def conversation_history(log: Snapshot, bound: int) -> list[DisplayRecord]:
   adapter = MessageAdapter()
-  format = get_format('bro')
-  records = []
+  records: list[DisplayRecord] = []
   for segment, through in chain(log, bound):
-    messages = []
+    fold = empty_fold()
     for entry in segment.entries:
-      if entry.step_number is None or entry.step_number > through:
+      step = entry.step_number
+      if step is None:
         continue
-      row = {
-        'run_log': STEP_LINE_FORMAT,
-        'body': entry.line,
-        'trail_id': segment.path.stem,
-        'step_id': entry.step_number,
-        'ts': entry.value['at'],
-      }
-      messages.extend(format.project(row))
-    records.extend(adapter.message_records(segment.path.stem, messages))
+      if step > through:
+        break
+      fold, row_entry = BRO_PROJECTOR.fold(fold, step, entry.line)
+      messages = BRO_PROJECTOR.messages(step, entry.line, row_entry)
+      records.extend(adapter.message_records(segment.path.stem, messages))
   return records
 
 

@@ -13,7 +13,7 @@ the `trails` credential selects its concrete backend, and a process without that
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
   An index has one stamp for the whole trail.
 
-- `store.py` owns the new `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
+- `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
@@ -214,15 +214,6 @@ landing-2 recorders                  legacy readers
   Reads are format-neutral:
   `start_trail` is the one store method taking format-specific data, in its own `native`, `body`, and `lineage` arguments.
   A server refuses start and import requests naming an uninstalled format.
-- `display/` owns the typed process-local display records, immutable scenario presets, stateful presentation core, renderer-neutral block operations,
-  the live and recorded adapters, plain stream/retained terminal renderers, and the lazy embedded Textual trail view.
-  A structured value renders as YAML (`_yaml.py`)
-  — one flow line while it fits, block form with literal scalars once it does not, so an argument carrying code or a shell command reads as its own lines;
-  the single-row layouts and the chat appearance keep their one-line form.
-  Tool call and result text that is itself JSON is parsed and rendered the same way.
-  The recorded adapter validates `/messages`, adapts headers/native steps/navigation rows, renders `git` and opaque `legacy_launch_context` from the header, and collects exact fork-bounded segments.
-  It is a view layer only;
-  none of its records enter trail storage or server contracts.
 - `legacy/formats.py` owns schema-format validation and the ordered header/row upgrade table.
   Missing stored formats mean the first schema, reads upgrade in memory, and a newer format is refused with the unsupported record named.
   A row upgrade may reshape metadata but cannot change its harness body, whose backend storage remains stable through migration.
@@ -313,16 +304,32 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   a chunk stores rows verbatim from an offset, verifies by digest the ones already present, and adds none past the recorded extent or to a sealed trail;
   seal refuses until every recorded row is stored, then refolds the aggregate, records the end and drops the mark.
   A different trail under the same id answers `model.trail_collision_body`, so a restart over a partly imported run converges.
-- `cost.py` prices the projected `llm_call` messages of one trail through the provider named by `native.llm.type`.
-  `trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
-  neither function follows lineage or summon edges.
-- `rewind.py` (`rewind`) is the reader CLI for every harness, working through `TrailsStore`:
-  it owns argument parsing, queries, follow polling, regex matching, and grep context, while every `show`, `steps`, `list`, `tree`, and `grep` record renders through the matching display preset.
-  A `show`, `steps`, or `grep` snapshot reads its trail through `TrailsStore.collect_steps` / `collect_messages`, which fetch the step range as concurrent windows, and `--follow` continues on the sequential page cursor.
-  `steps` prints every stored record whole.
-  `tree` shows each edge's kind beside its step, and `show` names it at each chain boundary when present.
-- `admin.py` (`trails`) is the operator CLI beside it.
-  `export`, `delete` and `migrate` operate on the legacy store; `import`, `check` and `reindex` use the service's `/v2` routes.
+## Readers and operator commands
+
+`rewind` reads the local record store or the service's `/v2` wire through `TrailsStore`.
+`show` walks a trail's fork ancestry through each inclusive fork step, and `tree` names each edge's kind beside its step.
+`steps` prints each recorded line with its row entry's timestamp and kind, when present.
+`grep` searches the same conversation `show` renders.
+Both `show` and `steps` can follow a live trail by its counted row extent.
+Headers with no current index show its absence or lag without hiding the fields it already holds.
+
+`display/` owns the display records, presets and renderers.
+Structured values render as YAML, using block form with literal scalars when a flow line does not fit.
+The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
+
+Finite reads collect ordered row windows concurrently;
+follow reads only the rows beyond its cursor.
+`reading.py` folds the trail prefix locally if the store has no projector and the reader does.
+If neither can project the record format, `rewind show` labels that segment and displays its raw records.
+`cost.py` prices one trail's projected `llm_call` messages through the provider named by `run.recipe.type`.
+`trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
+neither follows lineage or summon edges.
+
+- `trails export [--jobs N] -o DIR ID…` writes the named trails and their fork ancestry to an empty store directory;
+  use `--all` in place of ids for the whole store.
+  On the service, a delete followed by re-import under the same id can mix lifetimes while an export reads that trail.
+- `trails delete ID…` removes the named trails under the administer permission, in passes until no more can go.
+  It reports missing trails and remaining forks on stderr and exits nonzero if any requested deletion failed.
 - `trails snapshot --all -o DIR [--jobs N]` copies the legacy service's inventory under the read permission, without importing into a local store.
   Start in an empty output directory or reuse a directory owned by an earlier snapshot attempt.
   Freeze writers for a complete point-in-time copy.

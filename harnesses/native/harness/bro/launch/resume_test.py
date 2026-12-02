@@ -52,7 +52,7 @@ def test_resume_latest_continues_a_local_log_without_a_store(monkeypatch):
   writer = log(path)
   writer.step('user_input', 'hello')
   monkeypatch.setattr(
-    'bro.trails.legacy.store.default_store', Mock(side_effect=AssertionError('store read'))
+    'bro.trails.store.default_store', Mock(side_effect=AssertionError('store read'))
   )
   result = resume('bro', 'latest')
   assert result.run == path

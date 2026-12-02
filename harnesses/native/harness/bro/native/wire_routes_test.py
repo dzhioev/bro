@@ -23,7 +23,11 @@ from bro.native.silent_turn_test_helper import JOB_TOOL, ReleaseWhenIdle, ShellB
 from bro.native.wire_fixtures_test_helper import call, message, response
 from bro.openai.declaration import Recipe as ResponsesSpec
 from bro.registry import create_bro
+from bro.trails import rewind
+from bro.trails.display import AssistantText, UserInput
 from bro.trails.local import LocalStore
+from bro.trails.network import NetworkStore
+from bro.trails.server.loopback_test_helper import serve_store
 from bro.wire_chat.decode import counts, decode
 
 
@@ -69,7 +73,7 @@ def server(monkeypatch, replies):
 @pytest.mark.parametrize(
   'recipe', [EchoSpec(model='echo'), ResponsesSpec(model='gpt-6.1-sol')], ids=['echo', 'responses']
 )
-async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path):
+async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path, capsys):
   store = LocalStore(tmp_path)
   runner = Runner(create_bro('bro'), recipe, run_log=tmp_path / 'root.jsonl')
   assert await runner.run('reply', surface='test') == 'reply'
@@ -88,6 +92,9 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path)
   resumed = resume(
     'bro', str(runner.run_log), recipe=recipe, hold='unattended', run_log=resumed_log
   )
+  assert [
+    entry.content for entry in resumed.history if isinstance(entry, (UserInput, AssistantText))
+  ] == ['reply', 'reply']
   assert resumed.runner.run_log == resumed_log
   with resumed.runner:
     assert await resumed.runner.send('reply', surface='test') == 'reply'
@@ -96,6 +103,20 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path)
   edge = child.get('forked_from')
   assert edge is not None
   assert edge['trail_id'] == runner_trail_id
+  capsys.readouterr()
+  with serve_store(store) as url:
+    for open_reader in (lambda: store, lambda: NetworkStore(url, 'read')):
+      monkeypatch.setattr(rewind, 'default_store', open_reader)
+      assert rewind.main(['rewind', 'list', '--forked-from', runner_trail_id]) == 0
+      assert resumed_runner_trail_id in capsys.readouterr().out
+      assert rewind.main(['rewind', 'show', resumed_runner_trail_id]) == 0
+      shown = capsys.readouterr().out
+      assert shown.count('  reply\n') == 4
+      assert rewind.main(['rewind', 'tree', resumed_runner_trail_id]) == 0
+      tree = capsys.readouterr().out
+      assert tree.index(runner_trail_id) < tree.index(resumed_runner_trail_id)
+      assert rewind.main(['rewind', 'grep', 'reply', resumed_runner_trail_id]) == 0
+      assert capsys.readouterr().out.count(f'{resumed_runner_trail_id}:') == 4
   if server:
     assert server[-1]['previous_response_id'] == calls[-1]['response_id']
     assert server[-1]['input'] == [{'role': 'user', 'content': 'reply'}]
