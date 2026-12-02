@@ -248,12 +248,8 @@ class _TerminalFormatter:
 
   def _rewind_segment(self, block: PresentationBlock) -> str:
     fields = {item.label: item.text for item in block.items}
-    segment = fields.get('segment', '?')[:8]
     timestamp = block.timestamp or '-'
-    kind = f'{fields["kind"]}; ' if 'kind' in fields else ''
-    text = (
-      f'── resumed as trail {fields.get("trail", "?")} ({kind}segment {segment}) · {timestamp} ──'
-    )
+    text = f'── trail {fields["trail"]} ({fields["kind"]}) · {timestamp} ──'
     return '\n' + self._styled(text, StyleRole.MUTED) + '\n'
 
   def _rewind_conversation(self, block: PresentationBlock) -> str:
@@ -329,32 +325,15 @@ class _TerminalFormatter:
 
   def _rewind_native_step(self, block: PresentationBlock) -> str:
     step_id = block.label.removeprefix('step ')
-    body = block.items[0]
-    attributes = {item.label: item for item in block.items[1:] if item.label is not None}
-    turn = attributes.pop('turn_index', None)
-    turn_text = f't{turn.text} ' if turn is not None else ''
-    step_kind = body.label or '?'
+    record = block.items[0]
+    step_kind = record.label or '?'
     timestamp = block.timestamp or '-'
     prefix = (
       f'{self._styled(step_id, StyleRole.METADATA)}  '
       f'{self._styled(timestamp, StyleRole.MUTED)}  '
-      f'{self._styled(f"{turn_text}{step_kind:<14}", StyleRole.METADATA)}'
+      f'{self._styled(f"{step_kind:<14}", StyleRole.METADATA)}'
     )
-    text = body.text.replace('\n', ' ').replace('\r', ' ')
-    summary = text + self._rewind_omission(body)
-    parts = [prefix]
-    if len(summary) > 0:
-      parts.append(self._styled(summary, body.style))
-    if len(attributes) > 0:
-      extras = []
-      for label, item in attributes.items():
-        shown_label = 'args' if label == 'arguments' else label
-        text = item.text.replace('\n', ' ').replace('\r', ' ')
-        extras.append(
-          f'{self._styled(shown_label, StyleRole.TOOL)}={text}{self._rewind_omission(item)}'
-        )
-      parts.append(f'[{" ".join(extras)}]')
-    return '  '.join(parts) + '\n'
+    return f'{prefix}  {self._styled(record.text, record.style)}{self._rewind_omission(record)}\n'
 
   def _rewind_trail_row(self, block: PresentationBlock) -> str:
     items = {item.label: item for item in block.items}
@@ -371,6 +350,7 @@ class _TerminalFormatter:
       f'{self._styled(f"{model.text:<10}", model.style)}  '
       f'{self._styled(status.text, status.style)}'
     )
+    text += self._rewind_record_index(items)
     forked_from = items.get('fork of')
     if forked_from is not None:
       text += f'  {self._styled(f"fork-of {forked_from.text}", StyleRole.MUTED)}'
@@ -385,7 +365,7 @@ class _TerminalFormatter:
     else:
       prefix = '    ' * block.depth
     connector = '└── ' if block.tree_last else '├── '
-    items = {item.label: item for item in block.items if item.label is not None}
+    items = {item.label: item for item in block.items}
     owner = items.get('owner')
     model = items.get('model')
     owner_text = owner.text if owner is not None else '?'
@@ -395,6 +375,7 @@ class _TerminalFormatter:
       f'{self._styled(owner_text, StyleRole.TOOL)}/'
       f'{self._styled(model_text, StyleRole.MUTED)}'
     )
+    text += self._rewind_record_index(items)
     step = items.get('step')
     if step is not None:
       text += f' {self._styled(f"@step {step.text}", StyleRole.MUTED)}'
@@ -404,6 +385,14 @@ class _TerminalFormatter:
     if any(item.text == 'here' for item in block.items):
       text += f' {self._styled("<-- here", StyleRole.HEADING)}'
     return text + '\n'
+
+  def _rewind_record_index(self, items: dict[str | None, BlockItem]) -> str:
+    record = items.get('record')
+    index = items.get('index')
+    fields = [record.text] if record is not None else []
+    if index is not None:
+      fields.append(f'index {index.text}')
+    return ''.join(f'  {self._styled(field, StyleRole.MUTED)}' for field in fields)
 
   @staticmethod
   def _rewind_omission(item: BlockItem) -> str:

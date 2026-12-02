@@ -1,12 +1,9 @@
 from typing import get_args
 
-import pytest
-
 from bro.trails.display import (
   ALL_RECORD_KINDS,
   DisplayRecord,
   RecordKind,
-  SpilledStepBody,
 )
 
 
@@ -17,14 +14,3 @@ def test_display_record_union_is_closed_over_every_record_kind():
 
 def test_record_kind_values_are_stable_human_readable_names():
   assert all('_' not in kind.value for kind in RecordKind)
-
-
-def test_spilled_step_body_validates_the_typed_descriptor():
-  descriptor = SpilledStepBody(
-    storage_key='trails/steps/T/1.json',
-    url='https://example.com/step',
-    size=123,
-  )
-  assert descriptor.size == 123
-  with pytest.raises(ValueError, match='non-negative'):
-    SpilledStepBody(storage_key='key', url='https://example.com', size=-1)

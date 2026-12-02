@@ -21,7 +21,6 @@ from bro.bench.presets import Presets
 from bro.benchmark.bundle import Bundle
 from bro.benchmark.job import PRESETS_RECORD
 from bro.llm import providers, usage
-from bro.trails.cost import trail_cost
 from bro.trails.legacy.local import LocalStore
 
 RETENTION_CREDENTIAL = 'benchmark_retention'
@@ -254,18 +253,18 @@ def _trail_summary(
       provider = _required_string(
         _header_llm(header).get('type'), f'trail {trail_id} native.llm.type'
       )
-      current_cost = trail_cost(store, trail_id)
-      if current_cost is None:
-        cost = None
-      elif cost is not None:
-        cost += current_cost
       for message in store.iter_messages(trail_id, types={'llm_call'}):
         model, raw_usage, service_tier = _message_call(message)
         llm_calls += 1
         tokens = usage.add(
           tokens, usage.from_wire_counts(providers.declaration(provider).Recipe.WIRE, raw_usage)
         )
-        if providers.price(provider, model, raw_usage, service_tier) is not None:
+        price = providers.price(provider, model, raw_usage, service_tier)
+        if price is None:
+          cost = None
+        else:
+          if cost is not None:
+            cost += price
           priced_models.setdefault(provider, set()).add(model)
 
     root_id = _required_string(root.get('id'), 'root trail id')

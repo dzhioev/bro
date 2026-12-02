@@ -87,7 +87,7 @@ async def test_continuation_restores_locally_and_records_its_own_log(tmp_path, m
   call(writer, text='earlier answer')
   writer.end('ok')
   monkeypatch.setattr(
-    'bro.trails.legacy.store.default_store', Mock(side_effect=AssertionError('store read'))
+    'bro.trails.store.default_store', Mock(side_effect=AssertionError('store read'))
   )
   from bro.native.echo import Echo
 

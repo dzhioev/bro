@@ -38,8 +38,6 @@ A distribution contributes through these `[project.entry-points]` groups of its 
 - `bro.llm.wire_clients` — client classes implementing `bro.llm.wire.Wire`, `<name> = "<module>:<Client>"`;
   the name matches the class's `NAME` and its decode-side entry, and the wire distribution provides its SDK dependencies in the `client` extra.
   The native harness serves recipes whose `WIRE` has an installed client, and auxiliary calls open the same clients through `bro.llm.wires.open`
-- `bro.trail_formats` — trail-format objects, `<name> = "<module>:<object>"`;
-  each object is a `bro.trails.legacy.backends.TrailFormat` whose `name` matches the entry
 - `bro.trail_projectors` — record projectors, `<format> = "<module>:<object>"`;
   each object is a `bro.trails.projectors.Projector` whose `format` matches the entry.
   One projector declares the record versions it reads and increments its revision when its fold or messages can change.

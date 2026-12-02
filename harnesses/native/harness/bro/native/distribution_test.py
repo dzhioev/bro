@@ -401,17 +401,20 @@ def test_native_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
       archive.extractall(tmp_path)
   probe = """
 import importlib.metadata
+import json
 import sys
-from bro.trails.legacy.backends import get_format
-entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_formats') if entry.name == 'bro')
+from bro.trails.projectors import empty_fold, registry
+entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_projectors') if entry.name == 'bro')
 assert entry.dist.name == 'bro-native-trails'
-events = get_format('bro').project({
-  'step_id': 3,
-  'kind': 'llm_call',
-  'body': {'response': {'model': 'model', 'status': 'completed', 'output': [
+record = json.dumps({
+  'at': '2026-11-30T12:00:00Z', 'kind': 'llm_call', 'wire': 'responses',
+  'body': {'response': {'model': 'model', 'status': 'completed', 'usage': {}, 'output': [
     {'type': 'message', 'content': [{'type': 'output_text', 'text': 'recorded reply'}]},
   ]}},
 })
+projector = registry.require('bro')
+_, row = projector.fold(empty_fold(), 3, record)
+events = projector.messages(3, record, row)
 assert [event['type'] for event in events] == ['llm_call', 'assistant']
 assert events[1]['content'] == 'recorded reply'
 assert events[1]['terminal'] is True
@@ -506,15 +509,16 @@ def test_claude_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
 import importlib.metadata
 import json
 import sys
-from bro.trails.legacy.backends import get_format
-entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_formats') if entry.name == 'claude')
+from bro.trails.projectors import empty_fold, registry
+entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_projectors') if entry.name == 'claude')
 assert entry.dist.name == 'bro-claude-trails'
 record = {'type': 'assistant', 'message': {'model': 'model', 'content': [
   {'type': 'text', 'text': 'recorded reply'},
 ], 'usage': {'input_tokens': 5, 'output_tokens': 2}}}
-events = get_format('claude').project({
-  'step_id': 3, 'kind': 'assistant', 'body': json.dumps(record), 'usage': record['message']['usage'],
-})
+record = json.dumps(record)
+projector = registry.require('claude')
+_, row = projector.fold(empty_fold(), 3, record)
+events = projector.messages(3, record, row)
 assert [event['type'] for event in events] == ['llm_call', 'assistant']
 assert events[1]['content'] == 'recorded reply'
 assert events[1]['terminal'] is True

@@ -340,6 +340,7 @@ def _build_presets() -> Mapping[PresetName, DisplayConfig]:
   } | {
     RecordKind.TRAIL_METADATA,
     RecordKind.SEGMENT_BOUNDARY,
+    RecordKind.NATIVE_STEP,
     RecordKind.NOTICE,
   }
   rewind_show = DisplayConfig(

@@ -87,8 +87,12 @@ def export_trails(
   store: TrailsStore,
   trail_ids: Iterable[str] | None,
   root: Path,
+  *,
+  jobs: int = 1,
 ) -> list[TrailExtent]:
   """Export named trails with their fork ancestry, or all trails when ids are omitted."""
+  if jobs < 1:
+    raise InvalidRequest('jobs must be positive')
   headers = (
     {} if trail_ids is not None else {header['id']: header for header in store.iter_trails()}
   )
@@ -109,11 +113,21 @@ def export_trails(
   if root.exists() and any(root.iterdir()):
     raise InvalidRequest(f'export destination must be empty: {root}')
   layout = StoreDirectory(root, create=True)
-  exported: list[TrailExtent] = []
+
+  def copy(trail_id: str) -> TrailExtent:
+    planned = exported_header(headers[trail_id])
+    return write_exported_trail(layout, _planned_snapshot(store, planned), store.get_tool)
+
+  sorter = TopologicalSorter[str]()
   for trail_id in ordered:
-    planned = exported_header(header_of(trail_id))
-    exported.append(write_exported_trail(layout, _planned_snapshot(store, planned), store.get_tool))
-  return exported
+    parent = parent_of(trail_id)
+    if parent is None:
+      sorter.add(trail_id)
+    else:
+      sorter.add(trail_id, parent)
+  sorter.prepare()
+  exported = {result['trail_id']: result for result in _copy_ready(sorter, copy, jobs=jobs)}
+  return [exported[trail_id] for trail_id in ordered]
 
 
 def import_trail(
@@ -205,9 +219,14 @@ def _import_store(
         rows = directory.read_rows(stream, boundary.length, verify_digest=False)
         return import_trail(store, boundary.header, rows, layout.get_tool, replace=replace)
 
+  return list(_copy_ready(sorter, copy, jobs=jobs))
+
+
+def _copy_ready[Result](
+  sorter: TopologicalSorter[str], copy: Callable[[str], Result], *, jobs: int
+) -> Iterator[Result]:
   ready = deque(sorter.get_ready())
-  pending: dict[Future[ImportSealed], str] = {}
-  imported: list[ImportSealed] = []
+  pending: dict[Future[Result], str] = {}
   with ThreadPoolExecutor(max_workers=jobs) as executor:
     while sorter.is_active():
       while ready and len(pending) < jobs:
@@ -216,10 +235,9 @@ def _import_store(
       completed, _ = wait(pending, return_when=FIRST_COMPLETED)
       for future in completed:
         trail_id = pending.pop(future)
-        imported.append(future.result())
+        yield future.result()
         sorter.done(trail_id)
       ready.extend(sorter.get_ready())
-  return imported
 
 
 def check_layout(root: Path, trail_ids: Iterable[str] | None = None) -> list[Checked]:

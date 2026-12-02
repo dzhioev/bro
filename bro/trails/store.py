@@ -188,15 +188,20 @@ class TrailsStore(ABC):
   def export_snapshot(self, trail_id: str) -> AbstractContextManager[ExportSnapshot]:
     """Read a stored header and its counted row prefix for export."""
 
-  def collect_rows(self, trail_id: str, *, extent: int) -> list[Row]:
+  def collect_rows(self, trail_id: str, *, extent: int, tail_from: int | None = None) -> list[Row]:
     def fetch(after: int | None, limit: int) -> tuple[list[Row], int | None]:
       page = self.get_rows(trail_id, after=after, limit=limit)
       return page['rows'], page['last']
 
-    return _collect_windows(extent, fetch)
+    return _collect_windows(extent, fetch, tail_from=tail_from)
 
   def collect_messages(
-    self, trail_id: str, *, extent: int, types: Iterable[MessageType] | None = None
+    self,
+    trail_id: str,
+    *,
+    extent: int,
+    types: Iterable[MessageType] | None = None,
+    tail_from: int | None = None,
   ) -> list[Message]:
     selected = message_types(types)
 
@@ -204,7 +209,7 @@ class TrailsStore(ABC):
       page = self.get_messages(trail_id, types=selected, after=after, limit=limit)
       return page['messages'], page['last']
 
-    return _collect_windows(extent, fetch)
+    return _collect_windows(extent, fetch, tail_from=tail_from)
 
   @abstractmethod
   def close(self) -> None: ...
@@ -222,24 +227,38 @@ class TrailsStore(ABC):
 
 
 def _collect_windows[Item](
-  extent: int, fetch: Callable[[int | None, int], tuple[list[Item], int | None]]
+  extent: int,
+  fetch: Callable[[int | None, int], tuple[list[Item], int | None]],
+  *,
+  tail_from: int | None,
 ) -> list[Item]:
   require_ordinal(extent, 'extent')
 
-  def collect(start: int) -> list[Item]:
-    stop = min(start + ROW_PAGE_SIZE, extent)
+  def collect(start: int, stop: int, page_size: int) -> list[Item]:
     items: list[Item] = []
     while start < stop:
-      page, last = fetch(None if start == 0 else start - 1, stop - start)
-      if last is None or not start <= last < stop:
-        raise ValueError(f'page ended at {last}, expected a step from {start} to {stop - 1}')
+      limit = min(page_size, stop - start)
+      page, last = fetch(None if start == 0 else start - 1, limit)
+      if last is None or not start <= last < start + limit:
+        raise ValueError(
+          f'page ended at {last}, expected a step from {start} to {start + limit - 1}'
+        )
       items.extend(page)
       start = last + 1
     return items
 
+  if tail_from is not None:
+    require_ordinal(tail_from, 'tail start')
+    if tail_from > extent:
+      raise InvalidRequest('tail start is past the requested extent')
+    return collect(tail_from, extent, MAX_ROW_PAGE_SIZE)
+
+  def window(start: int) -> list[Item]:
+    return collect(start, min(start + ROW_PAGE_SIZE, extent), ROW_PAGE_SIZE)
+
   with ThreadPoolExecutor(max_workers=8) as executor:
     return [
-      item for window in executor.map(collect, range(0, extent, ROW_PAGE_SIZE)) for item in window
+      item for items in executor.map(window, range(0, extent, ROW_PAGE_SIZE)) for item in items
     ]
 
 

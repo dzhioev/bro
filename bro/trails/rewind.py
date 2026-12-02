@@ -4,7 +4,8 @@
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
+from itertools import islice
 from typing import Any, Optional
 
 import bro.base.args as base_args
@@ -18,12 +19,19 @@ from bro.trails.display import (
   DisplaySession,
   PresetName,
   RecordedAdapter,
-  RecordedSource,
   RetainedRenderer,
   StreamRenderer,
   preset,
 )
-from bro.trails.legacy.store import TrailsStore, TransientUnavailable, default_store
+from bro.trails.model import (
+  Header,
+  InvalidRequest,
+  PermissionDenied,
+  TrailNotFound,
+  TransientUnavailable,
+)
+from bro.trails.network import HTTPStatusError
+from bro.trails.store import TrailsStore, default_store
 
 __cli_name__ = 'rewind'
 
@@ -51,17 +59,26 @@ def _emit_document(text: str, args: dict[str, Any], configuration: DisplayConfig
     sys.stdout.write(text)
 
 
+def _limit(args: dict[str, Any]) -> int | None:
+  limit = args.get('limit')
+  if limit is not None and limit < 0:
+    raise base_args.CLIError('limit must be non-negative')
+  return limit
+
+
 def _command_list(client: TrailsStore, args: dict[str, Any]) -> int:
   adapter = RecordedAdapter(client)
   records = [
     adapter.trail_list_row(header)
-    for header in client.iter_trails(
-      harness=args.get('harness'),
-      bro=args.get('bro'),
-      forked_from=args.get('forked_from'),
-      since=args.get('since'),
-      until=args.get('until'),
-      max_items=args.get('limit'),
+    for header in islice(
+      client.iter_trails(
+        harness=args.get('harness'),
+        bro=args.get('bro'),
+        forked_from=args.get('forked_from'),
+        since=args.get('since'),
+        until=args.get('until'),
+      ),
+      _limit(args),
     )
   ]
   if len(records) == 0:
@@ -72,82 +89,43 @@ def _command_list(client: TrailsStore, args: dict[str, Any]) -> int:
   return 0
 
 
-def _follow_batches(
-  client: TrailsStore,
-  trail_id: str,
-  *,
-  iterator: Callable[[str, Optional[int]], Iterator[dict]],
-  cursor: Callable[[dict], int],
-  interval: float,
-  after: Optional[int] = None,
-  sleep: Callable[[float], None] = time.sleep,
-) -> Iterator[list[dict]]:
-  while True:
-    try:
-      rows = list(iterator(trail_id, after))
-      if len(rows) > 0:
-        after = cursor(rows[-1])
-        yield rows
-      if client.get_trail(trail_id).get('end') is not None:
-        drained = list(iterator(trail_id, after))
-        if len(drained) > 0:
-          yield drained
-        return
-    except TransientUnavailable as exception:
-      log.warning('trails store temporarily unavailable, retrying: %s', exception)
-    sleep(interval)
-
-
 def _stream_follow(
   client: TrailsStore,
   args: dict[str, Any],
   configuration: DisplayConfig,
   initial_records: Iterable[DisplayRecord],
-  after: int | None,
-  *,
-  iterator: Callable[[str, Optional[int]], Iterator[dict]],
-  cursor: Callable[[dict], int],
-  adapt_batch: Callable[[list[dict]], Iterable[DisplayRecord]],
+  header: Header,
+  read: Callable[[Header, int], Iterable[DisplayRecord]],
 ) -> int:
   renderer = StreamRenderer(sys.stdout)
+  trail_id = header['id']
+  cursor = header['extent']
   try:
     with DisplaySession(configuration, renderer) as session:
       session.consume(initial_records)
-      if renderer.consumer_closed:
-        return 0
-      for rows in _follow_batches(
-        client,
-        args['trail_id'],
-        iterator=iterator,
-        cursor=cursor,
-        interval=args['interval'],
-        after=after,
-      ):
-        session.consume(adapt_batch(rows))
-        if renderer.consumer_closed:
-          return 0
+      while not renderer.consumer_closed and header['end'] is None:
+        try:
+          latest = client.get_trail(trail_id)
+          if latest['extent'] < cursor:
+            raise base_args.CLIError(f'trail {trail_id} shrank while following it')
+          if latest['extent'] > cursor:
+            session.consume(list(read(latest, cursor)))
+            cursor = latest['extent']
+          header = latest
+          if renderer.consumer_closed or header['end'] is not None:
+            break
+        except TransientUnavailable as exception:
+          log.warning('trails store temporarily unavailable, retrying: %s', exception)
+        time.sleep(args['interval'])
   except KeyboardInterrupt:
     return 130
   return 0
 
 
-def _last_target_step_id(records: Iterable[DisplayRecord], trail_id: str) -> int | None:
-  return max(
-    (
-      record.source.step_id
-      for record in records
-      if isinstance(record.source, RecordedSource) and record.source.trail_id == trail_id
-    ),
-    default=None,
-  )
-
-
 def _command_show(client: TrailsStore, args: dict[str, Any]) -> int:
   adapter = RecordedAdapter(client)
-  trail_id = args['trail_id']
-  header = client.get_trail(trail_id)
+  header = client.get_trail(args['trail_id'])
   records = adapter.conversation_records(header)
-  after = _last_target_step_id(records, trail_id)
   configuration = _configuration(args, PresetName.REWIND_SHOW)
   if bool(args.get('follow', False)):
     return _stream_follow(
@@ -155,10 +133,10 @@ def _command_show(client: TrailsStore, args: dict[str, Any]) -> int:
       args,
       configuration,
       records,
-      after,
-      iterator=lambda selected_id, cursor: client.iter_messages(selected_id, after=cursor),
-      cursor=lambda message: message['source']['step_id'],
-      adapt_batch=lambda messages: adapter.message_records(trail_id, messages),
+      header,
+      lambda current, cursor: adapter.segment_records(
+        current, extent=current['extent'], tail_from=cursor
+      ),
     )
   _emit_document(_retained_document(records, configuration), args, configuration)
   return 0
@@ -166,27 +144,25 @@ def _command_show(client: TrailsStore, args: dict[str, Any]) -> int:
 
 def _command_steps(client: TrailsStore, args: dict[str, Any]) -> int:
   adapter = RecordedAdapter(client)
-  trail_id = args['trail_id']
-  header = client.get_trail(trail_id)
-  steps = client.collect_steps(trail_id, extent=header['extent'])
-  records: list[DisplayRecord] = [
-    adapter.trail_metadata(header),
-    *adapter.native_step_records(trail_id, steps),
-  ]
-  after = steps[-1]['step_id'] if len(steps) > 0 else None
+  header = client.get_trail(args['trail_id'])
+
+  def records() -> Iterable[DisplayRecord]:
+    yield adapter.trail_metadata(header)
+    yield from adapter.native_step_records(header, extent=header['extent'])
+
   configuration = _configuration(args, PresetName.REWIND_STEPS)
   if bool(args.get('follow', False)):
     return _stream_follow(
       client,
       args,
       configuration,
-      records,
-      after,
-      iterator=lambda selected_id, cursor: client.iter_steps(selected_id, after=cursor),
-      cursor=lambda step: step['step_id'],
-      adapt_batch=lambda batch: adapter.native_step_records(trail_id, batch),
+      records(),
+      header,
+      lambda current, cursor: adapter.native_step_records(
+        current, extent=current['extent'], tail_from=cursor
+      ),
     )
-  _emit_document(_retained_document(records, configuration), args, configuration)
+  _emit_document(_retained_document(records(), configuration), args, configuration)
   return 0
 
 
@@ -249,26 +225,28 @@ def _command_grep(client: TrailsStore, args: dict[str, Any]) -> int:
   has_context = before > 0 or after > 0
 
   trail_ids: list[str] = args.get('trails', [])
-  if len(trail_ids) > 0:
-    headers = [client.get_trail(trail_id) for trail_id in trail_ids]
-  else:
-    headers = list(client.iter_trails(harness=args.get('harness'), max_items=args.get('limit')))
+  if not trail_ids:
+    trail_ids = [
+      header['id']
+      for header in islice(client.iter_trails(harness=args.get('harness')), _limit(args))
+    ]
 
-  log.info('searching %d trails', len(headers))
+  log.info('searching %d trails', len(trail_ids))
   colors = Colors(should_color(args['color']))
   configuration = _configuration(args, PresetName.REWIND_GREP)
   groups: list[str] = []
   unrenderable_trails = 0
-  for header in headers:
+  for trail_id in trail_ids:
     adapter = RecordedAdapter(client)
     try:
+      header = client.get_trail(trail_id)
       rendered = _retained_document(adapter.conversation_records(header), configuration)
     except DisplayDataError as exception:
       # one trail's malformed data must not cost the whole sweep its results
       unrenderable_trails += 1
-      log.warning('skipping trail %s: %s', header['id'], exception)
+      log.warning('skipping trail %s: %s', trail_id, exception)
       continue
-    matches = _grep_lines(header['id'], rendered, regex, colors, before=before, after=after)
+    matches = _grep_lines(trail_id, rendered, regex, colors, before=before, after=after)
     if len(matches) > 0:
       groups.append('\n'.join(matches))
   if len(groups) > 0:
@@ -276,7 +254,7 @@ def _command_grep(client: TrailsStore, args: dict[str, Any]) -> int:
     _emit_document(separator.join(groups) + '\n', args, configuration)
     sys.stdout.flush()
   if unrenderable_trails > 0:
-    log.warning('%d of %d trails could not be rendered', unrenderable_trails, len(headers))
+    log.warning('%d of %d trails could not be rendered', unrenderable_trails, len(trail_ids))
   return 0 if len(groups) > 0 else 1
 
 
@@ -310,7 +288,7 @@ def _add_terminal_arguments(parser: base_args.Parser) -> None:
 
 
 def _add_view_arguments(parser: base_args.Parser) -> None:
-  parser.add_argument('trail_id', help='trail id (or a legacy claude session id)')
+  parser.add_argument('trail_id', help='trail id')
   parser.add_argument(
     '-f',
     '--follow',
@@ -390,8 +368,15 @@ def main(argv: list[str]) -> Optional[int]:
 
 
 def _dispatch(command: Callable[[TrailsStore, dict[str, Any]], int], args: dict[str, Any]) -> int:
-  with default_store() as client:
-    try:
+  try:
+    with default_store() as client:
       return command(client, args)
-    except DisplayDataError as exception:
-      raise base_args.CLIError(str(exception)) from exception
+  except (
+    DisplayDataError,
+    HTTPStatusError,
+    InvalidRequest,
+    PermissionDenied,
+    TrailNotFound,
+    TransientUnavailable,
+  ) as exception:
+    raise base_args.CLIError(str(exception)) from exception

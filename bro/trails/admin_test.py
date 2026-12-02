@@ -5,32 +5,20 @@ from threading import Event
 import pytest
 
 from bro.base import credentials
-from bro.base.args import CLIError
+from bro.base.args import CLIError, run_cli
 from bro.trails import transfer, wire
 from bro.trails.admin import main
 from bro.trails.contract_test_helper import start_request
-from bro.trails.legacy import model
-from bro.trails.legacy.local import LocalStore
-from bro.trails.legacy.model import StartRequest
-from bro.trails.legacy.store import PermissionDenied
-from bro.trails.local import LocalStore as RecordStore
+from bro.trails.local import LocalStore
+from bro.trails.model import Edge, PermissionDenied
 from bro.trails.network import NetworkStore
 from bro.trails.server.loopback_test_helper import serve_store
 
 
-def _start_trail(store: LocalStore, **overrides) -> str:
-  return store.start_trail(
-    StartRequest(
-      harness='bro',
-      bro='dev',
-      version='test',
-      interactive=False,
-      surface='ask',
-      native={'llm': {'type': 'echo', 'model': 'echo'}},
-      body={'records': [{'kind': 'system_prompt', 'body': 'prompt'}]},
-      **overrides,
-    )
-  )['id']
+def _start_trail(store: LocalStore, *, edge: Edge | None = None) -> str:
+  trail_id = store.start_trail(start_request(edge=edge))['id']
+  store.append_records(trail_id, 0, [f'record for {trail_id}'])
+  return trail_id
 
 
 @pytest.fixture
@@ -40,19 +28,10 @@ def store(tmp_path, monkeypatch):
   return local
 
 
-def test_migrate_reports_the_current_format(store, capsys):
-  trail_id = _start_trail(store)
-
-  code = main(['trails', 'migrate', trail_id])
-
-  assert code == 0
-  assert capsys.readouterr().out == (f'{trail_id}: format {model.TRAIL_FORMAT}, 0 rows migrated\n')
-
-
 def test_delete_takes_a_whole_lineage_whatever_order_it_is_named_in(store, capsys):
   root = _start_trail(store)
-  child = _start_trail(store, forked_from={'trail_id': root, 'step_id': 0})
-  grandchild = _start_trail(store, forked_from={'trail_id': child, 'step_id': 0})
+  child = _start_trail(store, edge={'trail_id': root, 'step': 0, 'kind': 'resume'})
+  grandchild = _start_trail(store, edge={'trail_id': child, 'step': 0, 'kind': 'resume'})
 
   code = main(['trails', 'delete', root, child, grandchild])
 
@@ -63,7 +42,7 @@ def test_delete_takes_a_whole_lineage_whatever_order_it_is_named_in(store, capsy
 
 def test_delete_reports_what_stayed_and_exits_nonzero(store, capsys):
   root = _start_trail(store)
-  _start_trail(store, forked_from={'trail_id': root, 'step_id': 0})
+  _start_trail(store, edge={'trail_id': root, 'step': 0, 'kind': 'resume'})
 
   code = main(['trails', 'delete', root, 'absent'])
 
@@ -86,19 +65,38 @@ def test_a_credential_without_the_admin_permission_stops_the_run(store, monkeypa
     main(['trails', 'delete', trail_id])
 
 
-def test_legacy_export_keeps_its_layout(store, capsys, tmp_path):
-  trail_id = _start_trail(store)
+@pytest.mark.parametrize('all_trails', [False, True])
+def test_export_writes_store_layout_and_includes_fork_ancestry(store, tmp_path, all_trails):
+  root = _start_trail(store)
+  child = _start_trail(store, edge={'trail_id': root, 'step': 0, 'kind': 'resume'})
+  independent = _start_trail(store)
   layout = tmp_path / 'layout'
 
-  assert main(['trails', 'export', '-o', str(layout), trail_id]) == 0
+  selection = ['--all'] if all_trails else [child]
+  assert main(['trails', 'export', '-o', str(layout), '--jobs', '2', *selection]) == 0
 
-  assert capsys.readouterr().out == f'{trail_id}: 1 steps\n'
-  assert LocalStore(layout).get_trail(trail_id) == store.get_trail(trail_id)
+  expected = [root, child, independent] if all_trails else [root, child]
+  assert transfer.check_layout(layout) == sorted(
+    [store.check(trail_id)[0] for trail_id in expected], key=lambda result: result['trail_id']
+  )
+  with LocalStore(tmp_path / 'imported') as imported:
+    transfer.import_layout(layout, imported, jobs=2)
+    assert imported.get_trail(child).get('forked_from') == {
+      'trail_id': root,
+      'step': 0,
+      'kind': 'resume',
+    }
+
+
+@pytest.mark.parametrize('selection', [[], ['--all', 'trail']])
+def test_export_requires_one_selection_mode(store, tmp_path, selection):
+  with pytest.raises(CLIError, match='specify trail ids or --all'):
+    main(['trails', 'export', '-o', str(tmp_path / 'layout'), *selection])
 
 
 @pytest.fixture
 def service(tmp_path):
-  destination = RecordStore(tmp_path / 'destination')
+  destination = LocalStore(tmp_path / 'destination')
   with serve_store(destination) as url:
     secrets = tmp_path / 'creds'
     secrets.mkdir()
@@ -110,7 +108,7 @@ def service(tmp_path):
 
 
 def _export(root, output, *trails):
-  with RecordStore(root) as source:
+  with LocalStore(root) as source:
     for request, record in trails:
       source.start_trail(request)
       source.append_records(request['id'], 0, [record])
@@ -130,6 +128,30 @@ def test_import_and_check_need_admin_but_not_read_or_write(tmp_path, service, ca
   assert main(['trails', 'check', '--against', str(layout)]) == 0
   assert capsys.readouterr().out.endswith('1 trails checked\n')
   assert destination.get_row(request['id'], 0)['record'] == 'original'
+
+
+@pytest.mark.parametrize(
+  ('damaged_file', 'diagnostic'),
+  [('layout', 'invalid layout.json'), ('rows', 'committed rows end before the byte boundary')],
+)
+def test_import_reports_damaged_input_without_a_traceback(
+  tmp_path, service, capsys, damaged_file, diagnostic
+):
+  del service
+  layout = tmp_path / 'layout'
+  request = start_request()
+  _export(tmp_path / 'source', layout, (request, 'original'))
+  damaged = (
+    layout / 'layout.json'
+    if damaged_file == 'layout'
+    else layout / 'trails' / request['id'] / 'rows.jsonl'
+  )
+  damaged.write_bytes(b'{')
+
+  assert run_cli('bro.trails.admin', ['trails', 'import', str(layout)]) == 1
+  output = capsys.readouterr()
+  assert output.out == ''
+  assert diagnostic in output.err and 'Traceback' not in output.err
 
 
 def test_check_compares_digests_and_both_id_sets(tmp_path, service, capsys):
@@ -221,7 +243,7 @@ def test_import_bounds_serialized_append_bodies_but_sends_a_larger_record_alone(
   trail_id = request['id']
   records = ['é', '\n', 'longer', 'longest', 'x' * 60, 'last']
   layout = tmp_path / 'layout'
-  with RecordStore(tmp_path / 'source') as source:
+  with LocalStore(tmp_path / 'source') as source:
     source.start_trail(request)
     source.append_records(trail_id, 0, records)
     transfer.export_trails(source, None, layout)
