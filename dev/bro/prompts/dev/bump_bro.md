@@ -97,7 +97,7 @@ Classify each changed file by how the repository reaches it:
   and the operations registry (`bro/oops/targets.py`).
   Hold the repository's `.bro/config.toml`, `pyproject.toml`, entry points, registry module, and credential material shapes against the new schema.
 - **Copied files** — a file the repository holds as a copy of a packaged pattern rather than reading it from the wheel (a CodeBuild buildspec, a workflow, a Dockerfile fragment).
-- **Inherited prompts and spells** — `bro/prompts/**`, `bros/*/spells/*.md`, and the system prompts of the personas the repository's bros derive from.
+- **Inherited prompts and spells** — `bro/prompts/**`, `bro/dev/spells/*.md`, `bros/*/spells/*.md`, and the system prompts of the personas the repository's bros derive from.
   A changed instruction a persona inherits may now contradict or duplicate the repository's own prompt text and repository instructions;
   read the diff against them.
 - **Everything else** — internal Python and the framework's own tests and docs, which the repository's gate covers where it imports them.
