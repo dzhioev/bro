@@ -94,14 +94,14 @@ def test_read_only_index_repair_is_served_but_not_saved(
   store.append_records(trail, 0, ['first'])
   original = store.get_trail(trail)['index']
   projection.revision += 1
-  replace_json = directory.replace_json
+  replace_bytes = directory.replace_bytes
 
-  def reject_index(path: Path, value: object) -> None:
+  def reject_index(path: Path, data: bytes) -> None:
     if path.name == 'index.json':
       raise OSError(errno.EROFS, 'read-only filesystem')
-    replace_json(path, value)
+    replace_bytes(path, data)
 
-  monkeypatch.setattr(directory, 'replace_json', reject_index)
+  monkeypatch.setattr(directory, 'replace_bytes', reject_index)
   assert store.get_trail(trail)['index'] != original
   assert store.get_messages(trail)['messages'][0].get('content') == 'first'
   assert store.list_trails()['trails'][0]['index'] == original
