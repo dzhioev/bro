@@ -33,6 +33,7 @@ from bro.trails.model import (
   TrailHasForks,
   TrailNotFound,
   TransientUnavailable,
+  json_bytes,
   make_end,
   serve_header,
   timestamp,
@@ -85,7 +86,7 @@ class _Index:
   entries: list[RowEntry]
 
   def write(self, path: Path) -> None:
-    directory.replace_json(path / 'index.json', {**self.stamp, 'rows': self.entries})
+    directory.replace_bytes(path / 'index.json', json_bytes({**self.stamp, 'rows': self.entries}))
 
 
 def _read_index(descriptor: int) -> tuple[dict, list] | None:

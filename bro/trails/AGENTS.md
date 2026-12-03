@@ -18,6 +18,7 @@ the `trails` credential selects its concrete backend, and a process without that
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
+  The local index file preserves the fold's key order in its summary and row entries.
 - `transfer.py` exports committed prefixes without their indexes and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
@@ -264,6 +265,7 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 - `server/v2.py` serves the record-scheme store under `/v2` when the app is given that store.
   Long operations stream heartbeats and end with one result or error object.
+  Responses preserve key order, including in projected arguments, tool-result content, attachments and usage.
 - `network.py` implements the `service` backend over `/v2`.
   See `NetworkStore.export_snapshot` for the consistency of an export over separate header and row requests.
 
