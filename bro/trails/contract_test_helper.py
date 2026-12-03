@@ -32,7 +32,7 @@ from bro.trails.model import (
   tools_sha256,
   trail_sha256,
 )
-from bro.trails.projectors import Projector, count_kind, message
+from bro.trails.projectors import Projector, count_kind, message, registry
 from bro.trails.store import TrailsStore
 from bro.trails.transfer import export_trails, exported_header, import_layout
 
@@ -230,6 +230,93 @@ class StoreContract:
           'digest': trail_sha256(record_sha256(record) for record in records),
         }
       ]
+
+  def test_import_preserves_native_message_and_usage_key_order(
+    self,
+    stores: StoreFactory,
+    projection: Projection,
+    clock: Clock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+  ) -> None:
+    monkeypatch.setattr(projection, 'get', registry.get)
+    request = start_request()
+    request['record'] = {'format': 'bro', 'version': 2, 'id': 'record'}
+    request['run']['harness'] = 'bro'
+    trail = request['id']
+    at = timestamp(clock.now)
+    arguments = {'target': 'notes.md', 'dry_run': True, 'timeout_seconds': 5}
+    usage = {'output_tokens': 3, 'input_tokens': 12}
+    content = {'type': 'text', 'text': 'notes'}
+    records = [
+      json.dumps(
+        {
+          'kind': 'llm_call',
+          'at': at,
+          'wire': 'responses',
+          'body': {
+            'response': {
+              'model': 'fixture-model',
+              'status': 'completed',
+              'usage': usage,
+              'output': [
+                {
+                  'type': 'function_call',
+                  'name': 'read',
+                  'call_id': 'call_1',
+                  'arguments': json.dumps(arguments),
+                }
+              ],
+            }
+          },
+        }
+      ),
+      json.dumps(
+        {
+          'kind': 'tool_result',
+          'at': at,
+          'tool_name': 'read',
+          'call_id': 'call_1',
+          'is_error': False,
+          'body': [content],
+        }
+      ),
+    ]
+    exported = tmp_path / 'order-export'
+    with LocalStore(tmp_path / 'order-source', clock=clock) as source:
+      source.start_trail(request)
+      source.append_records(trail, 0, records)
+      export_trails(source, [trail], exported)
+    with stores('order-destination') as destination:
+      assert import_layout(exported, destination) == [{'trail_id': trail, 'extent': len(records)}]
+      call_usage, call, result = destination.get_messages(trail)['messages']
+      assert call_usage['type'] == 'llm_call' and 'usage' in call_usage
+      assert list(call_usage['usage'].items()) == list(usage.items())
+      assert call['type'] == 'tool_call' and 'arguments' in call
+      assert list(call['arguments'].items()) == list(arguments.items())
+      assert result['type'] == 'tool_result' and 'content' in result
+      [block] = result['content']
+      assert list(block.items()) == list(content.items())
+      index = destination.get_trail(trail)['index']
+      assert index is not None
+      assert list(index['usage']['fixture-model'].items()) == list(usage.items())
+
+  def test_claude_attachment_keeps_recorded_key_order(
+    self, stores: StoreFactory, projection: Projection, monkeypatch: pytest.MonkeyPatch
+  ) -> None:
+    monkeypatch.setattr(projection, 'get', registry.get)
+    request = start_request()
+    request['record'] = {'format': 'claude', 'version': 1, 'id': 'record'}
+    request['run']['harness'] = 'claude'
+    trail = request['id']
+    content = {'path': 'notes.md', 'content': 'notes'}
+    record = json.dumps({'type': 'attachment', 'attachment': {'type': 'file', **content}})
+    with stores('store') as store:
+      store.start_trail(request)
+      store.append_records(trail, 0, [record])
+      [attachment] = store.get_messages(trail)['messages']
+      assert attachment['type'] == 'notification' and 'content' in attachment
+      assert list(attachment['content'].items()) == list(content.items())
 
   def test_liveness_and_end(self, stores: StoreFactory, clock: Clock) -> None:
     request = start_request()

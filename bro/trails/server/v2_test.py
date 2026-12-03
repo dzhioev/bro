@@ -11,7 +11,7 @@ import pytest
 from aiohttp import web
 
 from bro.base import retry
-from bro.trails.contract_test_helper import start_request
+from bro.trails.contract_test_helper import Projection, start_request
 from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.local import LocalStore
 from bro.trails.model import (
@@ -271,6 +271,14 @@ def test_heartbeat_is_readable_before_an_operation_can_finish(
       closing = json.loads(heartbeat + rest)
       assert closing['error']['status'] == 409
       assert closing['error']['body']['forks'] == [fork]
+
+
+def test_long_route_preserves_result_key_order(tmp_path) -> None:
+  store = LocalStore(tmp_path, projector_for=Projection().get)
+  trail_id = store.start_trail(start_request())['id']
+  expected = store.reindex(trail_id)
+  with serve_store(store) as url, NetworkStore(url, 'admin') as client:
+    assert list(client.reindex(trail_id).items()) == list(expected.items())
 
 
 def test_client_reads_refusal_after_first_heartbeat(tmp_path, monkeypatch) -> None:
