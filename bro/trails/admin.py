@@ -49,9 +49,9 @@ def _command_snapshot(client: TrailsStore, args: dict[str, Any]) -> int:
   return 0
 
 
-def _command_convert(directory: Path, output: Path) -> int:
+def _command_convert(directory: Path, output: Path, *, jobs: int) -> int:
   try:
-    report = conversion.convert(directory, output)
+    report = conversion.convert(directory, output, jobs=jobs)
   except (InvalidRequestV2, OSError) as error:
     raise base_args.CLIError(f'the conversion failed: {error}') from error
   if not report.ok:
@@ -227,6 +227,7 @@ def main(argv: list[str]) -> Optional[int]:
   convert_parser.add_argument(
     '-o', '--output', type=Path, required=True, help='conversion output directory'
   )
+  convert_parser.add_argument('--jobs', type=int, default=1, help='number of conversion workers')
   convert_parser.set_handler(_command_convert)
 
   import_parser = subparsers.add_parser('import', help='import a store directory over /v2')

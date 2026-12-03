@@ -1,11 +1,15 @@
 """Convert a legacy snapshot into a record-scheme store and migration report."""
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
@@ -120,6 +124,12 @@ class Report:
       'blocking': self.blocking,
       'notes': self.notes,
     }
+
+  def extend(self, other: 'Report') -> None:
+    for category, findings in other.blocking.items():
+      self.blocking[category].extend(findings)
+    for category, findings in other.notes.items():
+      self.notes[category].extend(findings)
 
   def fill(self, trail_id: str, rule: str, **fields: Any) -> None:
     self.notes['fills'].append({'trail_id': trail_id, 'rule': rule, **fields})
@@ -372,6 +382,20 @@ def _edge_kind(source: Source, parent: Source | None) -> tuple[str, str]:
   return 'trail', 'native_other_workspace'
 
 
+def _header_time(value: str, name: str, trail_id: str, report: Report) -> str:
+  fraction_and_zone = r'\.[0-9]{3}Z' if name == 'started_at' else r'(?:\.[0-9]{6})?\+00:00'
+  if not isinstance(value, str) or not re.fullmatch(
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' + fraction_and_zone, value
+  ):
+    return value
+  try:
+    normalised = timestamp(datetime.fromisoformat(value))
+  except ValueError as error:
+    raise InvalidRequest(f'invalid {name} timestamp') from error
+  report.fill(trail_id, 'legacy_header_time', field=name, before=value, after=normalised)
+  return normalised
+
+
 def _ending(header: dict, report: Report) -> dict | None:
   value = header.get('end')
   if value is None:
@@ -389,7 +413,8 @@ def _ending(header: dict, report: Report) -> dict | None:
   if reason in ('raised', 'error') and detail in (None, ''):
     detail = 'no detail recorded'
     report.fill(header['id'], 'end_detail')
-  return dict(make_end(end['at'], reason, detail))
+  at = _header_time(end['at'], 'end.at', header['id'], report)
+  return dict(make_end(at, reason, detail))
 
 
 def _converted_header(
@@ -432,8 +457,8 @@ def _converted_header(
     'schema': SCHEMA,
     'record': _record(harness, record_id),
     'run': run,
-    'started_at': header['started_at'],
-    'last_alive_at': header['last_alive_at'],
+    'started_at': _header_time(header['started_at'], 'started_at', trail_id, report),
+    'last_alive_at': _header_time(header['last_alive_at'], 'last_alive_at', trail_id, report),
     'end': _ending(header, report),
     'extent': source.extent,
     'tools': list(converted.tools),
@@ -579,8 +604,90 @@ def _check_edges(sources: dict[str, Source], converted_ids: set[str], report: Re
     report.blocking['edges'].append({'reason': str(error)})
 
 
+@dataclass(frozen=True)
+class ConversionInputs:
+  trails: Path
+  output: Path
+  inventory: set[str]
+  sources: dict[str, Source]
+  calls: dict[tuple[str, int, int], str]
+  older_recorder_cutoff: str
+
+
+@dataclass
+class TrailResult:
+  report: Report
+  converted: bool = False
+  start_sha256: str | None = None
+  pending: PendingPointer | None = None
+
+
+def _get_tool(trails: Path, digest: str) -> list:
+  tools = json.loads((trails / 'tools' / f'{digest}.json').read_bytes())
+  if not isinstance(tools, list):
+    raise InvalidRequest(f'tool blob {digest} must be a list')
+  return tools
+
+
+def _convert_trail(inputs: ConversionInputs, trail_id: str) -> TrailResult:
+  source = inputs.sources[trail_id]
+  report = Report()
+  transition = TransitionFile(starts={}, pointers={})
+  try:
+    header = _read_header(inputs.trails, trail_id)
+    converted = ConvertedTrail()
+    with TemporaryFile(dir=inputs.output) as spool:
+      length = directory.write_rows(
+        spool, _convert_rows(inputs.trails, header, source, converted, report)
+      )
+      summon = _summoned_by(header)
+      pointer = (
+        None
+        if summon is None
+        else _convert_pointer(
+          trail_id, summon, inputs.inventory, inputs.sources, inputs.calls, transition, report
+        )
+      )
+      stored = _converted_header(header, source, inputs.sources, converted, pointer, report)
+      # Load and validate all tools before begin_import publishes the header.
+      tools = {digest: _get_tool(inputs.trails, digest) for digest in stored['tools']}
+      for digest, tool_list in tools.items():
+        if tools_sha256(tool_list) != digest:
+          raise InvalidRequest(f'tool list does not match digest {digest}')
+      spool.seek(0)
+      # Rebuilding an index per import chunk is quadratic and exports do not carry one.
+      with LocalStore(
+        inputs.output / 'store', allow_external_parents=True, projector_for=lambda _: None
+      ) as store:
+        transfer.import_trail(store, stored, directory.read_rows(spool, length), tools.__getitem__)
+  except RefusedRow as error:
+    report.refuse(trail_id, error, step=error.step)
+    return TrailResult(report)
+  except _REFUSALS as error:
+    report.refuse(trail_id, error)
+    return TrailResult(report)
+
+  if 'start_sha256' not in header and stored['last_alive_at'] >= inputs.older_recorder_cutoff:
+    report.notes['older_recorders'].append(
+      {'trail_id': trail_id, 'host': source.host, 'workspace': source.workspace}
+    )
+  return TrailResult(report, True, header.get('start_sha256'), transition['pointers'].get(trail_id))
+
+
+_worker_inputs: ConversionInputs
+
+
+def _init_worker(inputs: ConversionInputs) -> None:
+  global _worker_inputs
+  _worker_inputs = inputs
+
+
+def _convert_in_worker(trail_id: str) -> TrailResult:
+  return _convert_trail(_worker_inputs, trail_id)
+
+
 def _convert_locked(
-  snapshot: Path, output: Path, store: LocalStore, report: Report, transition: TransitionFile
+  snapshot: Path, output: Path, report: Report, transition: TransitionFile, *, jobs: int
 ) -> None:
   try:
     ids = _inventory(snapshot)
@@ -589,60 +696,46 @@ def _convert_locked(
   except _REFUSALS as error:
     report.blocking['inventory'].append({'reason': _reason(error)})
     return
-  inventory = set(ids)
   trails = snapshot / 'trails'
   sources, targets = _read_sources(trails, ids, report)
   calls = _summon_calls(trails, sources, targets)
-
-  def get_tool(digest: str) -> list:
-    tools = json.loads((trails / 'tools' / f'{digest}.json').read_bytes())
-    if not isinstance(tools, list):
-      raise InvalidRequest(f'tool blob {digest} must be a list')
-    return tools
+  inputs = ConversionInputs(trails, output, set(ids), sources, calls, cutoff)
 
   converted_ids: set[str] = set()
-  for trail_id, source in sources.items():
-    try:
-      header = _read_header(trails, trail_id)
-      converted = ConvertedTrail()
-      with TemporaryFile(dir=output) as spool:
-        length = directory.write_rows(
-          spool, _convert_rows(trails, header, source, converted, report)
+  with ExitStack() as stack:
+    results: Iterator[TrailResult]
+    if jobs == 1 or len(sources) < 2:
+      results = map(partial(_convert_trail, inputs), sources)
+    else:
+      executor = stack.enter_context(
+        ProcessPoolExecutor(
+          max_workers=min(jobs, len(sources)),
+          mp_context=get_context('spawn'),
+          initializer=_init_worker,
+          initargs=(inputs,),
         )
-        summon = _summoned_by(header)
-        pointer = (
-          None
-          if summon is None
-          else _convert_pointer(trail_id, summon, inventory, sources, calls, transition, report)
-        )
-        stored = _converted_header(header, source, sources, converted, pointer, report)
-        # Load and validate all tools before begin_import publishes the header.
-        tools = {digest: get_tool(digest) for digest in stored['tools']}
-        for digest, tool_list in tools.items():
-          if tools_sha256(tool_list) != digest:
-            raise InvalidRequest(f'tool list does not match digest {digest}')
-        spool.seek(0)
-        transfer.import_trail(store, stored, directory.read_rows(spool, length), tools.__getitem__)
-    except RefusedRow as error:
-      report.refuse(trail_id, error, step=error.step)
-      continue
-    except _REFUSALS as error:
-      report.refuse(trail_id, error)
-      transition['pointers'].pop(trail_id, None)
-      continue
-    converted_ids.add(trail_id)
-    if 'start_sha256' in header:
-      transition['starts'][trail_id] = header['start_sha256']
-    elif stored['last_alive_at'] >= cutoff:
-      report.notes['older_recorders'].append(
-        {'trail_id': trail_id, 'host': source.host, 'workspace': source.workspace}
       )
+      longest_first = sorted(sources, key=lambda trail_id: -sources[trail_id].extent)
+      futures = {
+        trail_id: executor.submit(_convert_in_worker, trail_id) for trail_id in longest_first
+      }
+      results = (futures[trail_id].result() for trail_id in sources)
+    for trail_id, result in zip(sources, results, strict=True):
+      report.extend(result.report)
+      if result.converted:
+        converted_ids.add(trail_id)
+        if result.start_sha256 is not None:
+          transition['starts'][trail_id] = result.start_sha256
+        if result.pending is not None:
+          transition['pointers'][trail_id] = result.pending
 
   report.converted_count = len(converted_ids)
   _check_edges(sources, converted_ids, report)
 
 
-def convert(snapshot: Path, output: Path) -> Report:
+def convert(snapshot: Path, output: Path, *, jobs: int = 1) -> Report:
+  if jobs < 1:
+    raise InvalidRequest('jobs must be positive')
   if output.resolve().is_relative_to(snapshot.resolve()):
     raise InvalidRequest('conversion destination must be outside the snapshot')
   output.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -650,17 +743,14 @@ def convert(snapshot: Path, output: Path) -> Report:
     raise InvalidRequest(f'conversion destination must be empty: {output}')
   report = Report()
   transition = TransitionFile(starts={}, pointers={})
-  # Store directories do not need an index; rebuilding it per import chunk is quadratic.
-  with LocalStore(
-    output / 'store', allow_external_parents=True, projector_for=lambda _: None
-  ) as store:
-    with ExitStack() as stack:
-      try:
-        stack.enter_context(legacy_snapshot.locked(snapshot, exclusive=False))
-      except (FileNotFoundError, NotADirectoryError):
-        report.blocking['inventory'].append({'reason': 'snapshot directory does not exist'})
-      else:
-        _convert_locked(snapshot, output, store, report, transition)
+  directory.StoreDirectory(output / 'store', create=True)
+  with ExitStack() as stack:
+    try:
+      stack.enter_context(legacy_snapshot.locked(snapshot, exclusive=False))
+    except (FileNotFoundError, NotADirectoryError):
+      report.blocking['inventory'].append({'reason': 'snapshot directory does not exist'})
+    else:
+      _convert_locked(snapshot, output, report, transition, jobs=jobs)
   (output / 'transition.json').write_bytes(transition_file.encode(transition))
   directory.replace_json(output / 'report.json', report.document())
   return report
