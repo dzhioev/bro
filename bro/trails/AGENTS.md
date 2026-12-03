@@ -112,7 +112,7 @@ review the conversion report and resolve unexplained differences before the wind
 During the window:
 
 1. Run `trails freeze` and confirm `trails transition` reports the store frozen and serving legacy.
-2. Run `trails snapshot --all -o A` and `trails convert A -o B`.
+2. Run `trails snapshot --all --jobs N -o A` and `trails convert --jobs N A -o B`.
    Take the snapshot during the freeze even if `A` already holds a rehearsal copy.
    Stop if conversion fails; keep the snapshot unchanged for verification and repairs.
 3. Run `trails check` and confirm it finds no trails, then run `trails import B/store`.
@@ -335,9 +335,12 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   equal headers do not prove equal rows.
   Reruns reuse content-addressed tool blobs and prune trails absent from the new inventory.
   A successful run publishes `snapshot.json` with the inventory capture time and then `inventory.json`, a sorted JSON array of trail ids.
-- `trails convert DIR -o OUT` reads a completed legacy snapshot without contacting the service.
+- `trails convert [--jobs N] DIR -o OUT` reads a completed legacy snapshot without contacting the service.
+  The number of workers does not change the output bytes.
   Run it with an empty destination outside the snapshot, where it writes `store/`, `report.json` and `transition.json`.
   A conversion holds a shared snapshot lock so a snapshot refresh cannot replace its inputs between passes.
+  The converter accepts legacy millisecond UTC starts and legacy `+00:00` end and liveness times with six or no fractional digits.
+  It reports each normalization to the record scheme's UTC timestamp format as a fill.
   `report.json` separates blocking findings from legacy fills and other differences that do not stop the move;
   the command returns nonzero after writing the report if a blocking check failed.
   Rerun `snapshot` before converting a copy that lacks capture metadata.
