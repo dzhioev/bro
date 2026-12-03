@@ -27,10 +27,14 @@ from bro.trails.store import require_trail_id
 
 
 def replace_json(path: Path, value: object) -> None:
+  replace_bytes(path, canonical_json_bytes(value))
+
+
+def replace_bytes(path: Path, data: bytes) -> None:
   with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
     temporary = Path(stream.name)
     with _remove_temporary(temporary):
-      stream.write(canonical_json_bytes(value))
+      stream.write(data)
       sync(stream.file)
       stream.close()
       temporary.replace(path)

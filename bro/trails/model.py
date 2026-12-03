@@ -196,14 +196,14 @@ def is_sha256(value: object) -> bool:
   return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
-def canonical_json_bytes(value: Any) -> bytes:
-  return _json_bytes(value, sort_keys=True)
-
-
-def _json_bytes(value: Any, *, sort_keys: bool) -> bytes:
+def json_bytes(value: Any, *, sort_keys: bool = False) -> bytes:
   return json.dumps(
     value, ensure_ascii=False, sort_keys=sort_keys, separators=(',', ':'), allow_nan=False
   ).encode('utf-8')
+
+
+def canonical_json_bytes(value: Any) -> bytes:
+  return json_bytes(value, sort_keys=True)
 
 
 def record_sha256(record: str) -> str:
@@ -355,7 +355,7 @@ def _ordinal(value: object) -> bool:
 def request_json_bytes(value: Any, name: str, *, sort_keys: bool = False) -> bytes:
   try:
     _validate_json_value(value)
-    return _json_bytes(value, sort_keys=sort_keys)
+    return json_bytes(value, sort_keys=sort_keys)
   except (TypeError, ValueError, RecursionError) as error:
     raise InvalidRequest(f'{name} must be utf-8 json') from error
 

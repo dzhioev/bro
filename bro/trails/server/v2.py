@@ -18,7 +18,7 @@ from bro.trails import importing, transition_file, wire
 from bro.trails.model import (
   InvalidRequest,
   TransientUnavailable,
-  canonical_json_bytes,
+  json_bytes,
   validate_exported_header,
   validate_start,
 )
@@ -158,7 +158,7 @@ def _compresses(request: web.Request, size: int) -> bool:
 async def _json_response(
   request: web.Request, result: object, *, status: int = 200
 ) -> web.Response:
-  body = await asyncio.to_thread(canonical_json_bytes, result)
+  body = await asyncio.to_thread(json_bytes, result)
   return await _encoded_response(request, body, status=status)
 
 
@@ -192,7 +192,7 @@ async def _answer[Result](
 
 def _closing(operation: Callable[[], object]) -> bytes:
   try:
-    return canonical_json_bytes({'result': operation()})
+    return json_bytes({'result': operation()})
   except Exception as error:
     return _closing_error(error)
 
@@ -202,7 +202,7 @@ def _closing_error(error: Exception) -> bytes:
   if reply is None:
     log.exception('trails operation failed')
     reply = {'status': 500, 'body': {'error': 'internal server error'}}
-  return canonical_json_bytes({'error': reply})
+  return json_bytes({'error': reply})
 
 
 async def _long_answer(
