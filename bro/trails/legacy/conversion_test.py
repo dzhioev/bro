@@ -7,6 +7,7 @@ from shutil import copytree
 
 import pytest
 
+from bro.base.args import CLIError
 from bro.llm import wires
 from bro.trails import admin, projectors, transition_file
 from bro.trails.directory import open_directory
@@ -177,6 +178,8 @@ def test_conversion_preserves_records_and_produces_a_repeatable_store(tmp_path, 
     'claude-source',
     [_CLAUDE_TITLE, '{ "type":"user", "message":{"content":"Ask"} }'],
     harness='claude',
+    started_at='2026-11-28T07:59:59.321Z',
+    last_alive_at='2026-11-28T08:00:01.123456+00:00',
     native={
       'segment': 'transcript',
       'cw_command': 'cw run',
@@ -198,6 +201,8 @@ def test_conversion_preserves_records_and_produces_a_repeatable_store(tmp_path, 
     [],
     harness='claude',
     native={'segment': 'new-transcript'},
+    last_alive_at='2026-11-28T08:00:00+00:00',
+    end={'at': '2026-11-28T08:00:02+00:00', 'reason': 'ok'},
     forked_from={'trail_id': 'claude-source', 'step_id': 1},
   )
   snapshot.trail(
@@ -252,10 +257,26 @@ def test_conversion_preserves_records_and_produces_a_repeatable_store(tmp_path, 
   assert {'trail_id': 'worker-source', 'rule': 'native_record_id'} in notes['fills']
   assert {'trail_id': 'worker-source', 'rule': 'session_at', 'step': 0} in notes['fills']
 
+  assert {
+    (entry['trail_id'], entry['field'], entry['before'], entry['after'])
+    for entry in notes['fills']
+    if entry['rule'] == 'legacy_header_time'
+  } == {
+    ('claude-source', 'started_at', '2026-11-28T07:59:59.321Z', '2026-11-28T07:59:59.321000Z'),
+    (
+      'claude-source',
+      'last_alive_at',
+      '2026-11-28T08:00:01.123456+00:00',
+      '2026-11-28T08:00:01.123456Z',
+    ),
+    ('claude-other', 'last_alive_at', '2026-11-28T08:00:00+00:00', _AT),
+    ('claude-other', 'end.at', '2026-11-28T08:00:02+00:00', '2026-11-28T08:00:02.000000Z'),
+  }
+
   again = tmp_path / 'again'
   copy = copytree(snapshot.path, tmp_path / 'copied-snapshot')
   (copy / 'inventory.json').touch()
-  assert admin.main(['trails', 'convert', str(copy), '-o', str(again)]) == 0
+  assert admin.main(['trails', 'convert', '--jobs', '3', str(copy), '-o', str(again)]) == 0
   assert _files(output) == _files(again)
   raw = (output / 'transition.json').read_bytes()
   assert transition_file.decode(raw) == {'starts': {'worker-source': start_digest}, 'pointers': {}}
@@ -304,6 +325,57 @@ def test_conversion_preserves_records_and_produces_a_repeatable_store(tmp_path, 
     ]:
       with store.export_snapshot(trail_id) as (header, _):
         assert 'forked_from' in header and header['forked_from']['kind'] == kind
+
+
+@pytest.mark.parametrize(
+  'header',
+  [
+    {'started_at': '2026-11-28T08:00:00.12Z'},
+    {'started_at': '2026-02-30T08:00:00.123Z'},
+    {'started_at': '2026-11-28T08:00:00+00:00'},
+    {'last_alive_at': '2026-11-28T08:00:00.123Z'},
+    {'last_alive_at': '2026-11-28T09:00:00.123456+01:00'},
+    {'last_alive_at': '2026-11-28T08:00:00.123+00:00'},
+    {'end': {'at': '2026-11-28T08:00:00Z', 'reason': 'ok'}},
+    {'end': {'at': '2026-11-28T08:00:00.123Z', 'reason': 'ok'}},
+  ],
+)
+def test_conversion_refuses_unrecognised_header_times(tmp_path, header):
+  snapshot = Snapshot(tmp_path / 'snapshot')
+  snapshot.trail('source', [_CLAUDE_TITLE], harness='claude', native={'segment': 'log'}, **header)
+
+  status, report = snapshot.run(tmp_path / 'output')
+
+  assert status == 1 and report['converted_count'] == 0
+  [refusal] = report['blocking']['every_trail_converted']
+  assert refusal['trail_id'] == 'source' and 'timestamp' in refusal['reason']
+  assert not any(entry['rule'] == 'legacy_header_time' for entry in report['notes']['fills'])
+
+
+def test_parallel_conversion_reports_refusals_without_stopping_other_trails(tmp_path):
+  snapshot = Snapshot(tmp_path / 'snapshot')
+  snapshot.trail('a-empty', [_PROMPT])
+  snapshot.write_rows('a-empty', [])
+  snapshot.trail('b-mixed', [_line(_PROMPT), {'kind': 'user_input', 'body': 'hello'}])
+  snapshot.trail('c-ok', [_PROMPT])
+  serial, parallel = tmp_path / 'serial', tmp_path / 'parallel'
+  status, report = snapshot.run(serial)
+  assert status == 1 and report['converted_count'] == 1
+  assert [
+    (entry['trail_id'], entry['step']) for entry in report['blocking']['every_trail_converted']
+  ] == [('a-empty', 0), ('b-mixed', 1)]
+
+  assert (
+    admin.main(['trails', 'convert', '--jobs', '2', str(snapshot.path), '-o', str(parallel)]) == 1
+  )
+  assert _files(parallel) == _files(serial)
+
+
+def test_conversion_refuses_nonpositive_jobs_before_creating_output(tmp_path):
+  output = tmp_path / 'output'
+  with pytest.raises(CLIError, match='jobs must be positive'):
+    admin.main(['trails', 'convert', '--jobs', '0', str(tmp_path / 'snapshot'), '-o', str(output)])
+  assert not output.exists()
 
 
 def test_only_a_missing_summoner_row_goes_to_the_transition_file(tmp_path):

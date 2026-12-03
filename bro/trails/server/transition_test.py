@@ -1137,6 +1137,97 @@ def test_move_preserves_recorders_and_projects_converted_trails(
   assert reader.get_messages(parent_id)['messages'][-1].get('content') == 'queued during the freeze'
 
 
+def test_move_normalises_legacy_header_times_in_parallel(moving_store, tmp_path):
+  legacy, reader = moving_store
+  parent, microseconds, seconds, child = [lulid() for _ in range(4)]
+  instant = '2026-06-01T10:59:04.000000Z'
+  cases = {
+    parent: {'started_at': ('2026-06-01T10:59:04.000Z', instant)},
+    microseconds: {
+      'last_alive_at': ('2026-06-01T10:59:05.123456+00:00', '2026-06-01T10:59:05.123456Z'),
+      'end.at': ('2026-06-01T10:59:06.654321+00:00', '2026-06-01T10:59:06.654321Z'),
+    },
+    seconds: {
+      'last_alive_at': ('2026-06-01T10:59:05+00:00', '2026-06-01T10:59:05.000000Z'),
+      'end.at': ('2026-06-01T10:59:06+00:00', '2026-06-01T10:59:06.000000Z'),
+    },
+    child: {},
+  }
+  with LegacyLocalStore(tmp_path / 'recorded') as recorded:
+    for trail_id, times in cases.items():
+      line = json.dumps(
+        {
+          'type': 'user',
+          'uuid': trail_id,
+          'timestamp': instant,
+          'message': {'role': 'user', 'content': trail_id},
+        }
+      )
+      edge = {'forked_from': {'trail_id': parent, 'step_id': 0}} if trail_id == child else {}
+      request = StartRequest.from_wire(
+        _start_payload(
+          trail_id,
+          harness='claude',
+          native={
+            'llm': {},
+            'segment': trail_id,
+            'ride_command': 'ride along',
+            'harness_version': '2.3.45',
+          },
+          body={'records': [line]},
+          **edge,
+        )
+      )
+      recorded.start_trail(request)
+      header = recorded.get_trail(trail_id)
+      header.update(started_at=instant, last_alive_at=instant)
+      for name, (original, _) in times.items():
+        if name == 'end.at':
+          header['end'] = {'reason': 'ok', 'at': original}
+        else:
+          header[name] = original
+      legacy.import_trail(header, recorded.get_steps(trail_id)['steps'])
+
+  snapshot, parallel, serial = (tmp_path / name for name in ('snapshot', 'parallel', 'serial'))
+  assert _trails('snapshot', '--all', '--jobs', '2', '-o', snapshot) == 0
+  assert _trails('convert', '--jobs', '2', snapshot, '-o', parallel) == 0, (
+    parallel / 'report.json'
+  ).read_text()
+  assert _trails('convert', '--jobs', '1', snapshot, '-o', serial) == 0
+
+  def files(root: Path) -> dict[Path, bytes]:
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+
+  assert files(parallel) == files(serial)
+  report = json.loads((parallel / 'report.json').read_bytes())
+  assert report['inventory_count'] == report['converted_count'] == len(cases)
+  assert not any(report['blocking'].values())
+  assert {
+    (entry['trail_id'], entry['field'], entry['before'], entry['after'])
+    for entry in report['notes']['fills']
+    if entry['rule'] == 'legacy_header_time'
+  } == {
+    (trail_id, name, original, normalised)
+    for trail_id, times in cases.items()
+    for name, (original, normalised) in times.items()
+  }
+
+  assert _trails('import', '--jobs', '2', parallel / 'store') == 0
+  assert _trails('check', '--against', parallel / 'store') == 0
+  assert reader.get_trail(child).get('forked_from') == {
+    'trail_id': parent,
+    'step': 0,
+    'kind': 'branch',
+  }
+  for trail_id, times in cases.items():
+    converted = reader.get_trail(trail_id)
+    for name, (_, normalised) in times.items():
+      if name == 'end.at':
+        assert converted['end'] == {'reason': 'ok', 'at': normalised}
+      else:
+        assert converted[name] == normalised
+
+
 def test_move_can_be_undone_before_unfreeze(moving_store, recording_session, tmp_path, capsys):
   legacy, reader = moving_store
   log, writer, recorder = _migration_recorder(tmp_path, recording_session, legacy)
