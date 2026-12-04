@@ -217,6 +217,10 @@ class _KeptTool(Tool):
   def output_schema(self) -> Optional[dict[str, Any]]:
     return None
 
+  @property
+  def result_metadata(self) -> dict[str, Any] | None:
+    return self._tool.result_metadata
+
   async def call(self, arguments: dict[str, Any]) -> dict[str, Any] | str:
     result = await self._tool.call(arguments)
     text = encode_tool_result(result)

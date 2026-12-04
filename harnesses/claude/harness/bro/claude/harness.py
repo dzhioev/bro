@@ -22,7 +22,9 @@ from bro.claude.claude_config import (
 from bro.claude.credentials import AUTH_KIND
 from bro.claude.provisioning import claude_code_version
 from bro.claude.setup_token import setup_command
+from bro.claude.watch_turn import NoReplyNeeded
 from bro.harness import Harness, OwnedEnvironment, Service, SessionEndReason
+from bro.llm.mcp import Tool
 from bro.mcp import Reach
 from bro.run_lifecycle import RunLifecycle
 from bro.workspace.paths import CONTAINER_TREE, ISOLATION_ENV, workspace_dir
@@ -33,6 +35,7 @@ from ride.workspace.model import Workspace
 from ride.workspace.store import ScopedSecrets
 
 if TYPE_CHECKING:
+  from bro.bro import BaseBro, LiveRun
   from bro.workspace.launch_facts import LaunchFacts
   from ride.do_ride import SessionRun
   from ride.session import SessionSpec
@@ -112,6 +115,10 @@ class ClaudeHarness(Harness):
     # every group maps onto Claude's own tools (`bro.claude.native_tools`)
     del reach
     return Service()
+
+  def own_tools(self, bro: 'BaseBro', live_run: 'LiveRun | None') -> tuple[Tool, ...]:
+    del bro, live_run
+    return (NoReplyNeeded(),)
 
   async def end_session(self, result: str, end_reason: SessionEndReason) -> str:
     from bro.bro import RAISE_EXIT_STATUS

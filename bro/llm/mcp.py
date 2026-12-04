@@ -168,6 +168,11 @@ class Tool(ABC):
     return None
 
   @property
+  def result_metadata(self) -> dict[str, Any] | None:
+    """MCP `_meta` for successful results, separate from model-visible content."""
+    return None
+
+  @property
   def replies_whole(self) -> bool:
     """whether a surface that windows long replies passes every reply of this tool whole."""
     return False
@@ -362,6 +367,10 @@ class _NamespacedTool(Tool):
   @property
   def output_schema(self) -> Optional[dict[str, Any]]:
     return self._tool.output_schema
+
+  @property
+  def result_metadata(self) -> dict[str, Any] | None:
+    return self._tool.result_metadata
 
   async def call(self, arguments: dict[str, Any]) -> dict[str, Any] | str:
     return await self._tool.call(arguments)

@@ -231,6 +231,7 @@ the spell tools and `cast` render spell bodies under that hold and the call's ch
   `unwatch` stops the named producer without checking the command list and refuses the runtime-owned session watch.
 - the bro harness's own tools:
   `job`, `poll`, `kill`, and `jobs` over its run's registry and inbox wherever the declaration carries a `brash` command list, plus `skill` on every bro-harness run.
+- the Claude harness's own tool: `no_reply_needed` (its [turn-end reference](../harnesses/claude/harness/bro/claude/reference.md#turn-ends-and-watch-delivery)).
 - `summon` and the quest verbs (`quest_check`, `quest_history`, `quest_memo`, `quest_notice`, `quest_reply`, `quest_ask`, `quest_share`, `quest_list`, `quest_cancel`)
   when the process has broker intent (`BROKER_CHANNEL`, or `BROKER_UPSTREAM` left by a failed proxy launch),
   forwarding to `bro.summon` and `bro.quest` off-loop.

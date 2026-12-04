@@ -8,7 +8,7 @@ The package `bro.claude` imports nothing from its `__init__.py`.
 ## Modules
 
 - `harness.py`
-  — `ClaudeHarness`, its prompt facts, private `ScopeRecipe`, auth preflight, Claude recipe delivery, terminal service-tool delivery and managed-session termination, and host-cache cleanup.
+  — `ClaudeHarness`, its prompt facts, own service tools, private `ScopeRecipe`, auth preflight, Claude recipe delivery, terminal service-tool delivery and managed-session termination, and host-cache cleanup.
   Its workspace session reads and launch hooks supply the runner, Claude state mounts and env for a container, and the private state dir and auth for a host runner.
   Its `serve` mounts nothing, since Claude's own tools serve every group.
 - `credentials.py` — the literal `claude_code` credential kind and its install hook.
@@ -66,6 +66,7 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   the watch waiter is every session's `Stop` and `StopFailure` `asyncRewake` hook, waking the model with the watch store's next batch, each watch's lines kept in the session's results store,
   the session-end hook is the `PostToolUse` hook of `answer` and `raise`, stopping the turn of a call that ended the session (`reference.md`, "Turn ends and watch delivery"),
   and the session-start hook is every session's `SessionStart` hook, registering the lifetime's launch facts for each transcript it is told and returning the resume notice on a resume (`reference.md`, "The session runner").
+- `watch_turn.py` — the Claude-only service tool that ends a watch turn without a reply (`reference.md`, "Turn ends and watch delivery").
 - `waiter_state.py` — what the waiters and the runner share under the session's `claude/` state dir:
   the current waiter's registration, the record of the rewakes waiters began with the latest one's delivery, the stand-down mark, the stdout mark that attributes a waiter's hook events,
   and the lock a waiter registers and takes a batch under and the runner settles a turn end under.

@@ -3,8 +3,10 @@ import importlib.metadata
 
 import pytest
 
+from bro import results
 from bro.bro import BaseBro
 from bro.claude.assembly import persona_servers
+from bro.monitor import SESSION_DIR_ENV
 from bro.runtime.mcp_server import _resolve_servers
 
 
@@ -34,6 +36,23 @@ def test_human_facing_holds_do_not_mount_raise(monkeypatch):
   monkeypatch.setenv('RIDE_RUNNER_PID', '4242')
   for hold in ('detached', 'attended', 'guided'):
     assert 'raise' not in asyncio.run(_tool_names(persona_servers(_AssemblyBro(), hold)))
+
+
+@pytest.mark.asyncio
+async def test_the_silent_turn_tool_joins_the_service_roster_and_keeps_its_result(
+  tmp_path, monkeypatch
+):
+  monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
+  [service] = [
+    server for server in persona_servers(_AssemblyBro(), 'attended') if server.namespace == 'bro'
+  ]
+  assert service.tool_universe is not None and 'no_reply_needed' in service.tool_universe
+  [tool] = [tool for tool in await service.list_tools() if tool.name == 'no_reply_needed']
+
+  assert await tool.call({}) == ''
+
+  [entry] = results.session_store().entries()
+  assert entry.tool == 'bro::no_reply_needed'
 
 
 def test_ride_contributes_the_persona_target():
