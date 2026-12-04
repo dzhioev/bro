@@ -141,7 +141,6 @@ dev = [
     { name = "bro-local", editable = "../../local" },
     { name = "deptry", specifier = "==0.25.1" },
     { name = "httpx2", specifier = "==2.13.1" },
-    { name = "moto", specifier = "==5.2.4" },
     { name = "postgresql-binaries", specifier = "==17.11.0" },
     { name = "pyright", specifier = "==1.1.414" },
     { name = "pytest", specifier = "==9.1.1" },

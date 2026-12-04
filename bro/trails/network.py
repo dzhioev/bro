@@ -44,7 +44,6 @@ from bro.trails.store import (
   require_trail_id,
 )
 from bro.trails.transfer import exported_header
-from bro.trails.transition_file import Completion, TransitionFile, TransitionState
 
 _WRITE_RETRIES = (0.1, 0.5, 2.0)
 _KEEPALIVE_RETRIES = (0.5,)
@@ -207,27 +206,6 @@ class NetworkStore(TrailsStore):
 
   def check(self, trail_id: str | None = None) -> list[Checked]:
     return self._long('POST', '/admin/check', {} if trail_id is None else {'trail_id': trail_id})
-
-  def transition(self) -> TransitionState:
-    return self._long('GET', '/admin/transition')
-
-  def freeze(self) -> TransitionState:
-    return self._long('POST', '/admin/freeze', retries=_WRITE_RETRIES)
-
-  def unfreeze(self) -> TransitionState:
-    return self._long('POST', '/admin/unfreeze', retries=_WRITE_RETRIES)
-
-  def cutover(self, document: TransitionFile) -> TransitionState:
-    return self._long('POST', '/admin/cutover', document, retries=_WRITE_RETRIES)
-
-  def undo_cutover(self) -> TransitionState:
-    return self._long('POST', '/admin/cutover/undo', retries=_WRITE_RETRIES)
-
-  def reset(self) -> TransitionState:
-    return self._long('POST', '/admin/reset', retries=_WRITE_RETRIES)
-
-  def complete(self) -> Completion:
-    return self._long('POST', '/admin/complete', retries=_WRITE_RETRIES)
 
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:

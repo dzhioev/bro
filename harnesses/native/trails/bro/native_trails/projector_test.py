@@ -2,10 +2,8 @@ import json
 
 import pytest
 
-from bro.native_trails.format import BRO_FORMAT, STEP_LINE_FORMAT
 from bro.native_trails.projector import BRO_PROJECTOR
 from bro.trails.model import Declared, Record, canonical_json_bytes
-from bro.trails.projector_test_helper import assert_legacy_parity
 from bro.trails.projectors import ProjectorRegistry, empty_fold
 
 # Format-2 step lines emitted by the run log writer with fixture inputs.
@@ -26,9 +24,41 @@ def test_installed_native_projector_reads_only_version_two():
   assert registry.get(record) is BRO_PROJECTOR
 
 
-def test_native_fold_and_messages_match_legacy_for_every_step_kind():
-  payloads = [{'run_log': STEP_LINE_FORMAT, 'body': line} for line in _RUN_LOG]
-  assert_legacy_parity(BRO_PROJECTOR, BRO_FORMAT, payloads, time_field='at')
+def test_native_projects_a_run_log_and_counts_its_truncated_call():
+  index = empty_fold()
+  events = []
+  for step, record in enumerate(_RUN_LOG):
+    index, entry = BRO_PROJECTOR.fold(index, step, record)
+    events.extend(BRO_PROJECTOR.messages(step, record, entry))
+
+  assert [item['type'] for item in events] == [
+    'system_prompt',
+    'user_input',
+    'notification',
+    'llm_call',
+    'reasoning',
+    'tool_call',
+    'assistant',
+    'tool_result',
+    'error',
+  ]
+  _, _, _, call, reasoning, tool, assistant, result, _ = events
+  assert call['stop'] == 'truncated'
+  assert call['service_tier'] == 'priority'
+  assert index['turns'] == 1
+  assert index['kinds']['llm_call'] == 1
+  assert index['usage'] == {
+    'fixture-model': {
+      'input_tokens': 12,
+      'output_tokens': 4,
+      'input_tokens_details': {'cached_tokens': 5},
+    }
+  }
+  assert reasoning['content'] == 'Inspect the file.'
+  assert tool['arguments'] == {'path': 'readme.md'}
+  assert tool['call_id'] == result['call_id'] == 'call_1'
+  assert assistant['content'] == 'I found the file.'
+  assert result['content'] == 'File contents.'
 
 
 @pytest.mark.parametrize(

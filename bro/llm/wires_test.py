@@ -1,5 +1,4 @@
 import importlib.metadata
-from types import SimpleNamespace
 
 import pytest
 
@@ -40,29 +39,6 @@ def test_explicit_wire_does_not_load_an_unrelated_broken_plugin(monkeypatch):
   assert registry.decode('responses', {'status': 'completed', 'output': []}).stop == 'completed'
   with pytest.raises(RuntimeError, match='failed to load wire'):
     registry.get('broken')
-
-
-def test_legacy_is_claimed_not_defaulted(monkeypatch):
-  monkeypatch.setattr(
-    wires, '_entry_points', lambda: (entry('responses', 'bro.wire_responses.decode'),)
-  )
-  registry = wires.WireRegistry()
-  raw = {'status': 'completed', 'output': []}
-  assert registry.decode(None, raw) == registry.decode('responses', raw)
-  assert registry.legacy_name() == 'responses'
-  monkeypatch.setattr(wires, '_entry_points', lambda: ())
-  with pytest.raises(wires.WireUnavailable, match='no installed wire claims'):
-    wires.WireRegistry().decode(None, raw)
-
-
-def test_two_legacy_claimants_are_an_error(monkeypatch):
-  monkeypatch.setattr(
-    wires, '_entry_points', lambda: (entry('one', 'unused'), entry('two', 'unused'))
-  )
-  registry = wires.WireRegistry()
-  monkeypatch.setattr(registry, 'get', lambda name: SimpleNamespace(LEGACY=True))
-  with pytest.raises(ValueError, match='multiple wires claim untagged records'):
-    registry.decode(None, {})
 
 
 def test_open_refuses_a_wire_without_a_client():

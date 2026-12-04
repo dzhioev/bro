@@ -50,7 +50,6 @@ dev = [
   "deptry==0.25.1",
   # starlette.testclient's preferred HTTP client (using httpx 0.x there is deprecated)
   "httpx2==2.13.1",
-  "moto==5.2.4",
   "postgresql-binaries==17.11.0",
   "pyright==1.1.414",
   "pytest==9.1.1",

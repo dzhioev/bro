@@ -21,7 +21,6 @@ _PROVIDER_WIRE_GROUPS = (
 _GROUPS = (
   *_PROVIDER_WIRE_GROUPS,
   'bro.harnesses',
-  'bro.trail_formats',
   'bro.trail_projectors',
 )
 

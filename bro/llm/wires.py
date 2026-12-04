@@ -46,7 +46,6 @@ def known_names() -> tuple[str, ...]:
 class WireRegistry:
   def __init__(self) -> None:
     self._modules: dict[str, DecodeSide] = {}
-    self._legacy: str | None = None
 
   def get(self, name: str) -> DecodeSide:
     if name not in self._modules:
@@ -70,25 +69,14 @@ class WireRegistry:
       self._modules[name] = cast(DecodeSide, module)
     return self._modules[name]
 
-  def legacy_name(self) -> str:
-    if self._legacy is not None:
-      return self._legacy
-    claimants = [name for name in known_names() if getattr(self.get(name), 'LEGACY', False)]
-    if len(claimants) > 1:
-      raise ValueError(f'multiple wires claim untagged records: {", ".join(claimants)}')
-    if not claimants:
-      raise WireUnavailable('no installed wire claims untagged records')
-    self._legacy = claimants[0]
-    return self._legacy
-
-  def decode(self, name: str | None, response: dict) -> DecodedCall:
-    return self.get(self.legacy_name() if name is None else name).decode(response)
+  def decode(self, name: str, response: dict) -> DecodedCall:
+    return self.get(name).decode(response)
 
 
 registry = WireRegistry()
 
 
-def decode(name: str | None, response: dict) -> DecodedCall:
+def decode(name: str, response: dict) -> DecodedCall:
   return registry.decode(name, response)
 
 

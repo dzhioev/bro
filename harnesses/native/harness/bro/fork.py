@@ -25,6 +25,13 @@ def replay_prefix(log: Snapshot, up_to_step_id: int) -> Prefix:
   return Prefix(log.prompt, tuple(steps))
 
 
+def _recorded_wire(step: HistoryStep) -> str:
+  wire = step.extras.get('wire')
+  if not isinstance(wire, str) or not wire:
+    raise ValueError(f'llm_call step {step.number} does not name a wire')
+  return wire
+
+
 def latest_fork_point(log: Snapshot) -> int:
   """The newest step leaving no unanswered tool call."""
   last_good: Optional[int] = None
@@ -42,7 +49,7 @@ def latest_fork_point(log: Snapshot) -> int:
       response = step.body.get('response') if isinstance(step.body, dict) else None
       if not isinstance(response, dict):
         raise ValueError(f'llm_call step {step.number} has no response object')
-      decoded = wires.decode(step.extras.get('wire'), response)
+      decoded = wires.decode(_recorded_wire(step), response)
       pending = set()
       for call in decoded.calls:
         if not call.call_id:
@@ -94,8 +101,7 @@ def fork(
   prefix = replay_prefix(log, bound)
   for step in prefix.steps:
     if step.kind == 'llm_call':
-      tag = step.extras.get('wire')
-      recorded_wire = wires.registry.legacy_name() if tag is None else tag
+      recorded_wire = _recorded_wire(step)
       if recorded_wire != selected_recipe.WIRE:
         raise ValueError(
           f'cannot fork wire {recorded_wire!r} with target wire {selected_recipe.WIRE!r}; '

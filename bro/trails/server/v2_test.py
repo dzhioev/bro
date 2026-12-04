@@ -12,7 +12,6 @@ from aiohttp import web
 
 from bro.base import retry
 from bro.trails.contract_test_helper import Projection, start_request
-from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.local import LocalStore
 from bro.trails.model import (
   InvalidRequest,
@@ -93,27 +92,13 @@ def test_admin_token_imports_without_recording_permission(tmp_path) -> None:
     ]
 
 
-def test_api_versions_serve_independent_stores_and_health_is_public(tmp_path) -> None:
-  legacy = LegacyLocalStore(tmp_path / 'legacy')
+def test_a_named_start_reports_creation_only_once(tmp_path) -> None:
   request = start_request()
-  with (
-    serve_store(LocalStore(tmp_path / 'current'), legacy=legacy) as url,
-    _connection(url) as connection,
-  ):
-    with _request(connection, 'POST', '/v2/trails', payload=request) as response:
-      assert response.status == 201
-      assert json.loads(response.read())['created']
-    with _request(connection, 'POST', '/v2/trails', payload=request) as response:
-      assert response.status == 200
-      assert not json.loads(response.read())['created']
-    with _request(connection, 'GET', f'/v1/trails/{request["id"]}') as response:
-      assert response.status == 404
-    with _request(connection, 'GET', '/health', token='unknown') as response:
-      assert response.status == 200
-      assert json.loads(response.read()) == {'status': 'ok'}
-  with serve(create_app(legacy, None)) as url, _connection(url) as connection:
-    with _request(connection, 'GET', '/v2/trails') as response:
-      assert response.status == 404
+  with serve_store(LocalStore(tmp_path)) as url, _connection(url) as connection:
+    for status, created in ((201, True), (200, False)):
+      with _request(connection, 'POST', '/v2/trails', payload=request) as response:
+        assert response.status == status
+        assert json.loads(response.read())['created'] is created
 
 
 def test_no_projector_and_transient_errors_use_their_plain_statuses(tmp_path, monkeypatch) -> None:
@@ -124,7 +109,7 @@ def test_no_projector_and_transient_errors_use_their_plain_statuses(tmp_path, mo
   store.append_records(trail_id, 0, ['no projector'])
 
   def busy(_: str) -> None:
-    raise TransientUnavailable('store is frozen')
+    raise TransientUnavailable('store is busy')
 
   monkeypatch.setattr(store, 'keepalive', busy)
   with serve_store(store) as url, _connection(url) as connection:
@@ -137,7 +122,7 @@ def test_no_projector_and_transient_errors_use_their_plain_statuses(tmp_path, mo
       }
     with _request(connection, 'POST', f'/v2/trails/{trail_id}/keepalive') as response:
       assert response.status == 503
-      assert json.loads(response.read()) == {'error': 'store is frozen'}
+      assert json.loads(response.read()) == {'error': 'store is busy'}
 
 
 def test_long_route_rejects_malformed_requests_before_starting(tmp_path, monkeypatch) -> None:
@@ -428,7 +413,7 @@ def test_long_gzip_response_does_not_wait_for_a_busy_executor(tmp_path, monkeypa
     return result
 
   monkeypatch.setattr(v2, '_closing', close_and_occupy)
-  app = create_app(LegacyLocalStore(tmp_path / 'legacy'), None, v2_store=store)
+  app = create_app(store, None)
   with ThreadPoolExecutor(1) as executor:
 
     async def use_executor(_: web.Application) -> None:

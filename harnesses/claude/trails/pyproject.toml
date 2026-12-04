@@ -5,13 +5,10 @@ build-backend = "uv_build"
 [project]
 name = "bro-claude-trails"
 version = "0.1.0"
-description = "Claude harness trail envelope, lineage and projection for bro"
+description = "Claude harness trail projector for bro"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = ["bro", "bro-wire-messages"]
-
-[project.entry-points."bro.trail_formats"]
-claude = "bro.claude_trails.format:CLAUDE_FORMAT"
 
 [project.entry-points."bro.trail_projectors"]
 claude = "bro.claude_trails.projector:CLAUDE_PROJECTOR"

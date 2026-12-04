@@ -11,7 +11,8 @@ from bro.llm.records import Call
 from bro.llm.wire import File, SystemPrompt, Text, UserMessage
 from bro.native import run_log
 from bro.native.wire_fixtures_test_helper import RESTORE_ITEMS, capture_requests, cases
-from bro.native_trails.format import BRO_FORMAT
+from bro.native_trails.projector import BRO_PROJECTOR
+from bro.trails.projectors import empty_fold
 
 _CASES = cases()
 
@@ -55,15 +56,22 @@ async def test_exchange_conformance(name, case, transport):
   assert leg.reply == wires.decode(name, canned.response).reply
   assert leg.parts == wires.decode(name, canned.response).parts
 
-  events = BRO_FORMAT.project(
-    {'kind': 'llm_call', 'body': leg.record, 'step_id': 2, 'wire': name, **leg.extras}
+  record = json.dumps(
+    {
+      'kind': 'llm_call',
+      'body': leg.record,
+      'at': '2026-01-01T00:00:00.000000Z',
+      'wire': name,
+      **leg.extras,
+    }
   )
-  for part in leg.parts:
-    if isinstance(part, Call):
-      projected = [event for event in events if event['type'] == 'tool_call']
-      assert [(event['source']['index'], event['call_id']) for event in projected] == [
-        (part.index, part.call_id)
-      ]
+  _, entry = BRO_PROJECTOR.fold(empty_fold(), 2, record)
+  projected = [
+    event for event in BRO_PROJECTOR.messages(2, record, entry) if event['type'] == 'tool_call'
+  ]
+  assert [(event['source']['index'], event.get('call_id')) for event in projected] == [
+    (part.index, part.call_id) for part in leg.parts if isinstance(part, Call)
+  ]
 
 
 @pytest.mark.asyncio

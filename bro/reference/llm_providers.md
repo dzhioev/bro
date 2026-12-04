@@ -124,8 +124,6 @@ A new protocol needs a distribution under `wires/<name>/`, with an import-free p
 
 - **Decode:** export matching `NAME`, `CHAINING` (`server` or `client`), `decode(response)` and `counts(usage)`.
   Depend only on core, without module-level SDK or harness imports.
-  `LEGACY` claims untagged records only when that protocol actually owns the historical records;
-  several claimants are an error, so a new wire must not claim them merely as a fallback.
   Decode into [DecodedCall](../llm/records.py): ordered reasoning, messages, calls or `Unknown` parts,
   raw usage, model, service tier, refusal and the neutral stop with its vendor reason.
   Preserve unfamiliar shapes as `Unknown`, not a decoder exception or a fabricated valid call.
@@ -181,7 +179,7 @@ Wire-specific tests cover the protocol's own constraints.
 
 Add the decode entry to the trails-server image's [declared entries](../../oops/trails/server/entries.json).
 Its [policy test](../../oops/bro/oops/trails_deployment_test.py) compares that list with workspace registrations (excluding the diagnostic wire);
-the build stages the distributions providing the entries, and startup refuses an entry that cannot load or an invalid legacy claimant set.
+the build stages the distributions providing the entries, and startup refuses an entry that cannot load.
 Extend [image cases](../../oops/trails/server/image_cases.json) and [image verification](../../oops/trails/server/verify_image.sh) for the new protocol.
 Deploy the decoder before new wire records are written, and redeploy it when decoding changes, before reading affected records.
 The server stores rows verbatim and projects on read;

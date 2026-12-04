@@ -28,9 +28,14 @@ from bro.trails.contract_test_helper import (
   transfer_between,
 )
 from bro.trails.local import LocalStore
-from bro.trails.model import Fold, RowEntry, StoredHeader, trail_sha256
+from bro.trails.model import Fold, RowEntry, StartRequest, StoredHeader, trail_sha256
 from bro.trails.server import postgres
-from bro.trails.server.loopback_test_helper import NetworkFactory
+from bro.trails.server.loopback_test_helper import (
+  NetworkFactory,
+  http_connection,
+  http_request,
+  serve_store,
+)
 from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_test_helper import (
   PostgresCluster,
@@ -40,7 +45,9 @@ from bro.trails.server.postgres_test_helper import (
 from bro.trails.store import (
   AppendConflict,
   InvalidRequest,
+  Started,
   TrailCollision,
+  TrailNotFound,
   TrailsStore,
   TransientUnavailable,
   build_store,
@@ -129,6 +136,46 @@ def test_transfer_between_stores(
       ),
     }
     transfer_between(factories[source], factories[destination], tmp_path)
+
+
+def test_server_refuses_a_request_waiting_for_its_only_worker(
+  postgres_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+  store = PostgresStore(postgres_database, workers=1)
+  occupied = start_request()
+  refused = start_request()
+  entered = Event()
+  release = Event()
+  start = store.start_trail
+
+  def start_trail(request: StartRequest) -> Started:
+    if request['id'] == occupied['id']:
+      entered.set()
+      assert release.wait(timeout=30), 'first request was not released'
+    return start(request)
+
+  monkeypatch.setattr(store, 'start_trail', start_trail)
+  monkeypatch.setattr(store, 'lock_timeout_seconds', 0.25)
+  with serve_store(store) as url, ThreadPoolExecutor(1) as requester, ExitStack() as signals:
+
+    def send_start(request: StartRequest) -> int:
+      with (
+        http_connection(url) as connection,
+        http_request(connection, 'POST', '/v2/trails', token='write', payload=request) as reply,
+      ):
+        return reply.status
+
+    signals.callback(release.set)
+    first = requester.submit(send_start, occupied)
+    assert entered.wait(timeout=10), 'first request did not acquire the worker'
+    assert send_start(refused) == 503
+    release.set()
+    assert first.result(timeout=10) == 201
+
+  with PostgresStore(postgres_database, workers=1) as reopened:
+    assert reopened.get_trail(occupied['id'])['id'] == occupied['id']
+    with pytest.raises(TrailNotFound):
+      reopened.get_trail(refused['id'])
 
 
 def test_two_starts_and_two_appenders(postgres_database: dict[str, str]) -> None:
