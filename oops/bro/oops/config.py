@@ -29,7 +29,6 @@ _DEFAULT_IMAGE_BUILD = {
 _DEFAULT_TRAILS = {
   'stack_name': 'BroTrailsServerStack',
   'repository': 'trails',
-  'spillover_bucket_name': 'bro-trails-{account}',
   'service_name': 'trails-server',
 }
 
@@ -63,7 +62,6 @@ class ImageBuildConfig:
 class TrailsConfig:
   stack_name: str
   repository: str
-  spillover_bucket_name: str
   service_name: str
 
 
@@ -176,16 +174,9 @@ def _image_build_config(overrides: Mapping[str, Any]) -> ImageBuildConfig:
 
 def _trails_config(overrides: Mapping[str, Any]) -> TrailsConfig:
   values = _with_defaults(_DEFAULT_TRAILS, overrides, 'infra.oops.trails')
-  bucket_name = _required_string(values, 'spillover_bucket_name', 'infra.oops.trails')
-  unknown_placeholders = bucket_name.replace('{account}', '')
-  if '{' in unknown_placeholders or '}' in unknown_placeholders:
-    raise ValueError(
-      'infra.oops.trails.spillover_bucket_name supports only the {account} placeholder'
-    )
   return TrailsConfig(
     stack_name=_required_string(values, 'stack_name', 'infra.oops.trails'),
     repository=_required_string(values, 'repository', 'infra.oops.trails'),
-    spillover_bucket_name=bucket_name,
     service_name=_required_string(values, 'service_name', 'infra.oops.trails'),
   )
 

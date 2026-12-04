@@ -19,7 +19,7 @@ The root repository owns formatting, lint, typing, packaging policy, and the tes
 - `trails/server/` — trails image, self-contained credential store with typed SSM annotations under `creds.json` `sources`, deployment, plan, bootstrap, local-run, and verification scripts
   `entries.json` declares the projectors, legacy formats, and wire decoders served by the image;
   staging builds their providers from this workspace or from the framework revision in a consumer's lock.
-  `verify_image.sh` provisions a PostgreSQL container, exercises both wires around a CLI-driven cutover, and checks that a missing projector prevents startup.
+  `verify_image.sh` runs the image against a PostgreSQL container, records and projects both trail formats over `/v2`, and checks that a missing projector prevents startup.
   Run the image check on the host, through the `docker` gate stage.
 - `image_build.sh` — the trails target used by the shared CodeBuild buildspec
 - `deploy_targets.py` — this repository's trails-server operations declaration

@@ -5,9 +5,7 @@ import boto3
 from aws_cdk import (
   CfnOutput,
   Duration,
-  RemovalPolicy,
   Stack,
-  aws_dynamodb as dynamodb,
   aws_ec2 as ec2,
   aws_ecr as ecr,
   aws_ecs as ecs,
@@ -16,7 +14,6 @@ from aws_cdk import (
   aws_logs as logs,
   aws_route53 as route53,
   aws_route53_targets as targets,
-  aws_s3 as s3,
   aws_ssm as ssm,
 )
 from constructs import Construct
@@ -26,25 +23,13 @@ from bro.oops.cdk.platform import PlatformHandles
 from bro.oops.cdk.trails_postgres import TrailsPostgres
 from bro.oops.config import InfrastructureConfig
 from bro.oops.postgres_bootstrap import bootstrap_statements
-from bro.trails.server import dynamo as trails_dynamo
-from bro.trails.transition_schema import CREATE_TRANSITION, DROP_TRANSITION
 
 CONTAINER_PORT = 8004
-LEGACY_STORE_CONFIG_PARAMETER = '/trails/store-config'
 STORE_CONFIG_PARAMETER = '/trails/postgres-store-config'
 _DATABASE = 'trails'
 _SERVER_ROLE = 'trails_server'
 TOKENS_PARAMETER = '/trails/tokens'
 PLACEHOLDER_DIGEST = 'sha256:' + '0' * 64
-
-_ATTRIBUTE_TYPES = {
-  'string': dynamodb.AttributeType.STRING,
-  'number': dynamodb.AttributeType.NUMBER,
-}
-_PROJECTION_TYPES = {
-  'all': dynamodb.ProjectionType.ALL,
-  'keys_only': dynamodb.ProjectionType.KEYS_ONLY,
-}
 
 
 def get_image_digest(repository_name: str, region: str) -> str:
@@ -57,34 +42,6 @@ def get_image_digest(repository_name: str, region: str) -> str:
     return response['imageDetails'][0]['imageDigest']
   except (client.exceptions.ImageNotFoundException, client.exceptions.RepositoryNotFoundException):
     return PLACEHOLDER_DIGEST
-
-
-def _attribute(attribute: trails_dynamo.DynamoAttribute) -> dynamodb.Attribute:
-  return dynamodb.Attribute(name=attribute.name, type=_ATTRIBUTE_TYPES[attribute.type])
-
-
-def _table(
-  stack: Stack,
-  construct_id: str,
-  schema: trails_dynamo.DynamoTable,
-) -> dynamodb.Table:
-  table = dynamodb.Table(
-    stack,
-    construct_id,
-    table_name=schema.name,
-    partition_key=_attribute(schema.partition_key),
-    sort_key=_attribute(schema.sort_key) if schema.sort_key is not None else None,
-    billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
-    removal_policy=RemovalPolicy.RETAIN,
-  )
-  for index in schema.indexes:
-    table.add_global_secondary_index(
-      index_name=index.name,
-      partition_key=_attribute(index.partition_key),
-      sort_key=_attribute(index.sort_key) if index.sort_key is not None else None,
-      projection_type=_PROJECTION_TYPES[index.projection],
-    )
-  return table
 
 
 class TrailsServerStack(Stack):
@@ -119,39 +76,6 @@ class TrailsServerStack(Stack):
       else image_digest
     )
 
-    trails_table = _table(
-      self,
-      'UniversalTrailsTable',
-      trails_dynamo.TRAILS_TABLE,
-    )
-    steps_table = _table(
-      self,
-      'UniversalTrailStepsTable',
-      trails_dynamo.STEPS_TABLE,
-    )
-
-    spillover_bucket = s3.Bucket(
-      self,
-      'TrailsSpilloverBucket',
-      bucket_name=config.spillover_bucket_name.replace('{account}', self.account),
-      removal_policy=RemovalPolicy.RETAIN,
-    )
-
-    legacy_config = {
-      'backend': 'dynamo',
-      'trails_table': trails_dynamo.TRAILS_TABLE.name,
-      'steps_table': trails_dynamo.STEPS_TABLE.name,
-      'uuid_index': trails_dynamo.UUID_INDEX,
-      'bucket': spillover_bucket.bucket_name,
-      'region': infrastructure_config.region,
-    }
-    legacy_parameter = ssm.StringParameter(
-      self,
-      'TrailsStoreConfig',
-      parameter_name=LEGACY_STORE_CONFIG_PARAMETER,
-      string_value=self.to_json_string(legacy_config),
-    )
-
     execution_role = iam.Role(
       self,
       'TaskExecutionRole',
@@ -168,10 +92,6 @@ class TrailsServerStack(Stack):
       'TaskRole',
       assumed_by=iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
     )
-    trails_table.grant_read_write_data(task_role)
-    steps_table.grant_read_write_data(task_role)
-    spillover_bucket.grant_read_write(task_role)
-    legacy_parameter.grant_read(task_role)
     ssm.StringParameter.from_secure_string_parameter_attributes(
       self,
       'TrailsTokens',
@@ -229,17 +149,6 @@ class TrailsServerStack(Stack):
     bootstrap = statements.resource(
       self, 'PostgresRole', apply=(*bootstrap_statements(_SERVER_ROLE), 'SELECT 1')
     )
-    transition = statements.resource(
-      self,
-      'TransitionTables',
-      apply=(
-        *CREATE_TRANSITION,
-        'GRANT SELECT, INSERT, UPDATE, DELETE ON public.transition, '
-        f'public.transition_starts, public.transition_pointers TO "{_SERVER_ROLE}"',
-      ),
-      remove=DROP_TRANSITION,
-    )
-    transition.node.add_dependency(bootstrap)
     store_parameter = ssm.StringParameter(
       self,
       'TrailsPostgresStoreConfig',
@@ -255,13 +164,11 @@ class TrailsServerStack(Stack):
             'sslmode': 'verify-full',
           },
           'iam_region': self.region,
-          'legacy': legacy_config,
         }
       ),
     )
     store_parameter.grant_read(task_role).apply_before(service_resource)
-    service.node.add_dependency(legacy_parameter)
-    service_resource.node.add_dependency(database.ingress, store_parameter, bootstrap, transition)
+    service_resource.node.add_dependency(database.ingress, store_parameter, bootstrap)
     database.backup_selection.node.add_dependency(service_resource)
 
     target_group = elbv2.ApplicationTargetGroup(

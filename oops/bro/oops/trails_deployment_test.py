@@ -13,11 +13,11 @@ from bro.llm import wires
 from bro.oops.wheel_staging import entry_providers, wheel_packages, workspace_projects
 from bro.trails import projectors
 from bro.trails.legacy import backends
-from bro.trails.legacy.local import LocalStore
+from bro.trails.local import LocalStore
 from bro.trails.server.auth import TokenTable
 from bro.trails.server.entries import read_entries, resolve_entries
 from bro.trails.server.server import create_app
-from oops.trails.server.verify_routes import verify_legacy
+from oops.trails.server.verify_routes import verify
 
 _PROJECT = Path(__file__).resolve().parents[2]
 _SERVER = _PROJECT / 'trails' / 'server'
@@ -63,14 +63,6 @@ def test_deployed_store_resolves_store_and_tokens_from_ssm():
   }
   store = credentials.Store(credentials.default_registry(), _SERVER, {})
   assert store.instance_names() == frozenset({'trails', 'trails_tokens'})
-
-
-def test_local_server_synthesizes_a_plain_store():
-  script = (_SERVER / 'run_local.sh').read_text()
-
-  assert '"$runtime_directory/creds/trails.cred"' in script
-  assert '"$runtime_directory/creds/trails_tokens.cred"' in script
-  assert 'export BRO_STORE="$runtime_directory"' in script
 
 
 def test_image_verification_replaces_the_deployed_store_with_plain_material():
@@ -202,11 +194,10 @@ async def test_image_fixtures_record_and_project_through_the_server(aiohttp_serv
   tokens = TokenTable.from_config(
     {'tokens': {'probe': {'token': 'fixture-token', 'permissions': ['read', 'write']}}}
   )
-  with LocalStore(tmp_path) as store:
-    server = await aiohttp_server(create_app(store, tokens))
-    await asyncio.to_thread(
-      verify_legacy,
-      str(server.make_url('/')).rstrip('/'),
-      'fixture-token',
-      _SERVER / 'image_cases.json',
-    )
+  server = await aiohttp_server(create_app(None, tokens, v2_store=LocalStore(tmp_path)))
+  await asyncio.to_thread(
+    verify,
+    str(server.make_url('/')).rstrip('/'),
+    'fixture-token',
+    _SERVER / 'image_cases.json',
+  )

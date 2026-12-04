@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import psycopg
@@ -6,28 +10,30 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from bro.oops.postgres_bootstrap import bootstrap_statements
-from bro.trails.legacy.local import LocalStore
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, TOKENS, serve
+from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_test_helper import (
   cluster,
   postgres_cluster as postgres_cluster,
   postgres_database as postgres_database,
 )
 from bro.trails.server.server import create_app
-from bro.trails.server.transition import TransitionStore
-from bro.trails.transition_schema import CREATE_TRANSITION
 from oops.trails.server.verify_routes import verify
 
 
-def test_dual_store_image_route_cases_against_postgres(postgres_database, tmp_path):
-  fixtures = Path(__file__).resolve().parents[2] / 'trails/server/image_cases.json'
-  with psycopg.connect(make_conninfo(**postgres_database)) as connection:
-    for statement in CREATE_TRANSITION:
-      connection.execute(statement)
-  with LocalStore(tmp_path / 'legacy') as legacy:
-    app = create_app(legacy, TOKENS, v2_store=TransitionStore(postgres_database))
-    with serve(app) as base_url:
-      verify(base_url, ALL_PERMISSIONS, fixtures)
+def test_image_route_cases_against_postgres_without_transition_tables(postgres_database):
+  server_directory = Path(__file__).resolve().parents[2] / 'trails/server'
+  result = subprocess.run(
+    [sys.executable, str(server_directory / 'local_store_config.py')],
+    env={**os.environ, 'TRAILS_POSTGRES_DSN': make_conninfo(**postgres_database)},
+    capture_output=True,
+    check=True,
+  )
+  config = json.loads(result.stdout)
+  assert 'legacy' not in config
+  app = create_app(None, TOKENS, v2_store=PostgresStore.from_config(config))
+  with serve(app) as base_url:
+    verify(base_url, ALL_PERMISSIONS, server_directory / 'image_cases.json')
 
 
 def test_bootstrap_leaves_the_master_password_login_available():

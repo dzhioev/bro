@@ -1,85 +1,29 @@
 [
   {
     "name": "native",
-    "start": {
-      "bro": "image-probe",
-      "version": "image-probe",
-      "interactive": false,
-      "surface": "ask",
-      "hold": "unattended",
-      "harness": "bro",
-      "native": {
-        "llm": {}
-      },
-      "body": {
-        "records": [
-          {
-            "kind": "user_input",
-            "body": "fixture input"
-          }
-        ]
-      },
-      "id": "01m8a7qjvk-2833s2nx-3k3tpp28"
+    "record": {
+      "format": "bro",
+      "version": 2
     },
     "records": [
-      {
-        "kind": "llm_call",
-        "body": {
-          "request": {
-            "tools": []
-          },
-          "response": {
-            "model": "fixture-model",
-            "usage": {
-              "input_tokens": 10,
-              "output_tokens": 3
-            },
-            "status": "completed",
-            "output": [
-              {
-                "type": "message",
-                "content": [
-                  {
-                    "type": "output_text",
-                    "text": "native reply"
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      }
+      "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"user_input\",\"body\":\"fixture input\",\"session_at\":0}",
+      "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"llm_call\",\"body\":{\"request\":{\"tools\":[]},\"response\":{\"model\":\"fixture-model\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3},\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"native reply\"}]}]}},\"session_at\":0,\"wire\":\"responses\"}"
     ],
     "expected_types": [
       "user_input",
       "llm_call",
       "assistant"
     ],
-    "reply": "native reply",
-    "fork_kind": "resume"
+    "reply": "native reply"
   },
   {
     "name": "claude",
-    "start": {
-      "bro": "image-probe",
-      "version": "image-probe",
-      "interactive": false,
-      "surface": "ask",
-      "hold": "unattended",
-      "harness": "claude",
-      "native": {
-        "llm": {},
-        "segment": "image-probe-claude",
-        "ride_command": "image-probe",
-        "harness_version": "fixture"
-      },
-      "body": {
-        "records": [
-          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"fixture input\"}}"
-        ]
-      }
+    "record": {
+      "format": "claude",
+      "version": 1
     },
     "records": [
+      "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"fixture input\"}}",
       "{\"type\": \"assistant\", \"message\": {\"model\": \"fixture-model\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 3}, \"id\": \"fixture-message\", \"stop_reason\": \"end_turn\", \"content\": [{\"type\": \"text\", \"text\": \"claude reply\"}]}}"
     ],
     "expected_types": [
@@ -91,52 +35,13 @@
   },
   {
     "name": "chat",
-    "start": {
-      "bro": "image-probe",
-      "version": "image-probe",
-      "interactive": false,
-      "surface": "ask",
-      "hold": "unattended",
-      "harness": "bro",
-      "native": {
-        "llm": {}
-      },
-      "body": {
-        "records": [
-          {
-            "kind": "user_input",
-            "body": "fixture input"
-          }
-        ]
-      }
+    "record": {
+      "format": "bro",
+      "version": 2
     },
     "records": [
-      {
-        "kind": "llm_call",
-        "body": {
-          "request": {
-            "tools": []
-          },
-          "response": {
-            "model": "fixture-model",
-            "usage": {
-              "prompt_tokens": 10,
-              "completion_tokens": 3
-            },
-            "choices": [
-              {
-                "finish_reason": "stop",
-                "message": {
-                  "role": "assistant",
-                  "reasoning_content": "chat reasoning",
-                  "content": "chat reply"
-                }
-              }
-            ]
-          }
-        },
-        "wire": "chat"
-      }
+      "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"user_input\",\"body\":\"fixture input\",\"session_at\":0}",
+      "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"llm_call\",\"body\":{\"request\":{\"tools\":[]},\"response\":{\"model\":\"fixture-model\",\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3},\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"reasoning_content\":\"chat reasoning\",\"content\":\"chat reply\"}}]}},\"wire\":\"chat\",\"session_at\":0}"
     ],
     "expected_types": [
       "user_input",
@@ -145,39 +50,5 @@
       "assistant"
     ],
     "reply": "chat reply"
-  },
-  {
-    "name": "native-line-rows",
-    "start": {
-      "bro": "image-probe",
-      "version": "image-probe",
-      "interactive": false,
-      "surface": "ask",
-      "hold": "unattended",
-      "harness": "bro",
-      "native": {
-        "llm": {}
-      },
-      "body": {
-        "records": [
-          {
-            "run_log": 1,
-            "body": "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"user_input\",\"body\":\"fixture input\"}"
-          }
-        ]
-      }
-    },
-    "records": [
-      {
-        "run_log": 1,
-        "body": "{\"at\":\"2026-11-14T21:00:00.000000Z\",\"kind\":\"llm_call\",\"body\":{\"request\":{},\"response\":{\"model\":\"fixture-model\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3},\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"native reply\"}]}]}},\"tools_sha256\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"wire\":\"responses\"}"
-      }
-    ],
-    "expected_types": [
-      "user_input",
-      "llm_call",
-      "assistant"
-    ],
-    "reply": "native reply"
   }
 ]
