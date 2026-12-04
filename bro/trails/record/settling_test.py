@@ -103,7 +103,10 @@ def test_settles_last_first_removing_never_started_and_empty_trails(
     (verified, 1, [records[1]]),
   ]
   assert RecordingMap.load(recording_map.path.parent).records == {'record': entries[:1]}
-  assert empty in capsys.readouterr().err
+  diagnostics = capsys.readouterr().err
+  assert f'never-started trail {never_started}' in diagnostics
+  assert f'empty trail {empty}' in diagnostics
+  assert 'gave up' not in diagnostics
   assert trail_extent(store, empty) == 0
 
 

@@ -45,9 +45,11 @@ def settle_record(
     try:
       extent = trail_extent(store, entry.id)
     except TrailNotFound:
-      extent = 0
+      _drop_last(recording_map, record_id, 'never-started')
+      entries = entries[:-1]
+      continue
     if extent == 0:
-      _discard(recording_map, record_id, entries[-1:])
+      _drop_last(recording_map, record_id, 'empty')
       entries = entries[:-1]
       continue
     if not verify_trail(store, entry, extent, records):
@@ -81,12 +83,14 @@ def verify_trail(
 
 def give_up_record(recording_map: RecordingMap, record_id: str) -> None:
   """remove every entry of a record that is no longer what its trails recorded."""
-  _discard(recording_map, record_id, recording_map.records[record_id])
-
-
-def _discard(recording_map: RecordingMap, record_id: str, removed: list[TrailEntry]) -> None:
   entries = recording_map.records[record_id]
-  remaining = entries[: -len(removed)]
-  recording_map.set_entries(record_id, remaining)
-  for entry in removed:
+  recording_map.set_entries(record_id, [])
+  for entry in entries:
     log.warning('gave up trail %s while settling record %s', entry.id, record_id)
+
+
+def _drop_last(recording_map: RecordingMap, record_id: str, condition: str) -> None:
+  """remove the record's last entry, whose trail is `condition` and holds no row."""
+  *entries, dropped = recording_map.records[record_id]
+  recording_map.set_entries(record_id, entries)
+  log.info('dropped %s trail %s from record %s', condition, dropped.id, record_id)
