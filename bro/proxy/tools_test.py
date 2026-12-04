@@ -391,6 +391,51 @@ async def test_a_report_answer_cannot_answer_a_later_question_or_clear_later_rep
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('with_report', [False, True], ids=['question-only', 'with-report'])
+async def test_an_answer_can_retire_its_question_without_clearing_reports(
+  proxy, journal, with_report
+):
+  messages = [_worker(5, 'question', 'did the other child finish?', id='A1', pending=True)]
+  if with_report:
+    messages.insert(0, _worker(4, 'notice', 'PR opened'))
+  journal.chat['Q1'] = messages
+  batch = (await proxy('track', quest_id='Q1', label='first'))['open']
+  reply = 'the other child reported completion'
+
+  status = await proxy(
+    'answer', text=reply, batch_id=batch['batch_id'], through=0, **_question(batch)
+  )
+
+  assert journal.sent('Q1') == [('reply', 'A1', reply)]
+  if with_report:
+    assert status['open']['questions'] == []
+    assert status['open']['items'] == [batch['items'][0]]
+  else:
+    assert status == {'open': None, 'queue_size': 0}
+
+
+@pytest.mark.asyncio
+async def test_an_answer_without_acknowledgment_leaves_its_pending_side_exchange(proxy, journal):
+  journal.chat['Q1'] = [
+    _worker(4, 'question', 'did the other child finish?', id='A1', pending=True)
+  ]
+  batch = (await proxy('track', quest_id='Q1', label='first'))['open']
+  asked = await proxy('ask', text='which child?', **_question(batch))
+
+  status = await proxy(
+    'answer', text='yes', batch_id=batch['batch_id'], through=0, **_question(batch)
+  )
+
+  assert status == {'open': None, 'queue_size': 1}
+  proxy.deliver({**_worker(200, 'reply', 'child two', reply_to=asked['asked']), 'mission': 'Q1'})
+  after = (await proxy('status'))['open']
+  assert after['questions'] == []
+  [question] = after['items']
+  [side] = question['side_questions']
+  assert side['reply'] == 'child two'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('target', ['A1', 'C1'])
 async def test_an_answer_reaches_the_shown_question_after_a_newer_counter_question(
   proxy, journal, target

@@ -34,7 +34,8 @@ _SETTLE_DESCRIPTION = (
   'queued. return the new status and `resolved_items` if removed items had side exchanges.'
 )
 _ANSWER_DESCRIPTION = (
-  'send the principal’s answer and clear reports shown with it. '
+  'send an answer and clear reports shown with it. '
+  'an answered question with no side exchanges leaves the queue. '
   + _BATCH_DESCRIPTION
   + _QUESTION_DESCRIPTION
   + 'for a displayed batch with no question, pass `batch_id` and '
@@ -168,8 +169,10 @@ def server(store: Callable[[], watches.Store]) -> llm_mcp.InProcessMCPServer:
       return item, None, None
     return batch.items[-1], None, None
 
-  def settle(queue: Queue, batch: Batch, through: Optional[int]) -> dict[str, Any]:
-    removed = queue.settle(batch, through)
+  def settle(
+    queue: Queue, batch: Batch, through: Optional[int], *, answered: Optional[Item] = None
+  ) -> dict[str, Any]:
+    removed = queue.settle(batch, through, answered=answered)
     view = queue.status_view()
     resolved = [item_view(item) for item in removed if item.side_questions]
     if resolved:
@@ -195,10 +198,12 @@ def server(store: Callable[[], watches.Store]) -> llm_mcp.InProcessMCPServer:
         raise ProxyError(f'child ({batch.child}) has ended: dismiss its report')
       item, pending, counter = target(batch, item_id, question_id, report_only=through is not None)
       quest_id = queue.child(batch.child).quest_id
+      answered = None
       if pending is not None:
         delivered(batch.child, lambda: quest.reply(quest_id, pending, text))
         if counter is None:
           item.original_answered = True
+          answered = item
         else:
           counter.counter_answered = True
       else:
@@ -208,7 +213,7 @@ def server(store: Callable[[], watches.Store]) -> llm_mcp.InProcessMCPServer:
         ):
           raise ProxyError('there is no shown report to answer')
         delivered(batch.child, lambda: quest.say(quest_id, 'notice', text))
-      return settle(queue, batch, through)
+      return settle(queue, batch, through, answered=answered)
 
   async def answer(
     text: str,
