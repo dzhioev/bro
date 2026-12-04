@@ -3,8 +3,9 @@
 Claude Code writes one jsonl transcript per session id under the project's
 transcripts dir, and the session writes to one of them at a time. The recorder
 follows that one, and each stretch it follows is a trail of its own: a trail
-takes every line of the transcript no trail holds, from the first such line on.
-Which trail holds which lines of which transcript is the session's recording map
+takes every line of the transcript no trail holds, from the first such line on,
+and starts once one of those lines carries a record uuid. Which trail holds
+which lines of which transcript is the session's recording map
 (`bro/trails/record/recording_map.py`), and the recorder decides each trail's
 edge from that map and the transcripts alone:
 
@@ -21,10 +22,17 @@ edge from that map and the transcripts alone:
 
 Each trail is started under an id the recorder mints and writes to the map
 first, so a start whose reply was lost is answered with the trail it started.
-The recorder ends the trail when the session moves to another transcript,
-marking its entry ended; a transcript it turns back to is followed by the same
-rules. A transcript that shrank below its trail ends that trail and loses its
-entries.
+
+The recorder starts with the most recently modified transcript. It moves to
+another once that one has a trail to start and holds a record newer, by its
+`timestamp`, than any the followed transcript holds, and the followed one is
+quiet or claude has exited. Claude Code writes lines without a record uuid to
+the transcript it leaves just after it starts writing the one it enters, which
+can leave that one the most recently modified; those the recorder has not read
+when it moves wait for that transcript's next trail. Moving first records what
+the followed transcript is owed, then ends its trail, marking its entry ended;
+a transcript the recorder turns back to is followed by the same rules. A
+transcript that shrank below its trail ends that trail and loses its entries.
 
 Quiet ticks report liveness without appending a record. The current trail id is published to the session's
 trail pointer (`monitor/trail_pointer.py`) for summon provenance.
@@ -43,6 +51,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
@@ -154,6 +163,23 @@ def _record_uuid(raw: str) -> Optional[str]:
   return uuid if isinstance(uuid, str) else None
 
 
+def _newest_record(lines: Iterable[str], newest: Optional[datetime]) -> Optional[datetime]:
+  """the later of `newest` and when the latest record among `lines` was written,
+  by its `timestamp`, which a copied record keeps from its original."""
+  for line in lines:
+    record = _record(line)
+    uuid = record.get('uuid')
+    if not isinstance(uuid, str):
+      continue
+    timestamp = record.get('timestamp')
+    if not isinstance(timestamp, str):
+      raise ValueError(f'record {uuid} carries no timestamp')
+    written = datetime.fromisoformat(timestamp)
+    if newest is None or written > newest:
+      newest = written
+  return newest
+
+
 @dataclass(frozen=True)
 class _Transcript:
   """a transcript's complete lines as one read found them, the record uuid each
@@ -173,8 +199,11 @@ class _Transcript:
         line_by_uuid.setdefault(uuid, line)
     return cls(lines, uuids, line_by_uuid)
 
-  def first_record(self) -> Optional[int]:
-    return next((line for line, uuid in enumerate(self.uuids) if uuid is not None), None)
+  def first_record(self, start: int = 0) -> Optional[int]:
+    """the first line from `start` on carrying a record uuid."""
+    return next(
+      (line for line in range(start, len(self.uuids)) if self.uuids[line] is not None), None
+    )
 
 
 def _signature(path: Path) -> Optional[_Signature]:
@@ -213,6 +242,16 @@ class _Plan:
 _ROOT = _Plan((Span(0),))
 
 
+@dataclass(frozen=True)
+class _Copy:
+  """a copy's stretch before its history is looked up: the record it copies,
+  its first line carrying a record uuid, and its first record of its own."""
+
+  origin: str
+  first_record: int
+  first_own: int
+
+
 class _Planner:
   """one pass deciding the trail a transcript's next stretch starts, reading
   each transcript, settling each record, and probing and verifying each trail at
@@ -230,11 +269,36 @@ class _Planner:
   def plan(self, record_id: str) -> Optional[_Plan]:
     """the trail to start for `record_id`, or None while it holds nothing to
     start one from."""
+    stretch = self._stretch(record_id)
+    if not isinstance(stretch, _Copy):
+      return stretch
+    transcript = self._transcript(record_id)
+    for line in range(stretch.first_own - 1, stretch.first_record - 1, -1):
+      uuid = transcript.uuids[line]
+      holder = None if uuid is None else self._holder(stretch.origin, uuid, frozenset())
+      if holder is not None:
+        trail_id, step = holder
+        spans = (Span(line + 1),)
+        if stretch.first_record > 0:
+          spans = (Span(0, stretch.first_record), *spans)
+        return _Plan(spans, {'trail_id': trail_id, 'step': step, 'kind': 'branch'})
+    return _ROOT
+
+  def stretch_record(self, record_id: str) -> Optional[datetime]:
+    """when the newest record of `record_id` was written, if it holds something
+    to start a trail from, settling no record but its own."""
+    if self._stretch(record_id) is None:
+      return None
+    return _newest_record(self._transcript(record_id).lines, None)
+
+  def _stretch(self, record_id: str) -> _Plan | _Copy | None:
+    """the trail to start for `record_id`, short of looking a copy's history up
+    through its origin."""
     transcript = self._transcript(record_id)
     settled = self._settle(record_id)
     if settled is not None:
       first = settled.entry.item_at(settled.extent - 1) + 1
-      if len(transcript.lines) <= first:
+      if transcript.first_record(first) is None:
         return None
       return _Plan(
         (Span(first),),
@@ -259,16 +323,7 @@ class _Planner:
     if first_own is None:
       # the copy may still be being written
       return None
-    for line in range(first_own - 1, first_record - 1, -1):
-      uuid = transcript.uuids[line]
-      holder = None if uuid is None else self._holder(origin, uuid, frozenset())
-      if holder is not None:
-        trail_id, step = holder
-        spans = (Span(line + 1),)
-        if first_record > 0:
-          spans = (Span(0, first_record), *spans)
-        return _Plan(spans, {'trail_id': trail_id, 'step': step, 'kind': 'branch'})
-    return _ROOT
+    return _Copy(origin, first_record, first_own)
 
   def _path(self, record_id: str) -> Path:
     return self._projects_dir / f'{record_id}.jsonl'
@@ -486,6 +541,11 @@ class Recorder:
     self._start: Optional[_PendingStart] = None
     # the followed transcript as it stood when its last plan waited or persisted a start
     self._read: Optional[_Signature] = None
+    # each other transcript as it stood when last planned, and when its newest
+    # record was written if it has a trail to start
+    self._others: dict[Path, tuple[_Signature, Optional[datetime]]] = {}
+    # the followed transcript, how far it was read for its newest record, and that record's time
+    self._followed_read: Optional[tuple[Path, int, Optional[datetime]]] = None
     self._refusal: Optional[Exception] = None
     # a stale pointer from a previous lifetime must not attribute this
     # session's summons to an ended trail
@@ -512,32 +572,42 @@ class Recorder:
       raise
 
   def _final_pass(self) -> bool:
-    changed = self._pass()
+    changed = self._pass(final=True)
     if self._active is None:
       return changed
     self._end(self._active)
     return True
 
-  def _pass(self) -> bool:
-    candidate = self._pick_transcript()
+  def _pass(self, *, final: bool = False) -> bool:
+    """one pass; `final` once claude has exited, when a followed transcript
+    grows no more."""
     followed = self._followed
-    changed = False
-    if followed is not None and candidate is not None and candidate != followed:
-      if self._is_quiet(followed):
-        changed = self._leave()
-      else:
-        # a live followed transcript plus an unrelated newer jsonl: hold rather
-        # than flip recording back and forth between two growing files
-        log.warning(
-          'transcript %s appeared while %s is still growing; holding',
-          candidate.stem[:12],
-          followed.stem[:12],
-        )
-    if self._followed is None:
-      self._followed = candidate
-    if self._followed is None:
+    if followed is None:
+      return self._follow(self._pick_transcript())
+    target = self._switch_target(followed)
+    moving = target is not None and (final or self._is_quiet(followed))
+    if target is not None and not moving:
+      # a live followed transcript plus an unrelated growing one: hold rather
+      # than flip recording back and forth between the two
+      log.warning(
+        'transcript %s has lines to record while %s is still growing; holding',
+        target.stem[:12],
+        followed.stem[:12],
+      )
+    # the followed transcript gets what it is owed before the recorder moves:
+    # a trail's start, its new lines, or the end of a trail it shrank below
+    changed = self._advance(followed)
+    if not moving:
       return changed
-    return self._advance(self._followed) or changed
+    left = self._leave()
+    return self._follow(target) or left or changed
+
+  def _follow(self, path: Optional[Path]) -> bool:
+    self._followed = path
+    if path is None:
+      return False
+    self._others.pop(path, None)
+    return self._advance(path)
 
   def _advance(self, path: Path) -> bool:
     active = self._active
@@ -551,6 +621,7 @@ class Recorder:
     )
     self._end(active, forget=True)
     self._followed = None
+    self._followed_read = None
     return True
 
   # --- following ------------------------------------------------------------------
@@ -574,6 +645,53 @@ class Recorder:
         best_mtime = mtime
     return best
 
+  def _switch_target(self, followed: Path) -> Optional[Path]:
+    """the transcript the session's conversation moved to: of those with a
+    trail to start, the one holding the newest record, when that record is
+    newer than any the followed transcript holds."""
+    newest: Optional[tuple[datetime, Path]] = None
+    for path in self.projects_dir.iterdir():
+      if path.suffix != '.jsonl' or path == followed or _modified_at(path) < self.started_after:
+        continue
+      written = self._stretch_record(path)
+      if written is not None and (newest is None or written > newest[0]):
+        newest = (written, path)
+    if newest is None:
+      return None
+    followed_newest = self._followed_newest(followed)
+    if followed_newest is not None and newest[0] <= followed_newest:
+      return None
+    return newest[1]
+
+  def _followed_newest(self, followed: Path) -> Optional[datetime]:
+    """when the followed transcript's newest record was written, reading only
+    what it has grown by since the last call."""
+    signature = _signature(followed)
+    if signature is None:
+      return None
+    known = self._followed_read
+    if known is None or known[0] != followed or signature.size < known[1]:
+      known = (followed, 0, None)
+    lines, byte_extent = read_lines_after(followed, known[1])
+    newest = _newest_record(lines, known[2])
+    self._followed_read = (followed, byte_extent, newest)
+    return newest
+
+  def _stretch_record(self, path: Path) -> Optional[datetime]:
+    """when the newest record of a transcript other than the followed one was
+    written, if it has a trail to start."""
+    signature = _signature(path)
+    if signature is None:
+      return None
+    known = self._others.get(path)
+    if known is not None and known[0] == signature:
+      return known[1]
+    # not `plan`: it settles a copy's origin, which may be the followed
+    # transcript with its trail still open
+    written = _Planner(self._map, self.client, self.projects_dir).stretch_record(path.stem)
+    self._others[path] = (signature, written)
+    return written
+
   def _is_quiet(self, path: Path) -> bool:
     if _modified_at(path) < self.started_after:
       return True
@@ -589,6 +707,7 @@ class Recorder:
       self._end(self._active)
       ended = True
     self._followed = None
+    self._followed_read = None
     self._start = None
     self._read = None
     return ended

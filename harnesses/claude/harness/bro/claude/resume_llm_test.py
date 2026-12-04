@@ -10,9 +10,10 @@ The session recorder decides each trail's edge from those files alone
 `SessionStart` hook (`session_start.py`) registers each transcript it is told,
 and on a resume returns the notice as additional context, which has to reach
 the request and the transcript ahead of the next user line; a resume that
-ends before any input has to leave no line carrying a uuid. The route through
-`ride` resumes a recorded session, branches it, and reads the edges its trails
-got and the notice its transcript carries."""
+ends before any input has to leave no line carrying a uuid, and so does the
+session in a transcript it switches from with `/branch` or `/resume`. The route
+through `ride` resumes a recorded session, branches it, and reads the trails it
+got, one per stretch, and the notice its transcript carries."""
 
 import json
 import os
@@ -236,13 +237,16 @@ _SECRET = 'PELICAN'
 
 
 def _hooked_settings(root: Path) -> tuple[str, Path]:
-  """`--settings` running a `SessionStart` hook that logs what it is told, and on a
-  resume adds a context naming the secret word; with the log it writes."""
+  """`--settings` running a `SessionStart` hook that logs what it is told, with the
+  count of lines each transcript beside it holds as `lines`, and on a resume
+  adds a context naming the secret word; with the log it writes."""
   starts = root / 'starts.jsonl'
   hook = root / 'hook.py'
   hook.write_text(
-    'import json, sys\n'
+    'import json, pathlib, sys\n'
     'payload = json.load(sys.stdin)\n'
+    'transcripts = pathlib.Path(payload["transcript_path"]).parent.glob("*.jsonl")\n'
+    'payload["lines"] = {path.stem: len(path.read_bytes().splitlines()) for path in transcripts}\n'
     f'with open({str(starts)!r}, "a") as starts:\n'
     '  starts.write(json.dumps(payload) + "\\n")\n'
     'if payload["source"] == "resume":\n'
@@ -334,6 +338,35 @@ def test_branch_and_clear_start_the_transcript_each_opens(tmp_path: Path, claude
   opened = {Path(branched['transcript_path']), Path(cleared['transcript_path'])}
   assert len(opened) == 2 and first not in opened
   assert all(path.parent == first.parent for path in opened)
+
+
+def test_a_transcript_the_session_switches_from_gets_no_line_carrying_a_uuid(
+  tmp_path: Path, claude: Path
+) -> None:
+  config = _config(tmp_path)
+  settings, starts = _hooked_settings(tmp_path)
+  argv = [str(claude), '--model', 'haiku', '--settings', settings, 'Reply with the word ONE.']
+  with terminal(argv, _environment(config), tmp_path) as tui:
+    _await(lambda: len(_transcripts(config / 'projects')) == 1, 'no transcript')
+    [first] = _transcripts(config / 'projects')
+    _await(lambda: _replied(_records(first), 'ONE'), 'no reply to the first prompt')
+    tui.type_line('/branch')
+    _await(lambda: len(_starts(starts)) == 2, 'no SessionStart for the branch')
+    [branch] = [path for path in _transcripts(config / 'projects') if path != first]
+    branched_at = _starts(starts)[1]['lines'][first.stem]
+    _await(lambda: len(_records(first)) > branched_at, 'no line after the branch')
+    tui.type_line(f'/resume {first.stem}')
+    _await(lambda: len(_starts(starts)) == 3, 'no SessionStart for the return')
+    returned = _starts(starts)[2]
+    _await(
+      lambda: len(_records(branch)) > returned['lines'][branch.stem], 'no line after the return'
+    )
+
+  assert returned['transcript_path'] == str(first)
+  left_at_branch = _records(first)[branched_at : returned['lines'][first.stem]]
+  assert not any('uuid' in record for record in left_at_branch)
+  left_at_return = _records(branch)[returned['lines'][branch.stem] :]
+  assert not any('uuid' in record for record in left_at_return)
 
 
 def _ride(data: Path, *arguments: str, **options: Any) -> subprocess.CompletedProcess:
@@ -428,8 +461,8 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
   assert context == [resume_notice(launches[1].facts, launches[0].facts)]
 
   entries = _entries(session)
-  earlier, resumed, *continued_extras = entries[transcript.stem]
-  branched, *branch_extras = entries[branch.stem]
+  earlier, resumed = entries[transcript.stem]
+  [branched] = entries[branch.stem]
   origin = _records(transcript)
   copy = _records(branch)
   own = _first_own(copy, origin)
@@ -451,15 +484,4 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
       'step': original - resumed['spans'][0][0],
       'kind': 'branch',
     }
-    for extra in (*continued_extras, *branch_extras):
-      header = store.get_trail(extra['id'])
-      rows = store.collect_rows(header['id'], extent=header['extent'])
-      assert rows, extra['id']
-      for row in rows:
-        record = json.loads(row['record'])
-        assert 'uuid' not in record and record.get('type') not in ('user', 'assistant'), (
-          extra['id'],
-          row['step'],
-        )
-  branch_stop = branch_extras[0]['spans'][0][0] if branch_extras else None
-  assert branched['spans'] == [[last_copied + 1, branch_stop]]
+  assert branched['spans'] == [[last_copied + 1, None]]
