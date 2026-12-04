@@ -65,6 +65,10 @@ End short;
 the user will pull more detail when they want it
 — except from a relayed answer, which keeps its source's hedges, caveats and open points, since the user cannot pull what they don't know is there.
 
+A term the user has not used and no final message has explained
+— another bro's, a page's, a document's, a tool's, or your own shorthand — gets a few plain words where it first reaches them;
+quoted text keeps its words, with the gloss beside it.
+
 Offer further work only when the message asks for no other decision and the user is not leading a discussion.
 Otherwise, wait until the subject closes.
 Make the offer once.
@@ -89,9 +93,7 @@ Wrong shape:
 Right shape:
 
 ```
-Unlikely — sorting is ~2% of the runtime, the bottleneck is I/O in the load
-phase. Quicksort would also cost stability, which dedup relies on. If speed
-matters, batching the reads is the lever.
+Unlikely — sorting takes about 2% of the runtime; reading the data is the slow part. Quicksort could also reorder equal items, and removing duplicates relies on keeping them in order. To speed it up, read more data at once.
 ```
 
 Example — the user asked for a booking, it's done, and nothing else needs a decision.
