@@ -16,7 +16,6 @@ def test_defaults_are_consumer_neutral():
   assert config.image_build.connection_name is None
   assert config.image_build.connection_arn is None
   assert config.image_build.image_build_script == 'oops/image_build.sh'
-  assert config.trails.spillover_bucket_name == 'bro-trails-{account}'
   assert config.repository_names == ('bro-trails-server',)
 
 
@@ -69,7 +68,6 @@ def test_account_names_are_resolved_from_the_infra_namespace():
       'trails': {
         'stack_name': 'CustomTrails',
         'repository': 'api',
-        'spillover_bucket_name': 'custom-trails-{account}',
         'service_name': 'custom-trails',
       },
     },
@@ -136,13 +134,6 @@ def test_resolve_reads_the_infra_credential():
         'oops': {'repositories': {'api': {'stack_name': 'APIRepository'}}},
       },
       'infra.oops.repositories.api.repository_name is required',
-    ),
-    (
-      {
-        'delegated_subdomain': 'services.example.com',
-        'oops': {'trails': {'spillover_bucket_name': 'trails-{region}'}},
-      },
-      'spillover_bucket_name supports only',
     ),
     (
       {

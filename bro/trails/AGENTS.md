@@ -77,10 +77,6 @@ These lines identify installations still on `/v1` but do not prove every older s
 
 ### Moving the hosted store
 
-To exercise the dual-store configuration locally, set `TRAILS_POSTGRES_DSN` to a disposable database's libpq DSN and run `uv run -q oops/trails/server/run_local.sh --host 127.0.0.1`.
-The script provisions the transition tables and keeps the local legacy store in a temporary directory;
-use a fresh database for a fresh cutover.
-
 Use a `trails` service credential with read and administer permissions throughout the move.
 Rehearse with recording running: time a full snapshot, then convert, import, check and sample the `/v2` reads before `trails reset`.
 A rehearsal can see legacy headers and rows from different moments;
@@ -222,7 +218,7 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
   `harnesses/claude/harness/bro/claude/trail_recorder_test.py` drives the adapter-owned recorder over one.
   `legacy/network_test.py` owns transport/retry/error mapping;
   `server/dynamo_test.py` owns Dynamo mechanics over moto-emulated DynamoDB and S3.
-  `server/dynamo.py` owns the table, key, and index schema consumed by that fixture and by `bro.oops.cdk.trails.TrailsServerStack`.
+  `server/dynamo.py` owns the table, key, and index schema used by the moto fixture.
 
 ## Surfaces
 

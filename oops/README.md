@@ -65,7 +65,8 @@ The CDK stacks built from this configuration ship separately, as `bro-oops-cdk` 
 The repository app is `cdk/deployment/app.py`, which synthesizes in the `bro-oops-cdk` project's own environment, and `trails/server/deploy.sh` deploys its stacks in dependency order.
 A managed session running the trails rollout scripts needs `infra` granted at launch.
 `trails/server/bootstrap.sh` creates the runtime token parameter.
-`verify_image.sh` smoke-tests the dual-store image, and `verify.sh` waits for the ECS rollout before probing health and an authenticated `/v2` read.
+`verify_image.sh` smoke-tests the PostgreSQL-backed image;
+`verify.sh` waits for the ECS rollout before probing health and an authenticated `/v2` read.
 `plan.sh` diffs the stack roster `deployment_config.sh` declares
 — the one `deploy.sh` rolls, in the two groups the image build sits between.
 `cdk_diff` reports an unsafe plan for a resource the deploy would replace, destroy or orphan,
@@ -78,7 +79,9 @@ The image uses the shared `bro-server-base`, and `image_build.sh` stages the fra
 Its baked `trails/server/creds.json` is a self-contained store config whose `sources` map annotates the `trails` and `trails_tokens` SSM names;
 the image therefore ships the store shape beside the framework version that reads it (`bro/reference/ride.md`, "Session permissions and credentials").
 
-See the [Trails reference](../bro/reference/trails.md#running-your-own-postgresql-store) for self-managed PostgreSQL and the [developer map](../bro/trails/AGENTS.md#dual-store-transition) for the hosted migration.
+For a local run, point `TRAILS_POSTGRES_DSN` at a disposable PostgreSQL database and run `uv run -q oops/trails/server/run_local.sh --host 127.0.0.1`.
+The script uses the token from your `trails` credential.
+See the [Trails reference](../bro/reference/trails.md#running-your-own-postgresql-store) for self-managed deployments.
 
 ## Development
 

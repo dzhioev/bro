@@ -45,9 +45,9 @@ mkdir "$smoke_directory/creds"
 printf '%s\n' '{}' >"$smoke_directory/creds.json"
 docker run --rm --interactive --network "$network" --entrypoint python \
   --env 'TRAILS_POSTGRES_DSN=host=postgres dbname=trails user=postgres password=smoke-password sslmode=disable' \
-  "$_SMOKE_IMAGE" - <"$HERE/provision_local.py" >"$smoke_directory/creds/trails.cred"
+  "$_SMOKE_IMAGE" - <"$HERE/local_store_config.py" >"$smoke_directory/creds/trails.cred"
 printf '%s\n' \
-  '{"tokens": {"smoke": {"token": "test-token", "permissions": ["read", "write", "admin"]}}}' \
+  '{"tokens": {"smoke": {"token": "test-token", "permissions": ["read", "write"]}}}' \
   >"$smoke_directory/creds/trails_tokens.cred"
 
 smoke_copy "$smoke_directory/creds.json" /app/.configs/creds.json
@@ -58,9 +58,8 @@ smoke_start 8004 --network "$network"
 
 smoke_await /health
 smoke_assert_status /health 200
-smoke_assert_status /v1/trails 401
-smoke_assert_status /v1/trails/anything 401 -H 'Authorization: Bearer wrong'
-smoke_assert_status /v1/trails 200 -H 'Authorization: Bearer test-token'
+smoke_assert_status /v2/trails 401
+smoke_assert_status /v2/trails/anything 401 -H 'Authorization: Bearer wrong'
 smoke_assert_status /v2/trails 200 -H 'Authorization: Bearer test-token'
 docker exec "$_SMOKE_CID" python /app/verify_routes.py \
   http://127.0.0.1:8004 test-token /app/image_cases.json
