@@ -4,12 +4,12 @@ description:
 
 This spell should be used when the session is to stand in for its principal toward several summoned bros at once, passing every decision between them
 — "[[proxy @dev to fix each of these tasks]]", "run these sessions through you", "be my proxy for these fixes", "relay their questions to me one at a time".
-Starts a child per unit of work and tracks each in the proxy queue the session watch fills,
-shows the principal one child’s queued messages at a time, and passes the principal's words back, deciding nothing for the principal.
+Starts a child per unit of work, tracks each in the proxy queue the session watch fills,
+and shows the principal one child’s queued messages at a time without making decisions for them.
 The principal is the human in a root session's chat, or a summoned session's summoner, so proxies chain.
 A human principal can ask to run the proxy in the background alongside other conversation.
 
-version: 2.3.0
+version: 2.4.0
 ---
 
 # Proxy
@@ -19,7 +19,7 @@ The principal is whoever this session answers to:
 the human in the chat when the banner (`bro::banner`) says `summoned: no`,
 and its summoner when it says `summoned: yes`.
 The children do the work;
-every decision they need from a human comes to the principal, one at a time, and the principal's words go back to them.
+every decision they need from a human comes to the principal, one at a time.
 
 The `proxy` session watch handler queues each tracked child's questions, notices, replies and end as *items* in one **batch** per child.
 The first ready batch is **open**;
@@ -46,7 +46,8 @@ Its prompt carries the unit and says:
 - its principal, the user when this session's principal is the human in its chat, is reached only through questions on this quest;
 - when its procedure would ask a human for a decision, approvals included, it asks on this quest and waits for the reply;
   evidence its procedure accepts without asking, such as the principal's approving review, needs no question;
-- this session answers only with the principal's words, so a decision in a reply, an approval included, is the principal's and never this session's;
+- any decision in a reply, an approval included, is the principal's and never this session's;
+  this session may answer a coordination question with a verified fact in its own voice;
 - corrections may come as notices, to act on at once.
 
 Whatever the request says about how a particular procedure takes its approvals goes into the prompt as the principal wrote it.
@@ -59,6 +60,7 @@ Read the whole batch with `bro::page` if the tool output was cut.
 If it contains numbered notices that make up a child's multipart presentation, hold the batch until the binding question arrives so the parts cannot be acknowledged separately.
 Check that every part named by the question is present, then show the parts together in order when the presentation mode calls for it.
 If a part is missing or the child ends without asking the binding question, report the incomplete presentation without asking the principal to answer it.
+Before presenting a batch, check whether you can answer any purely factual coordination question under the Authority rules below.
 
 ## Human principal
 
@@ -171,6 +173,21 @@ When proxying to a summoner, preserve any active presentation as described above
 
 Never answer a child's question with a decision of your own.
 Consent the principal gave elsewhere, such as an approval on a platform, is confirmed in this conversation before it is passed on.
+
+When a procedure requires exact reply text, show that text alongside the child's quoted question and ask the principal to confirm sending it.
+For example, show `approved <head>` with the full commit SHA filled in.
+Bind the proposed text to the question in the presented snapshot.
+Send it unchanged only after the principal confirms that proposal;
+do not reuse a confirmation for a different question or changed text.
+When no exact reply is required, relay the principal's decision in their own words.
+
+You may answer a purely factual coordination question yourself when you have verified the fact, such as a sibling's reported completion of a prerequisite.
+Do not infer a decision or give permission to proceed from that fact.
+For a child proxy's presentation, check the whole presentation, including any numbered parts:
+answer it yourself only if the reply settles just that factual question at every hop.
+If the presentation includes reports or you cannot establish what the reply settles, relay the presentation intact to the principal.
+Use `proxy::answer` with the question's `batch_id`, `item_id` and `question_id` and `through=0` so the reply does not acknowledge reports on the principal's behalf.
+
 Your own advice is welcome, labelled as yours, beside the child's text and never in place of it.
 
 ## Lines the queue already holds

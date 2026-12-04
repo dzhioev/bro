@@ -184,10 +184,14 @@ class Queue:
     else:
       batch.items.append(item)
 
-  def settle(self, batch: Batch, through: Optional[int]) -> list[Item]:
+  def settle(
+    self, batch: Batch, through: Optional[int], *, answered: Optional[Item] = None
+  ) -> list[Item]:
     removed, kept = [], []
     for item in batch.items:
-      if (through is None or item.revision <= through) and not item.questions():
+      shown = through is None or item.revision <= through
+      answered_without_side_exchanges = item is answered and not item.side_questions
+      if (shown or answered_without_side_exchanges) and not item.questions():
         removed.append(item)
       else:
         kept.append(item)
