@@ -10,7 +10,7 @@ A summon needs a usable target in the summoner's host authority
 — read the banner's live `may_summon` row and any conditional `for` restrictions
 — so a denial stays a normal outcome the spell relays.
 
-version: 1.26.0
+version: 1.26.1
 ---
 
 # Ask
@@ -41,6 +41,8 @@ From the user's wording extract:
   Spell out concrete names, refs, and expectations.
   Ask for what the user actually wants in the final answer;
   live messages handle progress and questions but do not replace that deliverable.
+  When a spawned child in its own workspace is expected to return commits, ask it to push a branch or mint a patch before answering and to include the branch or artifact ref in its answer.
+  A clean exit normally removes that workspace, so a commit SHA alone is not a handoff.
   When the user needs something before the child ends, such as a link or a ready signal, ask the child to send it as a notice once it exists.
   Shape the request around the target's card and leave mechanics to its own tools.
 
