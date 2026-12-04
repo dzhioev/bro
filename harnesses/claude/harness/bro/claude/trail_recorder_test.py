@@ -1,7 +1,9 @@
 import contextlib
+import itertools
 import json
 import os
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -66,8 +68,14 @@ class _Store(LocalStore):
     return super().append_records(trail_id, offset, records, tools=tools)
 
 
+_WRITTEN = itertools.count()
+
+
 def _record(**fields: Any) -> str:
-  return json.dumps({'version': '2.1.216', 'timestamp': '2026-01-01T00:00:00.000Z', **fields})
+  """a transcript record, stamped after every record made before it."""
+  written = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(milliseconds=next(_WRITTEN))
+  timestamp = written.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+  return json.dumps({'version': '2.1.216', 'timestamp': timestamp, **fields})
 
 
 def _user(text: str, uuid: str, **fields: Any) -> str:
@@ -110,6 +118,8 @@ def _interrupt_notice() -> str:
 
 
 _EPHEMERA = json.dumps({'type': 'mode', 'mode': 'normal'})
+_COST_STATE = json.dumps({'type': 'cost-state'})
+_LAST_PROMPT = json.dumps({'type': 'last-prompt', 'lastPrompt': 'hello', 'leafUuid': 'a1'})
 
 
 def _branched(lines: list[str], origin: str, session_id: str) -> list[str]:
@@ -202,6 +212,26 @@ def _write(projects: Path, record_id: str, lines: list[str]) -> Path:
   path = projects / f'{record_id}.jsonl'
   path.write_text('\n'.join(lines) + '\n')
   return path
+
+
+class _Clock:
+  """writes transcripts modified strictly in the order written, which a file
+  system's coarse timestamps do not promise for writes in quick succession."""
+
+  def __init__(self, projects: Path):
+    self._projects = projects
+    self._now = time.time_ns()
+
+  def write(self, record_id: str, lines: list[str]) -> Path:
+    path = _write(self._projects, record_id, lines)
+    self._now += 1_000_000
+    os.utime(path, ns=(self._now, self._now))
+    return path
+
+
+@pytest.fixture
+def clock(environment: Path) -> _Clock:
+  return _Clock(environment)
 
 
 def _entries(record_id: str) -> list[dict]:
@@ -489,17 +519,26 @@ class TestResume:
     assert _rows(store, current['id']) == missed + resumed
     assert path.read_text().splitlines() == _rows(store, first['id']) + _rows(store, current['id'])
 
-  def test_a_resumed_transcript_waits_for_a_line_of_its_own(self, environment, store):
+  def test_a_resumed_transcript_waits_for_a_record_of_its_own(self, environment, store):
     lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
     _write(environment, 'seg-1', lines)
     _lifetime(environment, store)
     recorder = _recorder(environment, store)
 
     assert recorder.tick() is False
+    # a resume ended before any input adds lines without a record uuid
+    closed_early = [*lines, _EPHEMERA, _LAST_PROMPT]
+    _write(environment, 'seg-1', closed_early)
     assert recorder.tick() is False
     assert recorder.finalize() is False
     assert len(store.starts) == 1
     assert len(_entries('seg-1')) == 1
+
+    resumed = [_user('resumed', 'u2')]
+    _write(environment, 'seg-1', [*closed_early, *resumed])
+    assert _recorder(environment, store).tick() is True
+    _, current = _entries('seg-1')
+    assert _rows(store, current['id']) == [_EPHEMERA, _LAST_PROMPT, *resumed]
 
   def test_a_rewritten_transcript_loses_its_entries_and_records_a_root(self, environment, store):
     _write(environment, 'seg-1', [_user('hello', 'u1'), _assistant('hi', 'a1')])
@@ -625,7 +664,8 @@ class TestCopies:
     root = self._recorded(environment, store, 'seg-1', first)
     head = [json.dumps({'type': 'permission-mode', 'permissionMode': 'default'})]
     copied = _forked(first, 'seg-2')
-    middle = self._recorded(environment, store, 'seg-2', [*head, *copied, _user('second', 'v1')])
+    second = _user('second', 'v1')
+    middle = self._recorded(environment, store, 'seg-2', [*head, *copied, second])
     assert _entries('seg-2')[0]['forked_from'] == {'trail_id': root, 'step_id': 1, 'kind': 'branch'}
     # a branch of the second transcript at a line it copied from the first
     own = [_user('third', 'w1')]
@@ -637,7 +677,7 @@ class TestCopies:
     assert entry['forked_from'] == {'trail_id': root, 'step_id': 1, 'kind': 'branch'}
     assert entry['spans'] == [[2, None]]
     assert _rows(store, entry['id']) == own
-    assert _rows(store, middle) == [*head, _user('second', 'v1')]
+    assert _rows(store, middle) == [*head, second]
 
   def _resumed(self, projects: Path, store: TrailsStore, first: list[str], then: list[str]) -> str:
     """record `first` and then, in a later lifetime, `then` into one transcript,
@@ -769,6 +809,189 @@ class TestSwitching:
     assert recorder.finalize() is True
     assert _entries('seg-c')[-1]['ended'] is True
     assert trail_pointer.read(_pointer()) is None
+
+  def test_a_line_left_in_the_transcript_a_branch_copied_keeps_the_branch_trail(
+    self, environment, store, clock
+  ):
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    assert recorder.tick() is True
+    [origin] = _entries('seg-a')
+    copied = _branched(lines, 'seg-a', 'seg-b')
+    own = [_user('branched', 'u2')]
+    clock.write('seg-b', [*copied, *own])
+    assert recorder.tick() is True
+    [branch] = _entries('seg-b')
+
+    # `/branch` writes to the transcript it left after the one it entered
+    clock.write('seg-a', [*lines, _COST_STATE, _LAST_PROMPT])
+    assert recorder.tick() is False
+    store_calls = len(store.appends)
+    assert recorder.tick() is False
+    assert len(store.appends) == store_calls
+    reply = [_assistant('ok', 'a2')]
+    clock.write('seg-b', [*copied, *own, *reply])
+    assert recorder.tick() is True
+    assert recorder.finalize() is True
+
+    assert _entries('seg-a') == [{**origin, 'ended': True}]
+    assert _entries('seg-b') == [{**branch, 'ended': True}]
+    assert _rows(store, origin['id']) == lines
+    assert _rows(store, branch['id']) == [*own, *reply]
+    assert len(store.starts) == 2
+
+  @pytest.mark.parametrize('passes', [2, 0], ids=['passes', 'shutdown'])
+  def test_a_branch_record_written_beside_a_line_left_in_its_origin_is_recorded(
+    self, environment, store, clock, passes
+  ):
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    recorder.tick()
+    [origin] = _entries('seg-a')
+    copied = _branched(lines, 'seg-a', 'seg-b')
+    clock.write('seg-b', copied)
+    assert recorder.tick() is False
+
+    # the branch's record and the line left in its origin reach one pass
+    own = [_user('branched', 'u2')]
+    clock.write('seg-b', [*copied, *own])
+    left = [_COST_STATE, _LAST_PROMPT]
+    clock.write('seg-a', [*lines, *left])
+    for _ in range(passes):
+      recorder.tick()
+    assert recorder.finalize() is True
+
+    assert _entries('seg-a') == [{**origin, 'ended': True}]
+    [branch] = _entries('seg-b')
+    assert branch['forked_from'] == {'trail_id': origin['id'], 'step_id': 1, 'kind': 'branch'}
+    assert branch['ended'] is True
+    assert _rows(store, origin['id']) == [*lines, *left]
+    assert _rows(store, branch['id']) == own
+
+  def test_the_followed_transcripts_trail_starts_before_the_shutdown_pass_moves(
+    self, environment, store, clock
+  ):
+    clock.write('seg-a', [_EPHEMERA])
+    recorder = _recorder(environment, store)
+    assert recorder.tick() is False
+    lines = [_EPHEMERA, _user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    own = [_user('branched', 'u2')]
+    clock.write('seg-b', [*_branched(lines[1:], 'seg-a', 'seg-b'), *own])
+    clock.write('seg-a', [*lines, _COST_STATE])
+
+    assert recorder.finalize() is True
+
+    [origin] = _entries('seg-a')
+    assert origin['forked_from'] is None
+    assert origin['ended'] is True
+    assert _rows(store, origin['id']) == [*lines, _COST_STATE]
+    [branch] = _entries('seg-b')
+    assert branch['forked_from'] == {'trail_id': origin['id'], 'step_id': 2, 'kind': 'branch'}
+    assert _rows(store, branch['id']) == own
+
+  @pytest.mark.parametrize('final', [False, True], ids=['pass', 'shutdown'])
+  def test_a_followed_transcripts_lost_start_is_retried_before_moving(
+    self, environment, store, clock, final
+  ):
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    store.lost_replies = 1
+    with pytest.raises(TransientUnavailable, match='reply lost'):
+      recorder.tick()
+    [entry] = _entries('seg-a')
+    own = [_user('branched', 'u2')]
+    clock.write('seg-b', [*_branched(lines, 'seg-a', 'seg-b'), *own])
+
+    assert (recorder.finalize() if final else recorder.tick()) is True
+
+    assert [origin['id'] for origin in _entries('seg-a')] == [entry['id']]
+    assert _rows(store, entry['id']) == lines
+    [branch] = _entries('seg-b')
+    assert branch['forked_from'] == {'trail_id': entry['id'], 'step_id': 1, 'kind': 'branch'}
+    assert _rows(store, branch['id']) == own
+
+  def test_a_followed_transcript_that_shrank_loses_its_entries_before_the_shutdown_pass_moves(
+    self, environment, store, clock
+  ):
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    recorder.tick()
+    [first] = _entries('seg-a')
+    clock.write('seg-a', [_user('different', 'x1')])
+    other = [_user('elsewhere', 'z1')]
+    clock.write('seg-b', other)
+
+    assert recorder.finalize() is True
+
+    assert store.get_trail(first['id'])['end']['reason'] == 'ok'
+    assert _rows(store, first['id']) == lines
+    assert _entries('seg-a') == []
+    [root] = _entries('seg-b')
+    assert root['forked_from'] is None
+    assert _rows(store, root['id']) == other
+
+  def test_a_transcript_holding_only_older_records_does_not_take_the_recording(
+    self, environment, store, clock
+  ):
+    older = [_user('earlier', 'o1'), _assistant('long ago', 'o2')]
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    recorder.tick()
+    [current] = _entries('seg-a')
+
+    # `/resume` to a transcript no trail holds writes it a line without a uuid first
+    clock.write('seg-old', [*older, _COST_STATE])
+    assert recorder.tick() is False
+    assert store.get_trail(current['id'])['end'] is None
+    assert _entries('seg-old') == []
+
+    typed = [_user('back', 'o3')]
+    clock.write('seg-old', [*older, _COST_STATE, *typed])
+    assert recorder.tick() is True
+    assert store.get_trail(current['id'])['end']['reason'] == 'ok'
+    [root] = _entries('seg-old')
+    assert root['forked_from'] is None
+    assert _rows(store, root['id']) == [*older, _COST_STATE, *typed]
+
+  def test_a_return_to_an_earlier_transcript_is_one_trail(self, environment, store, clock):
+    lines = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    clock.write('seg-a', lines)
+    recorder = _recorder(environment, store)
+    recorder.tick()
+    [origin] = _entries('seg-a')
+    own = [_user('branched', 'u2'), _assistant('ok', 'a2')]
+    branched = [*_branched(lines, 'seg-a', 'seg-b'), *own]
+    clock.write('seg-b', branched)
+    recorder.tick()
+    [branch] = _entries('seg-b')
+    left = [*lines, _COST_STATE, _LAST_PROMPT]
+    clock.write('seg-a', left)
+    recorder.tick()
+
+    # `/resume` back writes to the transcript it enters, then to the one it left
+    entered = [*left, _EPHEMERA]
+    clock.write('seg-a', entered)
+    assert recorder.tick() is False
+    clock.write('seg-b', [*branched, _COST_STATE])
+    assert recorder.tick() is True
+    exchange = [_user('back', 'u3'), _assistant('welcome', 'a3')]
+    clock.write('seg-a', [*entered, *exchange])
+    assert recorder.tick() is True
+    assert recorder.finalize() is True
+
+    earlier, back = _entries('seg-a')
+    assert earlier == {**origin, 'spans': [[0, 2]], 'ended': True}
+    assert back['forked_from'] == {'trail_id': origin['id'], 'step_id': 1, 'kind': 'resume'}
+    assert _rows(store, back['id']) == [_COST_STATE, _LAST_PROMPT, _EPHEMERA, *exchange]
+    assert _entries('seg-b') == [{**branch, 'ended': True}]
+    assert _rows(store, branch['id']) == [*own, _COST_STATE]
+    assert len(store.starts) == 3
 
   def test_switching_holds_while_the_followed_transcript_grows(self, environment, store):
     lines = [_user('hello', 'u1')]

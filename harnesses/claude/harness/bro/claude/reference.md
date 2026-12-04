@@ -307,6 +307,12 @@ The runner under `do-ride` starts a `bro.claude.trail-recorder` daemon (via `har
 `--no-trails` starts no recorder daemon.
 The recorder records each stretch of the transcript the session writes to, the lines one lifetime adds to it before switching to another, into a claude-harness *trail* of its own,
 appending newly completed lines verbatim in bounded batches on every transcript write and at its polling interval without one.
+It starts with the most recently modified transcript,
+and moves to another once that one has a line carrying a `uuid` for a new trail to take, its first own record for a copy,
+and holds a record whose `timestamp` is newer than any in the transcript it follows;
+it waits for the followed transcript to go quiet, unless Claude has exited.
+The pinned release writes lines without a `uuid` (`cost-state`, `last-prompt`) to the transcript it switches from just after it starts writing the one it enters;
+those the recorder has not read when it moves open that transcript's next trail.
 The header names the transcript and the pinned Claude Code release separately.
 `harnesses/claude/harness/bro/claude/trail_recorder.py` owns transcript acquisition and decides each trail's edge from the session's recording map (`bro.trails`) and the transcripts alone.
 Nothing reopens a trail:
