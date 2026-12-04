@@ -138,19 +138,6 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path,
     assert server[-1]['input'][0] == {'role': 'system', 'content': 'different prompt'}
     assert any(item.get('role') == 'assistant' for item in server[-1]['input'])
 
-  if calls[-1].get('response_id') is not None:
-    values = [json.loads(line) for line in runner.run_log.read_text().splitlines()]
-    for value in values:
-      value.pop('wire', None)
-    runner.run_log.write_text(''.join(json.dumps(value) + '\n' for value in values))
-    for prompt in (None, 'legacy replay'):
-      continuation = fork(
-        runner.run_log, point, system_prompt=prompt, hold='unattended', record=False, surface='test'
-      )
-      with continuation:
-        assert await continuation.send('reply', surface='test') == 'reply'
-      assert ('previous_response_id' in server[-1]) == (prompt is None)
-
 
 @pytest.mark.asyncio
 async def test_stopped_run_records_failure_usage_and_resumes_before_refused_call(

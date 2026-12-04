@@ -71,8 +71,8 @@ _NAMESPACE_MODULES = {
   'bro.oops.cdk.app': 'bro/oops/cdk/app.py',
   'bro.oops.config': 'bro/oops/config.py',
   'bro.claude.harness': 'bro/claude/harness.py',
-  'bro.claude_trails.format': 'bro/claude_trails/format.py',
-  'bro.native_trails.format': 'bro/native_trails/format.py',
+  'bro.claude_trails.projector': 'bro/claude_trails/projector.py',
+  'bro.native_trails.projector': 'bro/native_trails/projector.py',
   'bro.trails.record.spine': 'bro/trails/record/spine.py',
 }
 
@@ -181,17 +181,6 @@ def test_harnesses_register_from_their_own_distributions(wheels):
   )
 
 
-def test_trail_formats_register_from_their_own_distributions(wheels):
-  assert not _entry_points(wheels['bro']).has_section('bro.trail_formats')
-  assert dict(_entry_points(wheels['bro-claude-trails'])['bro.trail_formats']) == {
-    'claude': 'bro.claude_trails.format:CLAUDE_FORMAT',
-  }
-
-  assert dict(_entry_points(wheels['bro-native-trails'])['bro.trail_formats']) == {
-    'bro': 'bro.native_trails.format:BRO_FORMAT',
-  }
-
-
 def test_trail_projectors_register_from_their_own_distributions(wheels):
   assert not _entry_points(wheels['bro']).has_section('bro.trail_projectors')
   assert dict(_entry_points(wheels['bro-native-trails'])['bro.trail_projectors']) == {
@@ -205,7 +194,6 @@ def test_trail_projectors_register_from_their_own_distributions(wheels):
 def test_native_trails_wheel_contains_only_its_own_package(wheel_files):
   assert wheel_files['bro-native-trails'] == {
     'bro/native_trails/__init__.py',
-    'bro/native_trails/format.py',
     'bro/native_trails/projector.py',
   }
   assert not any(path.startswith('bro/native_trails/') for path in wheel_files['bro'])
@@ -382,7 +370,6 @@ for name, response in (
 ):
   assert wires.decode(name, response).reply == 'reply'
 assert from_wire_counts('responses', {'input_tokens': 5, 'output_tokens': 2})['input'] == 5
-assert wires.registry.legacy_name() == 'responses'
 assert not any(name in sys.modules for name in ('openai', 'anthropic', 'bro.native', 'ride'))
 """
   subprocess.run(
@@ -395,7 +382,7 @@ assert not any(name in sys.modules for name in ('openai', 'anthropic', 'bro.nati
   )
 
 
-def test_native_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp_path):
+def test_native_trail_projector_wheel_runs_without_a_harness_or_sdk(wheels, tmp_path):
   for distribution in ('bro', 'bro-native-trails', 'bro-wire-responses'):
     with zipfile.ZipFile(wheels[distribution]) as archive:
       archive.extractall(tmp_path)
@@ -447,8 +434,6 @@ def test_claude_harness_wheel_contains_only_its_package_and_assets(wheel_files):
 def test_claude_trails_wheel_contains_only_its_own_package(wheel_files):
   assert wheel_files['bro-claude-trails'] == {
     'bro/claude_trails/__init__.py',
-    'bro/claude_trails/format.py',
-    'bro/claude_trails/lineage.py',
     'bro/claude_trails/projector.py',
   }
 
@@ -501,7 +486,7 @@ def test_claude_dependency_edges_follow_the_distribution_boundaries(wheels):
   }
 
 
-def test_claude_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp_path):
+def test_claude_trail_projector_wheel_runs_without_a_harness_or_sdk(wheels, tmp_path):
   for distribution in ('bro', 'bro-claude-trails', 'bro-wire-messages'):
     with zipfile.ZipFile(wheels[distribution]) as archive:
       archive.extractall(tmp_path)

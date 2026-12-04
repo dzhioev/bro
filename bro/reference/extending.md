@@ -34,7 +34,7 @@ A distribution contributes through these `[project.entry-points]` groups of its 
   Explicit selection loads only that declaration; searches warn and skip a broken declaration.
   Provider and model adoption follows [llm-providers](llm_providers.md).
 - `bro.llm.wires` — SDK-free wire decode modules, `<name> = "<module>"`;
-  a module exports matching `NAME`, `CHAINING`, `decode(response)` and `counts(usage)`, and may claim untagged records with `LEGACY = True`
+  a module exports matching `NAME`, `CHAINING`, `decode(response)` and `counts(usage)`
 - `bro.llm.wire_clients` — client classes implementing `bro.llm.wire.Wire`, `<name> = "<module>:<Client>"`;
   the name matches the class's `NAME` and its decode-side entry, and the wire distribution provides its SDK dependencies in the `client` extra.
   The native harness serves recipes whose `WIRE` has an installed client, and auxiliary calls open the same clients through `bro.llm.wires.open`

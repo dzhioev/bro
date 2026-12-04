@@ -177,7 +177,7 @@ def _staging_workspace(root: Path) -> Path:
     '[project]\nname = "bro"\n[tool.uv.workspace]\nmembers = ["plugins/*"]\n'
   )
   entries = []
-  for name, group in [('format-a', 'bro.trail_formats'), ('wire-a', 'bro.llm.wires')]:
+  for name, group in [('projector-a', 'bro.trail_projectors'), ('wire-a', 'bro.llm.wires')]:
     directory = root / 'plugins' / name
     directory.mkdir(parents=True)
     (directory / 'pyproject.toml').write_text(
@@ -235,7 +235,7 @@ def test_stage_bro_wheel_builds_all_declared_providers_from_the_working_tree(tmp
   assert len(arguments.read_text().splitlines()) == 3
   assert {path.name for path in output.glob('*.whl')} == {
     'bro-0.1.0-py3-none-any.whl',
-    'bro_format_a-0.1.0-py3-none-any.whl',
+    'bro_projector_a-0.1.0-py3-none-any.whl',
     'bro_wire_a-0.1.0-py3-none-any.whl',
   }
   assert result.stderr.endswith('from the framework working tree\n')
@@ -302,7 +302,7 @@ def test_prepare_image_build_stages_the_declaration_beside_the_dockerfile(tmp_pa
   _staging_workspace(tmp_path)
   assert _prepared_wheels(tmp_path, tmp_path) == {
     'bro-0.1.0-py3-none-any.whl',
-    'bro_format_a-0.1.0-py3-none-any.whl',
+    'bro_projector_a-0.1.0-py3-none-any.whl',
     'bro_wire_a-0.1.0-py3-none-any.whl',
   }
 
@@ -375,7 +375,7 @@ def test_cdk_diff_passes_a_change_with_no_destructive_impact():
 _IMPACT_LINES = (
   '[~] AWS::ECS::Service Service ServiceD69 replace',
   '[-] AWS::SSM::Parameter Token TokenA1 destroy',
-  '[-] AWS::DynamoDB::Table Trails TableB2 orphan',
+  '[-] AWS::S3::Bucket Assets BucketB2 orphan',
   '[~] AWS::EC2::Volume Data VolumeC3 may be replaced',
   '[~] AWS::ECS::Cluster Cluster ClusterE5 replace (OR move to OtherStack.Res via refactoring)',
   '[-] AWS::ECS::TaskDefinition TaskDef TaskDefG7 destroy',

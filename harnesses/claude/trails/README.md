@@ -1,5 +1,5 @@
 # bro-claude-trails
 
-The Claude harness's trail envelope, lineage and projection, registered as `claude` in `bro.trail_formats`.
+The projector for Claude transcript lines, registered as `claude` in `bro.trail_projectors`.
 It decodes transcript content through `bro-wire-messages`.
 Reading trails requires neither the Claude harness nor a provider SDK.

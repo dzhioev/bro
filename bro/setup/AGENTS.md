@@ -186,7 +186,6 @@ Common material paths and shapes:
   The built-in GitHub backend accepts `{"backend": "github", "token": ..., "repo": "owner/name"?}`;
   omitting `repo` derives it from the workspace's origin remote.
 - `creds/trails.cred` and `creds/trails_tokens.cred` — storage selection and server tokens, documented in the [Trails reference](../reference/trails.md).
-  The `legacy` member of a server credential belongs to the [dual-store transition](../trails/AGENTS.md#dual-store-transition).
 - `creds/openai.cred`, `creds/anthropic.cred`, and `creds/brave.cred` — JSON objects carrying each service's `api_key`.
 - `creds/claude_code.cred` — the scalar long-lived OAuth token `claude-setup-token` mints and stores.
   The `claude_code` install hook exports it as `CLAUDE_CODE_OAUTH_TOKEN`.

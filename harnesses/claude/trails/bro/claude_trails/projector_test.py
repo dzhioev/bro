@@ -2,10 +2,8 @@ import json
 
 import pytest
 
-from bro.claude_trails.format import CLAUDE_FORMAT
 from bro.claude_trails.projector import CLAUDE_PROJECTOR
 from bro.trails.model import Declared, Record, canonical_json_bytes
-from bro.trails.projector_test_helper import assert_legacy_parity
 from bro.trails.projectors import ProjectorRegistry, empty_fold
 
 # Claude Code transcript captured against a local Messages stub, with session metadata omitted.
@@ -43,13 +41,38 @@ def test_installed_claude_projector_reads_version_one():
   assert registry.get({**record, 'version': 2}) is None
 
 
-def test_claude_fold_and_messages_match_legacy_for_transcript_line_types():
-  assert_legacy_parity(
-    CLAUDE_PROJECTOR,
-    CLAUDE_FORMAT,
-    [*_CAPTURED, *_VARIANTS],
-    time_field='timestamp',
-  )
+def test_claude_projects_transcript_roles_and_usage():
+  index = empty_fold()
+  events = []
+  for step, record in enumerate([*_CAPTURED, *_VARIANTS]):
+    index, entry = CLAUDE_PROJECTOR.fold(index, step, record)
+    events.extend(CLAUDE_PROJECTOR.messages(step, record, entry))
+
+  assert index.get('subject') == 'First subject'
+  assert index['turns'] == 2
+  assert index['kinds']['assistant'] == 4
+  assert set(index['usage']) == {'claude-sonnet-4-6'}
+  assert index['usage']['claude-sonnet-4-6']['input_tokens'] == 11
+  assert [item['content'] for item in events if item['type'] == 'assistant'] == ['Fixture reply.']
+  assert [item['content'] for item in events if item['type'] == 'user_input'] == [
+    'Fixture prompt.',
+    '[Request interrupted by user]',
+    'One more question',
+  ]
+  assert [item['content'] for item in events if item.get('event') == 'task-notification'] == [
+    'Worker done.',
+    'A task completed',
+    'Another task completed',
+  ]
+  assert [
+    (item['call_id'], item['is_error']) for item in events if item['type'] == 'tool_result'
+  ] == [
+    ('toolu_example', False),
+    ('toolu_other', True),
+  ]
+  assert [item['content'] for item in events if item['type'] == 'error'] == [
+    [{'type': 'text', 'text': 'API error'}],
+  ]
 
 
 @pytest.mark.parametrize(

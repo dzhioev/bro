@@ -64,6 +64,20 @@ def test_system_prompt_alone_needs_an_ancestor(tmp_path):
   assert replay_prefix(read(child.path), 0).steps[0].body == 'hello'
 
 
+@pytest.mark.parametrize('bound', [None, 2], ids=['find-fork-point', 'explicit-fork-point'])
+@pytest.mark.parametrize('wire_fields', [{}, {'wire': []}, {'wire': ''}])
+def test_fork_refuses_a_call_without_a_wire_name(tmp_path, bound, wire_fields):
+  writer = log(tmp_path / 'root.jsonl', recipe=OpenAIRecipe(model='gpt-6.1-sol'))
+  writer.step('user_input', 'hello')
+  writer.step(
+    'llm_call',
+    {'request': {'tools': []}, 'response': {'status': 'completed', 'output': []}},
+    **wire_fields,
+  )
+  with pytest.raises(ValueError, match='llm_call step 2 does not name a wire'):
+    fork(writer.path, bound, surface='test')
+
+
 @pytest.mark.parametrize('ancestor', [False, True])
 def test_wire_mismatch_is_refused_before_persona_construction(tmp_path, monkeypatch, ancestor):
   writer = log(tmp_path / 'root.jsonl')

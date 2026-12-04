@@ -7,13 +7,10 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from bro.trails.legacy.local import LocalStore as LegacyLocalStore
 from bro.trails.network import NetworkStore
 from bro.trails.server.auth import Permission, Token, TokenTable
 from bro.trails.server.server import create_app
@@ -71,13 +68,11 @@ async def _serving(app: web.Application) -> AsyncIterator[str]:
 
 
 @contextmanager
-def serve(app: web.Application, *, workers: int | None = None) -> Iterator[str]:
+def serve(app: web.Application) -> Iterator[str]:
   ready: Future[str] = Future()
   stopped: Future[None] = Future()
 
   async def run() -> None:
-    if workers is not None:
-      asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(workers))
     async with _serving(app) as url:
       ready.set_result(url)
       await asyncio.wrap_future(stopped)
@@ -100,11 +95,9 @@ def serve(app: web.Application, *, workers: int | None = None) -> Iterator[str]:
 
 
 @contextmanager
-def serve_store(store: TrailsStore, *, legacy: LegacyLocalStore | None = None) -> Iterator[str]:
-  with TemporaryDirectory() as temporary:
-    legacy = LegacyLocalStore(Path(temporary)) if legacy is None else legacy
-    with serve(create_app(legacy, TOKENS, v2_store=store)) as url:
-      yield url
+def serve_store(store: TrailsStore) -> Iterator[str]:
+  with serve(create_app(store, TOKENS)) as url:
+    yield url
 
 
 @dataclass

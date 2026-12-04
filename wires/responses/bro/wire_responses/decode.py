@@ -4,7 +4,6 @@ from bro.llm.records import Call, Chaining, DecodedCall, Message, Part, Reasonin
 
 NAME = 'responses'
 CHAINING: Chaining = 'server'
-LEGACY = True
 
 
 def decode(response: dict) -> DecodedCall:

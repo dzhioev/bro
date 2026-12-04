@@ -250,7 +250,7 @@ def trails_stack(tmp_path):
   )
 
 
-def test_trails_stack_preserves_service_resources_without_legacy_storage(trails_stack):
+def test_trails_stack_preserves_service_resources(trails_stack):
   template = assertions.Template.from_stack(trails_stack)
 
   assert trails_stack.stack_name == 'BroTrailsServerStack'
@@ -269,8 +269,6 @@ def test_trails_stack_preserves_service_resources_without_legacy_storage(trails_
     'TrailsTaskDef58071EE2',
     'TrailsTaskDeftrailsserverLogGroupCDFF4313',
   } <= set(template.to_json()['Resources'])
-  template.resource_count_is('AWS::DynamoDB::Table', 0)
-  template.resource_count_is('AWS::S3::Bucket', 0)
   template.has_resource_properties(
     'AWS::ECS::Service', {'ServiceName': 'trails-server', 'DesiredCount': 2}
   )
@@ -366,7 +364,7 @@ def test_postgres_config_and_database_login_reach_the_service(trails_stack):
   store = json.loads(
     separator.join(part if isinstance(part, str) else values[json.dumps(part)] for part in parts)
   )
-  assert 'legacy' not in store
+  assert set(store) == {'backend', 'iam_region', 'connection'}
   assert store['backend'] == 'postgres'
   assert store['iam_region'] == trails_stack.region
   connection = store['connection']
@@ -387,8 +385,11 @@ def test_postgres_config_and_database_login_reach_the_service(trails_stack):
     actions = policy['Action']
     if isinstance(actions, str):
       actions = [actions]
-    assert not any(action.startswith(('dynamodb:', 's3:', 'secretsmanager:')) for action in actions)
-    assert 'parameter/trails/store-config' not in json.dumps(policy['Resource'])
+    assert all(
+      action.startswith('ssm:Get')
+      or action in {'kms:Decrypt', 'rds-db:connect', 'ssm:DescribeParameters'}
+      for action in actions
+    )
   _, service = _only_resource(template, 'AWS::ECS::Service')
   assert {store_id, 'PostgresRole'} <= set(service['DependsOn'])
 

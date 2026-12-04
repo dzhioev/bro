@@ -21,7 +21,7 @@ from bro.trails.server.server import create_app
 from oops.trails.server.verify_routes import verify
 
 
-def test_image_route_cases_against_postgres_without_transition_tables(postgres_database):
+def test_image_route_cases_against_postgres(postgres_database):
   server_directory = Path(__file__).resolve().parents[2] / 'trails/server'
   result = subprocess.run(
     [sys.executable, str(server_directory / 'local_store_config.py')],
@@ -30,8 +30,7 @@ def test_image_route_cases_against_postgres_without_transition_tables(postgres_d
     check=True,
   )
   config = json.loads(result.stdout)
-  assert 'legacy' not in config
-  app = create_app(None, TOKENS, v2_store=PostgresStore.from_config(config))
+  app = create_app(PostgresStore.from_config(config), TOKENS)
   with serve(app) as base_url:
     verify(base_url, ALL_PERMISSIONS, server_directory / 'image_cases.json')
 

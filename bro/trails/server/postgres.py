@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from itertools import batched
 from threading import BoundedSemaphore, Thread
 from time import monotonic
-from typing import Any, Literal, Self, cast
+from typing import Any, Self, cast
 
 import psycopg
 from psycopg import Connection, sql
@@ -85,8 +85,6 @@ from bro.trails.store import (
   row_bounds,
   row_window,
 )
-
-type WriteKind = Literal['recording', 'administration']
 
 DEFAULT_STORE_WORKERS = 8
 _STATEMENT_TIMEOUT_MS = 20_000
@@ -325,9 +323,8 @@ class PostgresStore(TrailsStore):
     self._clock = clock
     self.workers = workers
     self.lock_timeout_seconds = _LOCK_TIMEOUT_MS / 1000
-    self._conninfo = _login(connection, iam_region)
     self._pool = ConnectionPool[Connection[DictRow]](
-      self._conninfo,
+      _login(connection, iam_region),
       kwargs={'row_factory': dict_row, 'autocommit': True},
       min_size=workers,
       max_size=workers,
@@ -344,7 +341,6 @@ class PostgresStore(TrailsStore):
         raise TransientUnavailable('could not connect to postgres') from error
       with self._transaction(unbounded=True) as database:
         apply_revisions(database, read_revisions(SCHEMA_DIRECTORY))
-        self._check_ready(database)
       cleanup.pop_all()
 
   @classmethod
@@ -368,13 +364,11 @@ class PostgresStore(TrailsStore):
     *,
     read: bool = False,
     unbounded: bool = False,
-    dedicated: bool = False,
-    write: WriteKind | None = None,
     deadline: float | None = None,
   ) -> Iterator[Connection[DictRow]]:
     timeout = None if deadline is None else min(_remaining(deadline), self.lock_timeout_seconds)
     try:
-      with self._connection(timeout=timeout, dedicated=dedicated) as database:
+      with self._pool.connection(timeout=timeout) as database:
         try:
           with database.transaction():
             database.execute(
@@ -386,8 +380,6 @@ class PostgresStore(TrailsStore):
               database.execute('SET LOCAL statement_timeout = 0')
             if deadline is not None:
               self._bound_index(database, deadline, lock=True)
-            if write is not None:
-              self._admit_write(database, write)
             yield database
         except psycopg.Error as error:
           if _transient(error):
@@ -399,24 +391,6 @@ class PostgresStore(TrailsStore):
       if not _transient(error):
         raise
       raise TransientUnavailable('postgres is temporarily unavailable') from error
-
-  @contextmanager
-  def _connection(self, *, timeout: float | None, dedicated: bool) -> Iterator[Connection[DictRow]]:
-    if dedicated:
-      with Connection[DictRow].connect(
-        self._conninfo(), row_factory=dict_row, autocommit=True
-      ) as database:
-        _configure(database)
-        yield database
-    else:
-      with self._pool.connection(timeout=timeout) as database:
-        yield database
-
-  def _check_ready(self, database: Connection[DictRow]) -> None:
-    pass
-
-  def _admit_write(self, database: Connection[DictRow], write: WriteKind) -> None:
-    pass
 
   @staticmethod
   def _bound_index(database: Connection[DictRow], deadline: float, *, lock: bool = False) -> None:
@@ -500,7 +474,7 @@ class PostgresStore(TrailsStore):
   def start_trail(self, request: StartRequest) -> Started:
     header = self._new_header(validate_start(request))
     trail_id = header['id']
-    with self._transaction(write='recording') as database:
+    with self._transaction() as database:
       if self._insert(database, header):
         return self._started(header, created=True)
       try:
@@ -580,7 +554,7 @@ class PostgresStore(TrailsStore):
     importing_rows: bool,
   ) -> Appended:
     rows, tool_lists = prepare_append(trail_id, offset, records, tools)
-    with self._transaction(write='administration' if importing_rows else 'recording') as database:
+    with self._transaction() as database:
       self._lock(database, trail_id)
       header, stamp = self._header(database, trail_id)
       return self._append_locked(
@@ -699,13 +673,13 @@ class PostgresStore(TrailsStore):
       )
 
   def end_trail(self, trail_id: str, reason: str, detail: str | None = None) -> None:
-    with self._transaction(write='recording') as database:
+    with self._transaction() as database:
       self._lock(database, trail_id)
       now = timestamp(self._clock())
       self._update_liveness(database, trail_id, now, end=make_end(now, reason, detail))
 
   def keepalive(self, trail_id: str) -> None:
-    with self._transaction(write='recording') as database:
+    with self._transaction() as database:
       self._lock(database, trail_id)
       self._update_liveness(database, trail_id, timestamp(self._clock()))
 
@@ -755,7 +729,7 @@ class PostgresStore(TrailsStore):
     return next_stamp
 
   def _refresh_index(self, trail_id: str, deadline: float) -> None:
-    with self._transaction(write='administration', deadline=deadline) as database:
+    with self._transaction(deadline=deadline) as database:
       self._lock(database, trail_id)
       self._bound_index(database, deadline)
       header, stamp = self._header(database, trail_id)
@@ -936,7 +910,7 @@ class PostgresStore(TrailsStore):
     source = importing.begin_header(header)
     trail_id = source['id']
     parent = importing.import_parent(source)
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       if (
         parent is not None
         and database.execute(
@@ -965,7 +939,7 @@ class PostgresStore(TrailsStore):
 
   def seal_import(self, trail_id: str, digest: str) -> ImportSealed:
     importing.require_digest(digest)
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       self._lock(database, trail_id)
       header, _ = self._header(database, trail_id)
       sealed = importing.seal_header(header, digest, self._checked(database, trail_id)[0])
@@ -983,7 +957,7 @@ class PostgresStore(TrailsStore):
       return importing.seal_answer(header, duplicate=sealed is None)
 
   def delete_trail(self, trail_id: str) -> TrailExtent:
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       self._lock(database, trail_id)
       return self._delete_locked(database, trail_id)
 
@@ -1001,7 +975,7 @@ class PostgresStore(TrailsStore):
     return {'trail_id': trail_id, 'extent': deleted['extent']}
 
   def _reindex(self, trail_id: str, *, stale_only: bool) -> Reindexed | None:
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       self._lock(database, trail_id)
       header, stamp = self._header(database, trail_id)
       record = header['record']
@@ -1021,7 +995,7 @@ class PostgresStore(TrailsStore):
     return result
 
   def reindex_stale(self) -> list[Reindexed]:
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       ids = [row['id'] for row in database.execute('SELECT id FROM trails ORDER BY id')]
     rebuilt = []
     for trail_id in ids:
@@ -1054,5 +1028,5 @@ class PostgresStore(TrailsStore):
     return checked
 
   def check(self, trail_id: str | None = None) -> list[Checked]:
-    with self._transaction(write='administration', unbounded=True) as database:
+    with self._transaction(unbounded=True) as database:
       return self._checked(database, trail_id)

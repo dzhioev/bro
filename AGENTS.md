@@ -19,11 +19,11 @@ core imports none of them, and `bro-native` depends on `bro-ride` for the manage
 |---|---|---|---|
 | `bro/`, `bros/bro/` | `bro` | the framework core: the persona declaration and what composes and runs one, the declaration vocabulary, file-access seam, and the minimal `bro` persona with the spells every bro inherits | `bro/AGENTS.md` |
 | `harnesses/native/harness/` | `bro-native` | the native engine, its registered harness, and the `bro` command | `harnesses/native/harness/AGENTS.md` |
-| `harnesses/native/trails/` | `bro-native-trails` | the native trail envelope and projection | `harnesses/native/trails/AGENTS.md` |
+| `harnesses/native/trails/` | `bro-native-trails` | the native run-log projector | `harnesses/native/trails/AGENTS.md` |
 | `dev/` | `bro-dev` | the `bro.dev` and `bro.workflow` packages, `poll-pr` and `pr-state`, and the development personas | `dev/AGENTS.md` |
 | `ride/` | `bro-ride` | top-level `ride` and the managed-workspace runtime | `ride/AGENTS.md` |
 | `harnesses/claude/harness/` | `bro-claude` | the Claude Code harness, its session hooks and recorder | `harnesses/claude/harness/AGENTS.md` |
-| `harnesses/claude/trails/` | `bro-claude-trails` | the Claude transcript envelope, lineage and projection | `harnesses/claude/trails/AGENTS.md` |
+| `harnesses/claude/trails/` | `bro-claude-trails` | the Claude transcript projector | `harnesses/claude/trails/AGENTS.md` |
 | `oops/` | `bro-oops` | consumer-neutral deployment and operations machinery | `oops/AGENTS.md` |
 | `oops/cdk/` | `bro-oops-cdk` | the AWS CDK stacks `bro-oops` deploys, and this repository's CDK app; deliberately **not** a member, it locks, syncs and tests in an environment of its own | `oops/cdk/AGENTS.md` |
 | `bench/` | `bro-bench` | the launcher-side benchmark credentials, registered worker type, and session commands | `bench/AGENTS.md` |

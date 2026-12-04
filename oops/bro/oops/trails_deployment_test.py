@@ -12,7 +12,6 @@ from bro.base.spawn import console_script
 from bro.llm import wires
 from bro.oops.wheel_staging import entry_providers, wheel_packages, workspace_projects
 from bro.trails import projectors
-from bro.trails.legacy import backends
 from bro.trails.local import LocalStore
 from bro.trails.server.auth import TokenTable
 from bro.trails.server.entries import read_entries, resolve_entries
@@ -165,10 +164,9 @@ def test_repository_cdk_app_runs_in_the_environment_of_the_project_shipping_the_
   assert (project / 'bro' / 'oops' / 'cdk' / 'app.py').is_file()
 
 
-def test_image_declares_every_projector_format_and_non_diagnostic_wire():
+def test_image_declares_every_projector_and_non_diagnostic_wire():
   served_groups = {
     projectors.ENTRY_POINT_GROUP,
-    backends.ENTRY_POINT_GROUP,
     wires.ENTRY_POINT_GROUP,
   }
   registered = {
@@ -181,7 +179,7 @@ def test_image_declares_every_projector_format_and_non_diagnostic_wire():
 
 
 @pytest.mark.parametrize('harness', ['native', 'claude'])
-def test_image_stages_each_format_without_its_harness(harness):
+def test_image_stages_each_projector_without_its_harness(harness):
   packages = wheel_packages(_PROJECT.parent, _SERVER / 'entries.json')
 
   assert f'bro-{harness}-trails' in packages
@@ -194,7 +192,7 @@ async def test_image_fixtures_record_and_project_through_the_server(aiohttp_serv
   tokens = TokenTable.from_config(
     {'tokens': {'probe': {'token': 'fixture-token', 'permissions': ['read', 'write']}}}
   )
-  server = await aiohttp_server(create_app(None, tokens, v2_store=LocalStore(tmp_path)))
+  server = await aiohttp_server(create_app(LocalStore(tmp_path), tokens))
   await asyncio.to_thread(
     verify,
     str(server.make_url('/')).rstrip('/'),

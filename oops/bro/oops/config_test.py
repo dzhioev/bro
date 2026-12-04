@@ -25,11 +25,11 @@ def test_a_shipped_repository_keeps_the_fields_its_entry_does_not_name():
   config = from_mapping(
     {
       'delegated_subdomain': 'services.example.com',
-      'oops': {'repositories': {'trails': {'stack_name': 'LegacyTrailsECRStack'}}},
+      'oops': {'repositories': {'trails': {'stack_name': 'ConfiguredTrailsECRStack'}}},
     }
   )
 
-  assert config.trails_repository.stack_name == 'LegacyTrailsECRStack'
+  assert config.trails_repository.stack_name == 'ConfiguredTrailsECRStack'
   assert config.trails_repository.repository_name == shipped.repository_name
   assert config.trails_repository.repository_construct_id == shipped.repository_construct_id
 
