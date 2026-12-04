@@ -16,6 +16,7 @@ from bro.claude.assembly import persona_servers
 from bro.claude.mcp import MCPEndpoint
 from bro.claude.session_end_state import ANSWER_TOOL, RAISE_TOOL
 from bro.claude.statusline import statusline_command
+from bro.claude.watch_turn import NO_REPLY_TOOL
 from bro.mcp import HOLDS, ToolLayer, brash, files
 from bro.workspace.launch_facts import LaunchFacts
 from bro.workspace.launch_facts_test_helper import FACTS
@@ -284,9 +285,12 @@ class TestRideSessionLaunch:
     assert _permission_mode(argv) == 'auto'
 
   @pytest.mark.parametrize('isolation', list(Isolation))
-  def test_the_guided_hold_keeps_permission_prompts(self, isolation):
+  def test_the_guided_hold_preapproves_only_the_turn_end_tool(self, isolation):
     argv = _ride_session_launch(_spec(hold='guided'), isolation=isolation).argv
     assert _permission_mode(argv) == 'manual'
+    allowed = argv.index('--allowedTools')
+    assert argv[allowed + 1] == NO_REPLY_TOOL
+    assert argv[allowed + 2].startswith('--')
 
   @pytest.mark.parametrize('hold', HOLDS)
   def test_boxed_settings_pre_answer_the_bypass_mode_dialog(self, hold):

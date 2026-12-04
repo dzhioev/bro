@@ -65,7 +65,13 @@ Every session's settings wire `bro.claude.watch_waiter` as its `Stop` and `StopF
 each turn end, one that ends in an API error included, starts a waiter in the background, which registers as the session's current one and polls the watch store.
 On a batch it exits 2 with the lines on stderr,
 which Claude hands the model under the hook's `rewakeSummary` and `rewakeMessage`, after the next tool result of a running turn or as a turn of its own.
-It also records the batch in the session's Claude state dir, where ride's own Claude Code plugin reads it.
+A turn woken only by watch lines that has nothing to report calls `bro::no_reply_needed` instead of replying.
+Its MCP result asks Claude Code to end the turn through its normal Stop hooks
+— the next waiter starts without a reply or an extra model call.
+This leaves Claude Code's empty-reply retry in place for ordinary turns.
+`harnesses/claude/harness/bro/claude/watch_turn_llm_test.py` holds this behavior against the pinned release in print mode and the TUI.
+
+The waiter also records the batch in the session's Claude state dir, where ride's own Claude Code plugin reads it.
 An interactive session loads that plugin from a copy laid in its state dir at launch,
 and the plugin draws a dim transcript row for each event of the batch as Claude delivers it:
 the first line's arrival time on the session's Claude clock, its watch's command shortened and marked `*` when the line woke the session, then the line,
@@ -112,7 +118,9 @@ the `--mcp-config` mounting the persona's namespaces from the session-local serv
 and `--disallowed-tools mcp__claude_ai_*` to keep account-level claude.ai MCP integrations out of the managed session.
 
 The session's hold and isolation select its permission mode.
-`guided` starts in manual mode, which asks before each call, under either isolation.
+`guided` starts in manual mode under either isolation.
+The only tool the harness pre-approves in that mode is `bro::no_reply_needed`:
+waiting again does not need confirmation, and every other call keeps the usual manual permission checks.
 Every other hold starts a boxed session in bypass mode, whose acceptance dialog the boxed settings pre-answer,
 and an unboxed one in auto mode, whose classifier reviews each call in place of a prompt.
 An unboxed session's settings turn bypass mode off (`permissions.disableBypassPermissionsMode`),

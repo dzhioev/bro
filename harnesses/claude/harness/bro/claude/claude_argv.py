@@ -27,6 +27,7 @@ from bro.claude.session_end_state import ANSWER_TOOL, RAISE_TOOL
 from bro.claude.statusline import REFRESH_SECONDS, statusline_command
 from bro.claude.system_prompt import session_append_prompt
 from bro.claude.waiter_state import WAITER_EVENTS, WAITER_MARK
+from bro.claude.watch_turn import NO_REPLY_TOOL
 from bro.mcp import Reach
 from bro.workspace.launch_facts import LaunchFacts
 from ride.workspace.metadata import Isolation
@@ -95,7 +96,10 @@ def watch_waiter_hooks() -> dict:
     'command': f'echo {shlex.quote(WAITER_MARK)}; exec {waiter_command}',
     'asyncRewake': True,
     'rewakeSummary': 'watch wake',
-    'rewakeMessage': "New lines from this session's watches:",
+    'rewakeMessage': (
+      f'If this turn was woken only by watch lines and there is nothing to tell the user, '
+      f'call {NO_REPLY_TOOL} by itself instead of replying. New watch lines:'
+    ),
     'timeout': WAITER_TIMEOUT_SECONDS,
   }
   return {event: [{'hooks': [waiter]}] for event in WAITER_EVENTS}
@@ -135,6 +139,13 @@ def permission_mode(hold: str, isolation: Isolation) -> str:
     # passed rather than left to claude, whose own default starts a TUI in auto mode
     return 'manual'
   return 'bypassPermissions' if isolation is Isolation.BOXED else 'auto'
+
+
+def permission_arguments(hold: str, isolation: Isolation) -> list[str]:
+  arguments = ['--permission-mode', permission_mode(hold, isolation)]
+  if hold == 'guided':
+    arguments.extend(['--allowedTools', NO_REPLY_TOOL])
+  return arguments
 
 
 def permission_settings(isolation: Isolation) -> dict:
@@ -242,14 +253,13 @@ def build_claude_launch(
   mcp_config = http_mcp_config(namespaces, port=endpoint.port, token=endpoint.token)
   argv += [
     *reach_arguments(reach),
+    *permission_arguments(spec.hold, isolation),
     '--settings',
     json.dumps(settings, separators=(',', ':')),
     '--mcp-config',
     mcp_config,
     '--append-system-prompt',
     session_append_prompt(spec.hold, spec.bro),
-    '--permission-mode',
-    permission_mode(spec.hold, isolation),
   ]
   if plugin_dir is not None:
     argv += ['--plugin-dir', str(plugin_dir)]

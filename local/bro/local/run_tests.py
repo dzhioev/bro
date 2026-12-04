@@ -545,6 +545,7 @@ LLM_PYTEST_FILES = [
   'harnesses/claude/harness/bro/claude/project_dir_llm_test.py',
   'harnesses/claude/harness/bro/claude/shell_prefix_llm_test.py',
   'harnesses/claude/harness/bro/claude/watch_waiter_llm_test.py',
+  'harnesses/claude/harness/bro/claude/watch_turn_llm_test.py',
   'harnesses/claude/harness/bro/claude/claude_plugin_llm_test.py',
   'harnesses/claude/harness/bro/claude/native_tools_llm_test.py',
   'harnesses/claude/harness/bro/claude/command_gate_llm_test.py',

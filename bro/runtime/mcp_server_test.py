@@ -380,6 +380,24 @@ class TestToolResults:
     assert result['structuredContent'] == {'pages': [text, 'second']}
     assert result['content'] == [{'type': 'text', 'text': '{"pages":["' + text + '","second"]}'}]
 
+  @pytest.mark.parametrize('output', [{'count': 3}, 'invalid output'])
+  def test_mcp_result_metadata_is_separate_from_content_and_only_sent_on_success(self, output):
+    metadata = {'example/mark': True}
+
+    class MarkedCount(_CountTool):
+      @property
+      def result_metadata(self) -> dict[str, bool]:
+        return metadata
+
+    result = self._call([MarkedCount(output)], 'count', {})
+
+    if isinstance(output, dict):
+      assert result['_meta'] == metadata
+      assert result['structuredContent'] == json.loads(result['content'][0]['text']) == output
+    else:
+      assert result['isError'] is True
+      assert '_meta' not in result
+
   def test_a_raising_tool_answers_with_an_error_result(self):
     def fail() -> str:
       raise RuntimeError('backend down')

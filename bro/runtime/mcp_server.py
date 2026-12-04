@@ -171,12 +171,11 @@ def _lowlevel_server(label: str, entries: list['Tool']) -> 'Server':
       invalid = best_match(output_validator.iter_errors(result))
       if invalid is not None:
         return error_result(f'Output validation error: {invalid.message}')
-    if isinstance(result, dict):
-      return types.CallToolResult(
-        content=[types.TextContent(type='text', text=encode_tool_result(result))],
-        structured_content=result,
-      )
-    return types.CallToolResult(content=[types.TextContent(type='text', text=result)])
+    return types.CallToolResult(
+      content=[types.TextContent(type='text', text=encode_tool_result(result))],
+      structured_content=result if isinstance(result, dict) else None,
+      _meta=tool.result_metadata,
+    )
 
   return Server(
     label,
