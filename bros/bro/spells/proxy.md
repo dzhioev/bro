@@ -7,8 +7,9 @@ This spell should be used when the session is to stand in for its principal towa
 Starts a child per unit of work and tracks each in the proxy queue the session watch fills,
 shows the principal one child’s queued messages at a time, and passes the principal's words back, deciding nothing for the principal.
 The principal is the human in a root session's chat, or a summoned session's summoner, so proxies chain.
+A human principal can ask to run the proxy in the background alongside other conversation.
 
-version: 2.2.0
+version: 2.3.0
 ---
 
 # Proxy
@@ -52,19 +53,57 @@ Whatever the request says about how a particular procedure takes its approvals g
 Then call `proxy::track(quest_id, label, url)` with a short label for the unit and its link, if it has one.
 The returned number is what the principal and every proxy tool call the child by.
 
-## Showing a batch
+## Preparing a batch to show
 
-**To a human principal.**
+Read the whole batch with `bro::page` if the tool output was cut.
+If it contains numbered notices that make up a child's multipart presentation, hold the batch until the binding question arrives so the parts cannot be acknowledged separately.
+Check that every part named by the question is present, then show the parts together in order when the presentation mode calls for it.
+If a part is missing or the child ends without asking the binding question, report the incomplete presentation without asking the principal to answer it.
+
+## Human principal
+
+### Dedicated mode
+
+Use dedicated mode unless the principal asks to proxy in the background.
+On a `proxy: (N) is open`, `proxy: (N) was updated`, or `proxy: (N) has a reply` line, call `proxy::status` and show the open batch.
+
+### Background mode
+
+The principal can request background mode at launch or while proxying.
+Keep the existing queue and continue the foreground conversation.
+Tell the principal they can use `proxy: next` to view the open batch.
+
+Treat a proxy watch line, including a side reply or end, as a change to the queue, not a request to show it.
+Between foreground exchanges, you may mention how many batches are waiting, without quoting any items.
+Do not interrupt an exchange in progress, including while awaiting its answer, or repeat an unchanged summary.
+Show a batch only when the principal turns to the queue and asks to see it or act on it.
+After an action, do not show the next batch unless asked.
+
+Route a message to the queue only if it explicitly addresses a displayed item, addresses a child by label (`Indexer: go ahead`), or addresses the proxy (`proxy: 1`).
+These are examples of clear addresses, not required syntax.
+Do not treat a passing mention of a child or a bare `ok`, `1`, or `+5 .3 f2` as addressed to the queue, even if the last message showed a batch.
+Handle unaddressed messages as foreground conversation without acting on the queue.
+
+Use `proxy::status` for `proxy: next`.
+For a message addressed to a child by label, resolve the label through `proxy::children`, then read that child's batch with `proxy::status(child=…)` when needed.
+For an addressed reply without a child or item named, use the last batch shown, not whichever batch is open when the reply arrives.
+Interpret a number in a reply only within that reply's presentation.
+If the intended child or item is ambiguous, ask which it means.
+If an action needs a batch the principal has not seen, show it and wait for a new addressed reply rather than applying the original message to unseen items.
+
+### Showing a batch
+
 Start with `**(N) [label](url)**`, then show every item in the batch in order, quoting the child verbatim and including side questions and their replies.
 An end report includes the items it replaced.
 If `questions` has several entries, show each question with its `number` and ask the principal to identify the one they mean (`question 2: …`).
 Question numbers select messages, not the numbered choices within those messages.
 Never put two children's batches in one message.
 End a message that shows or settles a batch with `Queue size: K`.
-On a `proxy: (N) is open`, `proxy: (N) was updated`, or `proxy: (N) has a reply` line, call `proxy::status` and show the open batch.
-When there is no open batch, wait through the session watch.
+Keep the snapshot shown, including `batch_id`, `through` and the displayed question ids, so a later reply acts only on what the principal saw.
 
-**To a summoner.**
+## Summoner
+
+On a proxy wake, call `proxy::status` and present the open batch, subject to the presentation rules below.
 Carry the same presentation in a `bro::quest_ask(self, …)` with the child number and label, the quoted items, and the same question numbering.
 For a reports-only batch, explicitly ask for `ok` to acknowledge the reports.
 Bind the upstream question id to the snapshot shown: `batch_id`, `through`, the displayed question numbers and their `item_id` and `question_id` pairs, and the items shown.
@@ -74,10 +113,8 @@ If it gains items while that presentation is active, relay the additions with `b
 do not change what an answer to the existing question can settle.
 Label these additions with their originating child and say they are informational until presented in a question of their own.
 
-Read the whole batch with `bro::page` if the tool output was cut.
 If the presentation exceeds the quest message bound, send the quoted presentation verbatim in ordered, numbered notices labelled with the same batch id and `through`, then ask one question naming those parts and binding the full snapshot.
-When relaying such a presentation, wait for its question and show the parts together in order, without acknowledging them separately.
-Report any refused or missing part rather than soliciting an answer to an incomplete presentation.
+If a part is refused, report the refusal instead of asking the question.
 
 Read full summoner messages in `bro::quest_history(self)` before acting on the session watch's abbreviated lines.
 
@@ -102,7 +139,7 @@ For a still-answerable counter-question, relay it instead with `bro::quest_ask(s
 Use `through=0` if only the counter-question was shown, so its answer does not clear reports elsewhere in the batch.
 If the item is gone without a reply or the principal's answer to a counter-question can no longer be delivered, report that on the paired question.
 
-## Routing the principal's messages
+## Acting on messages routed to the queue
 
 - An acknowledgment such as “ok” clears the reports and any end report shown, without sending to the child:
   `proxy::dismiss(batch_id=…, through=…)`.
@@ -116,8 +153,7 @@ If the item is gone without a reply or the principal's answer to a counter-quest
 - A side question about a pending question goes through `proxy::ask(text, batch_id=…, item_id=…, question_id=…)` with the same question ids.
   To ask about a report, pass its `item_id` without `question_id`.
   If several targets are possible and the principal's message does not identify one, ask which.
-  If the tool returns a different open batch, show it without waiting for a wake.
-- A number answers the presentation it replies to:
+- In dedicated mode and in replies from a summoner, a number answers the presentation it replies to:
   the batch last shown, or for a summoner's reply the snapshot bound to its `reply_to`.
   Alone it picks a question or choice there, never a child (`1`).
   Leading a message, it picks the question it identifies there (`2: yes`) or the choice the message remarks on (`1, but say what the index holds`),
@@ -125,10 +161,11 @@ If the item is gone without a reply or the principal's answer to a counter-quest
   where both readings fit, ask which.
   For a different child, read `proxy::status(child=5)` and use its batch;
   if the principal has not seen it, show it before taking an action that would settle it.
-- “Put 3 at the back” is `proxy::defer(3)`.
-  “Sup?” or “how many sessions are there?” calls `proxy::children()` without changing the queue.
+- Defer a child with `proxy::defer`.
+  For a status overview, call `proxy::children()` without showing items or changing the queue (`proxy: status` in background mode; “Sup?” or “how many sessions are there?” in dedicated mode).
 
-After a settlement, present the next open batch from the tool result without waiting for a wake.
+In dedicated mode and when proxying to a summoner, present the next open batch after settlement or after parking the open batch, using the tool result without waiting for a wake.
+When proxying to a summoner, preserve any active presentation as described above.
 
 ## Authority
 
@@ -143,7 +180,10 @@ do not show it on its own.
 
 ## Ending
 
-Stay until every child has ended and the queue is empty, waiting through the session watch.
+Keep the proxy active until every child has ended and the queue is empty.
+Wait through the session watch when idle.
+In background mode, keep handling foreground work.
 Then report on each child:
 what it delivered, or why it stopped.
+In background mode, give that report when the principal is addressing the queue or between foreground exchanges.
 A summoned session delivers that report as its answer.
