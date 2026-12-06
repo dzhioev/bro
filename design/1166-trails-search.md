@@ -2,7 +2,7 @@
 
 Specification of [#1166](https://github.com/dzhioev/bro/issues/1166).
 Every decision in it was settled with the owner;
-§15 lists the assumptions still unverified.
+§15 lists the assumptions, those checked and those still unverified.
 
 ## 1. Goal, scope and constraints
 
@@ -42,6 +42,9 @@ Constraints:
   Two server versions working on one database must never undo each other's derived data.
 - The store interface must not expose a backend's regular-expression dialect.
 - Statements in request paths stay under the PostgreSQL store's 20-second statement timeout.
+- Recording comes before searching:
+  searches never occupy the server workers recording needs (§10.7).
+- The hosted server's database role holds `CREATE` on the `public` schema, and not on the database.
 
 The hosted store on 2026-12-05:
 
@@ -76,6 +79,9 @@ The hosted store on 2026-12-05:
 - **Search entry.**
   Derived from one message:
   trail, step, position, type, tool name, call id, event, timestamp and **search text** (§4).
+- **Line.**
+  A text splits into lines at each `\n`;
+  no other character ends a line.
 - **Derivation.**
   Each of the two kinds of derived data a store keeps per trail:
   the **index** (the row entries and the trail index) and the **search entries**.
@@ -96,7 +102,9 @@ The hosted store on 2026-12-05:
   it is logged as an error and its trail is skipped.
   A trail without a stamp is **absent** for that derivation.
 - **Failure mark.**
-  Records that a derivation failed for a trail under given revisions, with the step and the error.
+  Records that a derivation failed for a trail under given revisions, with the step and the error (§10.4).
+- **Coverage.**
+  How much of a searched set the search entries cover, as counts of trails by the state of their search stamp (§9.3).
 - **Location.**
   `trail:step`.
 - **Chain.**
@@ -148,6 +156,8 @@ and both start their messages revision at 1.
 `bro/trails/cost.py` prices the credited `call` of each row entry rather than `llm_call` messages.
 A trail whose index is not current through its extent has no complete cost:
 `trail_cost` returns `None` and `strict_trail_cost` raises.
+The benchmark's trial readers take token counts and cost from the same entries,
+and count a response once by its `response_id`.
 
 ## 4. Search text
 
@@ -163,7 +173,7 @@ A message whose search text is empty produces no search entry.
 
 | Value | Search text |
 |---|---|
-| String | The string as it is. For `tool_call` and `tool_result` only, a string whose trimmed form starts with `{` or `[` and parses as JSON is replaced by the YAML form of the parsed value. |
+| String | The string as it is. For `tool_call` and `tool_result` only, a string whose trimmed form starts with `{` or `[` and parses as JSON is replaced by the YAML form of the parsed value, where that form can be produced (below). |
 | Content-block list: a list whose elements are all objects with a string `type` | The `text` of its `text` blocks, joined with newlines; other blocks, such as images, contribute nothing. |
 | Any other value | Its YAML form |
 | Null or absent | Empty |
@@ -171,9 +181,18 @@ A message whose search text is empty produces no search entry.
 A `tool_call`'s text is the text of its `arguments`;
 every other indexed type's text is the text of its `content`.
 
-The YAML form is block style, with keys in their recorded order, multi-line strings as literal block scalars, and a width of 80 columns.
+The YAML form is always block form, one entry per line however short the value,
+with keys in their recorded order and multi-line strings as literal block scalars.
 The renderer belongs to the search text rules;
 changing it bumps the text revision.
+
+Both stores have to be able to hold every search text, so three rules close the derivation:
+
+- A string keeps its own text when its JSON replacement cannot be produced:
+  the parsed value holds `NaN` or an infinity, nests too deeply to render,
+  or renders to text that does not encode as UTF-8, as a decoded lone surrogate does not.
+- Every U+0000 becomes U+FFFD, since PostgreSQL text cannot hold U+0000.
+- Line breaks at the end of the text are removed, so no text ends in an empty line.
 
 ### 4.3 Tool name and call id
 
@@ -231,6 +250,7 @@ each store compiles it into its engine.
 
 Anything else is rejected with an error naming the construct:
 backreferences, lookaround, named groups, inline flags, lazy and possessive quantifiers, `\A`, `\Z`, `\B`, `\p{…}`, POSIX classes such as `[[:alpha:]]`, and unknown escapes.
+A pattern holding U+0000 is rejected too, since no search text holds one (§4.2).
 
 ### 5.2 Semantics
 
@@ -259,6 +279,9 @@ and groups compile as `(?:…)`.
 - **`\b`** compiles in both to `(?:(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<=[A-Za-z0-9_])(?![A-Za-z0-9_]))`.
 
 For example, `fork_chain\b` under `-i` compiles for PostgreSQL to `(?n)[fF][oO][rR][kK]_[cC][hH][aA][iI][nN]` followed by that boundary group.
+
+A valid pattern that an engine still refuses to compile, as PostgreSQL refuses one it finds too complex,
+is an invalid request carrying the engine's reason.
 
 ### 5.4 Agreement
 
@@ -350,6 +373,11 @@ Each message's hits print once, at their first occurrence.
 Hits print as the store returns pages;
 on a terminal they stream through the pager, and quitting the pager stops the search.
 
+Every valid pattern is searched, including one the store's index cannot narrow, such as `[0-9]{5}` or `=>`:
+the search then reads every selected message, a page at a time (§9.2).
+When a page ends on its time budget and the output is not going through the pager,
+grep logs how far the search has come to stderr, as in `searched 2,048 of 7,603 trails`.
+
 ### 7.3 Hits
 
 The store's Python matcher runs the compiled pattern over a matching message's text, taking leftmost non-overlapping matches.
@@ -380,19 +408,20 @@ $ rewind grep -C 1 'sed -n' 01m91f09hb-zjr2fwkz-zgpkt3mt
 ### 7.5 Coverage report and exit status
 
 When the searched set has gaps, grep writes one line to stderr after its hits,
-naming the nonzero counts of §9.1's coverage:
+naming the nonzero counts of the coverage (§9.3):
 
 ```
 searched 7,603 trails; 412 with text from an older revision; 3 trails (1,208 rows) not yet indexed; 1 trail failed
 ```
 
 "Not yet indexed" counts the behind and absent trails, and the rows their search entries do not cover.
+A trail that a page skipped as too slow to search (§10.7) gets a line of its own, naming the trail.
 
 grep exits 0 when it printed at least one matching line,
 1 when it printed none,
 and 2 on an error:
-a usage error, an unreachable store, a refused permission, a missing named trail.
-Coverage gaps and failed trails do not change the status.
+a usage error, an unreachable store, a server that stays too busy to take the search (§10.7), a refused permission, a missing named trail.
+Coverage gaps, failed trails and skipped trails do not change the status.
 `run_cli` turns every `CLIError` into status 1, so grep needs an error path of its own that returns 2.
 
 ## 8. `rewind show` and `rewind list`
@@ -403,7 +432,7 @@ Each block is labelled with its row's step instead of a running count;
 a tool block that folds in its result shows both steps, as in `143–144 ASSISTANT 2026-12-04 21:24:02`.
 In a chain, steps count within their segment, and the segment boundary names the trail.
 The metadata block reports the search stamp beside the index stamp
-— current, behind, older or absent —
+— current, behind, older, newer or absent, against the revisions the reader has installed —
 with any failure mark and the step it names.
 
 `rewind list [--harness SEL] [--bro SEL] [--provider SEL] [--model SEL] [--forked-from ID] [--start TIME] [--end TIME] [--limit N]`
@@ -417,11 +446,8 @@ lists the trails matching the selectors whose lifetime overlaps the range (§6.3
 `TrailsStore` changes as follows.
 
 - `list_trails` takes `harness`, `bro`, `provider`, `model`, `forked_from`, `start` and `end`, with the semantics of §6.
-- `grep(query, cursor=None, limit=None) -> GrepPage` searches as §7 describes.
-  A page holds at most `limit` hits, 100 by default and 500 at most,
-  and spends at most a fixed time budget below the statement timeout.
-  A page can be empty and still carry a `next` cursor, meaning the search continues.
-  The first page carries the coverage of the searched set.
+- `grep(query, cursor=None, limit=None) -> GrepPage` searches as §7 describes and answers one page (§9.2).
+  The first page carries the coverage of the searched set (§9.3).
 - `index_report() -> IndexReport` returns the report of §12.
 - `reindex(trail_id)` forces a rebuild of both derivations;
   `reindex_stale` is gone.
@@ -442,23 +468,57 @@ A query and a page:
            "lines": [{"text": "  grep -n …", "match": false, "spans": []},
                      {"text": "  sed -n 1,20p bro/trails/reading.py", "match": true, "spans": [[2, 8]]},
                      {"text": "description: Read the fork chain walk", "match": false, "spans": []}]}],
- "next": "…",
+ "next": "…", "searched": 1, "skipped": [],
  "coverage": {"trails": 1, "current": 1, "older": 0, "behind": 0, "absent": 0, "failed": 0, "rows_behind": 0}}
 ```
 
 A clipped line also carries `clipped_start` and `clipped_end`.
 
-### 9.2 `/v2` routes
+### 9.2 Pages
+
+A search is a walk over the selected messages in the order of §7.2, and a page is one stretch of that walk.
+A page ends when it holds `limit` hits, 100 by default and 500 at most,
+when the walk reaches its end,
+or when the page has spent its time budget of 5 seconds, whichever comes first.
+Only the search of a single trail can overrun that budget (§10.7).
+So a page can be empty and still carry a `next` cursor, meaning the search continues;
+`next` is null only at the end of the walk.
+The cursor is opaque to the client and names the place the walk stopped, down to the hit within a message;
+a walk resumed from it returns no hit twice.
+
+A page also carries `searched`, the number of trails the walk has passed since it began,
+and `skipped`, the ids of the trails this stretch gave up on as too slow to search (§10.7).
+A trail started or a row appended after a search began may or may not appear in it.
+
+### 9.3 Coverage
+
+The coverage counts each trail of the searched set once, by the state of its search derivation against the answering store's revisions.
+A trail with a failure mark counts as failed whatever its stamp says.
+
+| Count | Trails |
+|---|---|
+| `failed` | Carrying a failure mark under the store's revisions; or named with `--chain` and cut at a parent's edge (§7.1) |
+| `current` | Stamp current; or stamp newer and covering the trail's extent |
+| `older` | Stamp older; or under rebuild with older entries left beyond the rebuilt prefix (§10.4) |
+| `behind` | Stamp of the store's revisions or of newer ones, short of the extent, with no older entries left |
+| `absent` | No stamp, as for a trail whose record format the store has no projector for |
+
+`trails` is their sum,
+and `rows_behind` adds up, over the behind and absent trails, the rows their search entries do not cover.
+Whatever its state, a trail is searched through the entries it has.
+
+### 9.4 `/v2` routes
 
 | Route | Permission | Change |
 |---|---|---|
 | `GET /v2/trails` | read | Takes `provider`, `model`, `start` and `end`; refuses unknown parameters, so an older client's `since` is an invalid request rather than silently ignored |
-| `POST /v2/grep` | read | New; the body is `{query, cursor?, limit?}` and the response one page |
+| `POST /v2/grep` | read | New; the body is `{query, cursor?, limit?}` and the response one page, or a retryable 503 from a server whose search workers are all busy (§10.7) |
 | `GET /v2/index` | read | New; the index report |
 | `POST /v2/admin/trails/{id}/reindex` | administer | Rebuilds both derivations |
 | `POST /v2/admin/reindex` | — | Removed |
 
 `NetworkStore` implements the contract over these routes.
+It retries a search page refused with that 503, at growing delays, and fails after 30 seconds of refusals.
 
 ## 10. Keeping derived data current in the PostgreSQL store
 
@@ -466,55 +526,83 @@ A clipped line also carries `clipped_start` and `clipped_end`.
 
 A new schema revision with floor 1, so that servers on revision 1 keep running against it, adds:
 
-- the `pg_trgm` extension;
-- `search_entries (trail_id, step, position, type, tool_name, call_id, event, ts, text)`, keyed by `(trail_id, step, position)`, referencing `trails` with `ON DELETE CASCADE`, with a GIN trigram index on `text`;
-- `search_stamps (trail_id, by, through)`, referencing `trails`;
+- the `pg_trgm` extension, by `CREATE EXTENSION IF NOT EXISTS`:
+  the statement passes for any role once the extension exists,
+  while creating it takes the `CREATE` privilege on the database, which the hosted server's role does not hold (§13);
+- `search_entries (trail_id, step, position, type, tool_name, call_id, event, ts, text)`, keyed by `(trail_id, step, position)`,
+  with a GIN trigram index on `text`
+  and an index on `(trail_id, call_id)` over its `tool_call` entries, which resolves tool names (§4.3);
+- `search_stamps (trail_id, by, through)`;
 - `derivation_failures (trail_id, kind, by, step, error, at)`, keyed by `(trail_id, kind)` with `kind` either `index` or `search`;
 - one row of reindexer progress.
 
-Search data references `trails`, not `trail_index`, so rebuilding a trail's index leaves its search entries alone.
+The three tables reference `trails` with `ON DELETE CASCADE`, not `trail_index`:
+deleting or replacing a trail takes its search data and its failure marks with it,
+and rebuilding a trail's index leaves its search entries alone.
 
 ### 10.2 Append
 
 Within the append transaction, which holds the trail's lock,
 the index advances over the appended rows when its stamp is current,
 and the appended rows' search entries are written, advancing `through`, when the search stamp is current.
-When either derivation raises, the rows still commit and that derivation stays behind.
+Each derivation's work runs in a savepoint of its own.
+When it raises, whether in the projector, in the text rules or in the database refusing a write,
+the savepoint rolls back, the rows still commit, and that derivation stays behind.
 Whenever an append leaves a derivation behind, its transaction notifies the channel the reindexer listens on (`NOTIFY`).
 
 ### 10.3 Forward-only rule
 
 For each trail and derivation, a process compares the stored stamp with its own revisions.
 Over a newer stamp it never writes that derivation's data or stamp for the trail;
-it serves what is stored.
+it serves what is stored, and searches it as it stands.
 Over a behind stamp it may continue from `through`;
 over an older or absent one it may rebuild from step 0.
 The rule is checked inside the transaction that writes, under the trail's lock.
 It governs the append path, the lazy index catch-up on reads, the reindexer and forced reindexing;
 a forced reindex of a trail stamped by newer code is refused with an error naming the stamp.
+The rule belongs to the derivations rather than to PostgreSQL, and the local store obeys it too (§11).
 
 ### 10.4 Rebuilds
 
 A rebuild commits in chunks, each its own transaction under the trail's lock,
 so appends to a live trail wait for at most one chunk.
+A chunk is bounded in rows and in record bytes, so that it holds the lock for about a second.
 The first chunk under new revisions replaces the stamp;
 for the index it also drops the trail's row entries,
 while older search entries beyond the rebuilt prefix stay searchable until overwritten.
 Coverage counts such a trail as older rather than behind while those entries remain.
 Between chunks, the stamp records the revisions being built and how far the rebuild has come.
 
+A rebuild that fails for a reason a retry cannot change writes a failure mark with the step and the error:
+the projector or the text rules raised, or the database refused the derived data.
+A transient database error, such as a timeout, a lost connection or a lock not granted in time, writes none,
+and the work is taken up again on a later scan (§10.5).
+A rebuild that completes deletes the trail's mark for that derivation,
+and a forced reindex rebuilds whatever a mark says.
+
 ### 10.5 Reindexer
 
 Every server process runs one reindexer thread;
-only the holder of a PostgreSQL advisory lock works.
-The others block on that lock over a dedicated connection and take over when the holder's session ends.
-On taking the lock the holder scans for work, then waits for append notifications.
+only the holder of a session-level PostgreSQL advisory lock works.
+The others ask for the lock again every 30 seconds with `pg_try_advisory_lock`, over a dedicated connection,
+and one of them takes over once the holder's session has ended.
+They do not block on the lock:
+a statement waiting on it holds a snapshot for as long as it waits,
+which keeps vacuum from reclaiming dead rows anywhere in the database.
 
-Its work is every trail with a derivation that is behind, older or absent relative to the holder's revisions, newest started first.
+The holder scans for work when it takes the lock, on every append notification, and at least every 5 minutes.
+Notifications only shorten the wait.
+The scan is what finds a trail left behind without one:
+by an append through a server that sends none, as release A's do (§13),
+or by a notification lost with its connection.
+Between scans the holder's connection idles in `LISTEN`, which holds no snapshot.
+
+Its work is every trail the server has a projector for
+with a derivation that is behind, older or absent relative to the holder's revisions, newest started first.
 It skips derivations stamped by newer code and derivations carrying a failure mark under its own revisions.
-It rebuilds each out-of-date derivation independently of the other.
-A failure writes a failure mark with the step and the error, and the reindexer moves on;
-a mark under older revisions is ignored, so a release with new revisions retries the trail.
+It rebuilds each out-of-date derivation independently of the other (§10.4),
+and after a failure it moves on to the next trail.
+A mark under older revisions is ignored, so a release with new revisions retries the trail.
 After each trail it records its progress:
 the current trail, the trails rebuilt, the rows processed and the rate.
 
@@ -524,6 +612,30 @@ the current trail, the trails rebuilt, the rows processed and the rate.
 Message reads and grep never wait on the index,
 and search entries are never rebuilt during a read.
 
+### 10.7 Search
+
+A page (§9.2) is built by walking the selected trails a batch at a time.
+Each batch is one statement restricted to the batch's trails:
+it returns their matching entries in order with their texts,
+and the Python matcher turns those into hits (§7.3).
+One statement over the whole store would not do.
+A statement that runs out of time is cancelled without returning what it had found,
+and a pattern the trigram index cannot narrow makes it read every selected text.
+
+The walk starts with a small batch, grows it while statements stay fast,
+and shrinks it after a slow or cancelled one, down to a single trail.
+Every statement is bounded by the page's remaining budget,
+except that a single trail gets the store's whole statement timeout;
+a trail whose statement is cancelled even then is skipped and named in the page's `skipped`.
+
+Search statements are never prepared.
+A plan chosen without the pattern's value can scan the whole trigram index for every batch,
+which turns a statement of milliseconds into one of seconds.
+
+A server process runs search pages on at most half of its store workers, and on at least one.
+A page that finds none of them free is refused as transiently unavailable, the 503 of §9.4,
+so searches cannot hold the workers recording needs.
+
 ## 11. Local store
 
 Each trail directory gains `search.jsonl`, one search entry per line,
@@ -532,11 +644,19 @@ Like `index.json` they are published after the rows they cover,
 and appends write them under the trail's lock when the stamp is current.
 
 grep compiles the pattern to Python and visits the selected trails in order.
-A trail whose search stamp is not current is rebuilt when grep reaches it, if the store is writable;
+A trail whose search stamp is behind, older or absent is rebuilt when grep reaches it, if the store is writable;
 in a read-only store it is searched as it stands and counted in the coverage.
+A rebuild that outlasts the page's budget commits what it has built, its stamp's `through` marking the place,
+and the page ends there, to be resumed from its cursor.
 A projection failure is recorded as a failure mark and counted as failed.
-The local store has no reindexer and no PostgreSQL,
-and it returns the same pages and coverage as §9.1.
+
+The forward-only rule (§10.3) holds here as well:
+a derivation stamped by newer code is served and searched as it stands and never rewritten.
+A reader older than release B does not know the rule and rewrites a trail's index at its own revision when it reads the trail.
+A newer reader then rebuilds it forward, and nothing is lost, because both derive from the rows.
+
+The local store has no reindexer, no bound on concurrent searches and no PostgreSQL,
+and it returns the same pages and coverage as §9.2 and §9.3.
 
 ## 12. Reporting
 
@@ -549,6 +669,8 @@ and it returns the same pages and coverage as §9.1.
  "reindexer": {"holder": "trails-task-1/pid 7", "trail": "01m…", "rebuilt": 412, "rows_per_second": 1650.0}}
 ```
 
+`index` and `search` count the store's trails by the states of §9.3, each for its own derivation.
+
 `trails reindex [ID…]` forces a rebuild of both derivations and needs the administer permission;
 without ids it covers the whole store.
 `--stale` is gone, since the reindexer covers it.
@@ -556,8 +678,17 @@ without ids it covers the whole store.
 
 ## 13. Rollout
 
-Before release B, check on the hosted database that its character-type locale is UTF-8 (`datctype`), without which non-ASCII text yields no trigrams,
-and that the server's database role may create `pg_trgm`.
+Two things about the hosted database are settled before release B deploys.
+
+- Its character-type locale has to be UTF-8 (`datctype`).
+  Under the `C` locale non-ASCII text yields no trigrams,
+  so a search for it stays correct but reads every text.
+  This is checked on the database, not assumed (§15).
+- The server's role cannot create `pg_trgm`:
+  it holds `CREATE` on the `public` schema, and PostgreSQL asks for `CREATE` on the database.
+  Release B's deployment therefore creates the extension as the master user,
+  in a database statement that the service update depends on.
+  A self-managed store has an administrator create it, beside the role and the schema grant.
 
 1. **Release A, the guard alone.**
    Servers apply the forward-only rule to index stamps,
@@ -567,15 +698,20 @@ and that the server's database role may create `pg_trgm`.
    Deploy it to both server tasks and confirm both run it before step 2;
    without it, the servers running today would rebuild trails back to the old revision while release B rolls out.
 2. **Release B, everything else.**
-   The schema revision applies at startup.
+   The deployment creates `pg_trgm` first, and the schema revision applies at startup.
    While A and B overlap, A leaves B's newer stamps alone and B rebuilds over A's.
+   A trail whose last rows arrive through an A server in that window stays behind until the reindexer's next scan.
    Once B runs on both tasks, the reindexer rebuilds the indexes and fills the search entries,
    roughly 40 minutes of projection on one worker plus writes,
    and grep reports coverage gaps until it finishes.
    `rewind` installations update with B.
+   Rolling B back means redeploying A and deleting the index stamps B wrote,
+   after which A rebuilds each index when its trail is next read;
+   the search tables stay in place, unused.
 3. **Verification.**
    `trails index` reports every trail current;
-   grep is timed with a pattern holding a literal and with one holding none;
+   grep is timed with a pattern holding a literal and with one the index cannot narrow;
+   the trigram index's size is read off the database;
    grep's hits are sampled against `rewind show` at their steps.
 
 ## 14. Implementation map
@@ -585,17 +721,32 @@ and that the server's database role may create `pg_trgm`.
 | `bro/trails/projectors.py`, `harnesses/*/trails/…/projector.py` | `messages(step, record)`; `call` in row entries; `response_id` on `llm_call`; `fold_revision` and `messages_revision` |
 | `bro/trails/pattern.py` (new) | The pattern parser, validation and the two compilers |
 | `bro/trails/search_text.py` (new) | The search text rules, the text revision, the YAML renderer moved out of `display/_yaml.py`, the matcher, hits and clipping |
-| `bro/trails/store.py`, `local.py`, `network.py` | The contract of §9.1; the local search files and grep |
+| `bro/trails/store.py`, `local.py`, `network.py` | The contract of §9; the local search files and grep |
 | `bro/trails/server/postgres.py`, `schema/0002_*.sql`, `v2.py` | Storage, the append path, the forward-only rule, chunked rebuilds, the reindexer, grep, the report and routes |
 | `bro/trails/rewind.py`, `display/` | grep, list and show options; step labels; a streaming pager, since `bro/base/pager.py` takes only a complete text |
 | `bro/trails/admin.py`, `cost.py`, `reading.py` | `trails index` and `trails reindex`; cost from row entries; the local projection fallback without a fold |
-| `bro/reference/trails.md`, `bro/trails/AGENTS.md` | The record scheme's stamps and messages, the commands, and search |
+| `benchmark/bro/benchmark/trajectory.py`, `retention.py`, `trial_store.py` | Token counts and cost from the row entries' `call`; calls counted by `response_id` |
+| `oops/cdk/bro/oops/cdk/trails.py` | The database statement that creates `pg_trgm` as the master user, which the service depends on |
+| `oops/trails/server/verify_routes.py`, `image_cases.json` | The image's route cases for `/v2/grep` and `/v2/index` |
+| `bro/reference/trails.md`, `bro/trails/AGENTS.md` | The record scheme's stamps and messages, the commands, search, and `pg_trgm` in the self-managed setup |
 
-## 15. Unverified assumptions
+## 15. Assumptions
 
-- The hosted database's character-type locale is UTF-8, and its role may create `pg_trgm`.
-- The trigram index still serves patterns holding the lookaround form of `\b`.
-- How long a pattern without a literal takes on the real store, and how large the trigram index grows.
+Checked on PostgreSQL 17.11, the release the test suite runs:
+
+- The trigram index serves patterns holding the lookaround form of `\b` and the case pairs of `-i`.
+- The two compiled forms agreed on 18 constructs over 39 texts,
+  among them line anchors, negated classes at a newline, bounded repeats of 255 and characters outside the basic plane.
+- A role holding only `CREATE` on the schema is refused `CREATE EXTENSION pg_trgm`, and passes `CREATE EXTENSION IF NOT EXISTS` once the extension exists.
+- A statement blocked in `pg_advisory_lock` holds a snapshot, and a connection idling in `LISTEN` holds none.
+- A prepared search statement fell back to scanning the whole trigram index for a pattern it could not narrow.
+
+Still unverified:
+
+- The hosted database's character-type locale is UTF-8.
+- How long a pattern the index cannot narrow takes on the real store, and how large the trigram index grows.
+  A synthetic store of 530 M characters took 8 seconds for such a pattern and up to 2 seconds for one holding a literal,
+  with an index half the size of its text, but its text repeats 9 M characters of source.
 - Projection speed on the server's CPU, which sets the rebuild window.
 - Every Claude release repeats identical usage on each record of a response;
-  this was checked on 107 multi-record responses of one session only.
+  this was checked on 147 multi-record responses of two sessions only.
