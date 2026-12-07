@@ -1,69 +1,69 @@
-"""tests for display/_yaml.py — YAML rendering and its fidelity to the value rendered."""
+"""Round-trip coverage for the shared YAML renderer."""
 
 from typing import Any
 
 import pytest
 import yaml
 
-from bro.trails.display._yaml import block, flow, render
+from bro.trails.search_text import render_yaml, yaml_block, yaml_flow
 
 WIDTH = 40
 
 
 def test_flow_drops_the_quotes_json_needs():
-  assert flow({'file_path': '/tree/bro.py', 'limit': 240}) == (
+  assert yaml_flow({'file_path': '/tree/bro.py', 'limit': 240}) == (
     '{file_path: /tree/bro.py, limit: 240}'
   )
 
 
 def test_flow_quotes_what_a_parser_would_read_as_another_type():
-  assert flow({'version': '1.0', 'enabled': 'yes', 'day': '2026-08-17', 'mask': '0x10'}) == (
+  assert yaml_flow({'version': '1.0', 'enabled': 'yes', 'day': '2026-08-17', 'mask': '0x10'}) == (
     '{version: "1.0", enabled: "yes", day: "2026-08-17", mask: "0x10"}'
   )
 
 
 def test_flow_quotes_what_its_own_punctuation_would_swallow():
-  assert flow(['a, b', 'k: v', '[x]']) == '["a, b", "k: v", "[x]"]'
+  assert yaml_flow(['a, b', 'k: v', '[x]']) == '["a, b", "k: v", "[x]"]'
 
 
 def test_block_carries_line_breaks_as_literal_scalars():
-  assert block({'command': 'cd /tree\ngit status\n', 'limit': 300}) == (
+  assert yaml_block({'command': 'cd /tree\ngit status\n', 'limit': 300}) == (
     'command: |\n  cd /tree\n  git status\nlimit: 300\n'
   )
 
 
 def test_block_spells_out_the_indentation_of_content_opening_on_whitespace():
-  assert block({'old_string': '  if missing:\n    raise TrailNotFound\n'}) == (
+  assert yaml_block({'old_string': '  if missing:\n    raise TrailNotFound\n'}) == (
     'old_string: |2\n    if missing:\n      raise TrailNotFound\n'
   )
 
 
 def test_block_nests_collections_under_their_key():
-  assert block({'todos': [{'content': 'ship', 'status': 'done'}], 'count': 1}) == (
+  assert yaml_block({'todos': [{'content': 'ship', 'status': 'done'}], 'count': 1}) == (
     'todos:\n  - content: ship\n    status: done\ncount: 1\n'
   )
 
 
 def test_render_stays_on_one_line_while_it_fits():
-  assert render({'limit': 300}, width=WIDTH) == '{limit: 300}'
+  assert render_yaml({'limit': 300}, width=WIDTH) == '{limit: 300}'
 
 
 def test_render_expands_past_the_width():
   value = {'file_path': '/tree/bro/trails/display/core.py'}
-  assert render(value, width=WIDTH) == 'file_path: /tree/bro/trails/display/core.py\n'
+  assert render_yaml(value, width=WIDTH) == 'file_path: /tree/bro/trails/display/core.py\n'
 
 
 def test_render_expands_for_a_line_break_however_short():
-  assert render({'body': 'a\nb'}, width=WIDTH) == 'body: |-\n  a\n  b\n'
+  assert render_yaml({'body': 'a\nb'}, width=WIDTH) == 'body: |-\n  a\n  b\n'
 
 
 def test_a_value_with_no_yaml_rendering_is_refused():
   with pytest.raises(TypeError):
-    flow({'when': object()})
+    yaml_flow({'when': object()})
   with pytest.raises(ValueError):
-    flow({'ratio': float('inf')})
+    yaml_flow({'ratio': float('inf')})
   with pytest.raises(TypeError):
-    flow({1: 'numbered'})
+    yaml_flow({1: 'numbered'})
 
 
 _SCALARS = (
@@ -95,6 +95,13 @@ _SCALARS = (
   'ends\n\n',
   '\n',
   ' opens with space\nand continues',
+  '\n  starts with a blank line\nand continues',
+  '\n  starts indented\n  and stays indented',
+  'a\u0080b',
+  'a\u0085b',
+  'a\u2028b',
+  'a\u2029b',
+  'a\uffffb',
   'code:\n  return 1\n',
   'line\n   \nblank-but-for-spaces',
   'carriage\rreturn',
@@ -131,7 +138,9 @@ def _corpus() -> list[Any]:
   return values
 
 
-@pytest.mark.parametrize('renderer', [flow, block, lambda value: render(value, width=WIDTH)])
+@pytest.mark.parametrize(
+  'renderer', [yaml_flow, yaml_block, lambda value: render_yaml(value, width=WIDTH)]
+)
 def test_every_rendering_parses_back_as_the_value_it_was_given(renderer):
   for value in _corpus():
     assert yaml.safe_load(renderer(value)) == value, renderer(value)
@@ -139,4 +148,4 @@ def test_every_rendering_parses_back_as_the_value_it_was_given(renderer):
 
 def test_flow_renderings_are_one_line():
   for value in _corpus():
-    assert '\n' not in flow(value)
+    assert '\n' not in yaml_flow(value)

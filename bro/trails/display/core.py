@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 
 from bro.llm.mcp import canonical_name
-from bro.trails.display import _yaml
 from bro.trails.display.blocks import (
   Append,
   BlockItem,
@@ -52,6 +51,7 @@ from bro.trails.display.records import (
   TransientActivity,
   UserInput,
 )
+from bro.trails.search_text import render_yaml, yaml_flow
 
 
 class DisplayDataError(ValueError):
@@ -527,9 +527,9 @@ class DisplaySession:
       value = structured
     try:
       if self._single_line(kind):
-        rendered = _yaml.flow(value)
+        rendered = yaml_flow(value)
       else:
-        rendered = _yaml.render(value, width=_INLINE_VALUE_WIDTH)
+        rendered = render_yaml(value, width=_INLINE_VALUE_WIDTH)
     except (TypeError, ValueError) as exception:
       raise DisplayDataError(f'display value has no rendering: {value!r}') from exception
     return sanitize_text(rendered)
