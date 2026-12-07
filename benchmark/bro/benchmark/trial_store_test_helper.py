@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from bro.base.lulid import lulid
@@ -40,3 +41,16 @@ def record_trial(
   store.append_records(trail_id, 0, [json.dumps({'at': at, **row}) for row in rows])
   store.end_trail(trail_id, 'ok')
   return trail_id
+
+
+def keep_earlier_index(trail_directory: Path) -> None:
+  fold_path = trail_directory / 'fold.json'
+  fold = json.loads(fold_path.read_bytes())
+  format_name, _, revision = fold['by'].partition('@')
+  fold['by'] = f'{format_name}@{int(revision) - 1}'
+  for entry in fold['rows']:
+    call = entry.pop('call', None)
+    if call is not None:
+      entry['usage'] = call['usage']
+  (trail_directory / 'index.json').write_text(json.dumps(fold))
+  fold_path.unlink()

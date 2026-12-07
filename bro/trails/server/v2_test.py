@@ -5,6 +5,7 @@ import json
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -44,7 +45,8 @@ from bro.trails.wire import APPEND_MAX_BYTES
   ('method', 'path', 'permission'),
   [
     ('POST', '/v2/trails', 'write'),
-    ('GET', '/v2/trails', 'read'),
+    ('POST', '/v2/list', 'read'),
+    ('POST', '/v2/search', 'read'),
     ('GET', '/v2/trails/{id}', 'read'),
     ('POST', '/v2/trails/{id}/rows', 'write'),
     ('GET', '/v2/trails/{id}/rows', 'read'),
@@ -57,8 +59,7 @@ from bro.trails.wire import APPEND_MAX_BYTES
     ('POST', '/v2/admin/trails/{id}/import/rows', 'admin'),
     ('POST', '/v2/admin/trails/{id}/import/seal', 'admin'),
     ('DELETE', '/v2/admin/trails/{id}', 'admin'),
-    ('POST', '/v2/admin/trails/{id}/reindex', 'admin'),
-    ('POST', '/v2/admin/reindex', 'admin'),
+    ('POST', '/v2/admin/trails/{id}/rebuild', 'admin'),
     ('POST', '/v2/admin/check', 'admin'),
   ],
 )
@@ -72,6 +73,29 @@ def test_route_requires_its_own_permission(tmp_path, method, path, permission) -
           assert response.status not in (401, 403, 405, 500)
         else:
           assert response.status == (401 if token == 'unknown' else 403)
+
+
+def test_old_listing_route_no_longer_lists(tmp_path: Path) -> None:
+  with serve_store(LocalStore(tmp_path)) as url, _connection(url) as connection:
+    with _request(connection, 'GET', '/v2/trails', token='read') as response:
+      assert response.status == 405
+
+
+@pytest.mark.parametrize(
+  'payload',
+  [
+    {'since': '2026'},
+    {'limit': '1'},
+    {'model': ['v1']},
+    {'harness': 'fixture,'},
+    {'start': '2026', 'end': '2026-01-01'},
+  ],
+)
+def test_list_route_rejects_invalid_json_fields(tmp_path: Path, payload: dict) -> None:
+  with serve_store(LocalStore(tmp_path)) as url, _connection(url) as connection:
+    with _request(connection, 'POST', '/v2/list', token='read', payload=payload) as response:
+      assert response.status == 400
+      assert json.loads(response.read())['error']
 
 
 def test_admin_token_imports_without_recording_permission(tmp_path) -> None:
@@ -112,7 +136,7 @@ def test_api_versions_serve_independent_stores_and_health_is_public(tmp_path) ->
       assert response.status == 200
       assert json.loads(response.read()) == {'status': 'ok'}
   with serve(create_app(legacy, None)) as url, _connection(url) as connection:
-    with _request(connection, 'GET', '/v2/trails') as response:
+    with _request(connection, 'POST', '/v2/list', payload={}) as response:
       assert response.status == 404
 
 
@@ -279,7 +303,20 @@ def test_long_route_preserves_result_key_order(tmp_path) -> None:
   trail_id = store.start_trail(start_request())['id']
   expected = store.reindex(trail_id)
   with serve_store(store) as url, NetworkStore(url, 'admin') as client:
-    assert list(client.reindex(trail_id).items()) == list(expected.items())
+    actual = client.reindex(trail_id)
+    assert list(actual) == list(expected)
+    for kind in ('index', 'search'):
+      direct, served = expected[kind], actual[kind]
+      assert direct is not None and served is not None and served['current']
+      assert list(served) == list(direct)
+
+
+def test_old_reindex_routes_are_absent(tmp_path) -> None:
+  with serve_store(LocalStore(tmp_path)) as url, _connection(url) as connection:
+    for path in ('/v2/admin/reindex', f'/v2/admin/trails/{start_request()["id"]}/reindex'):
+      with _request(connection, 'POST', path, token='admin', payload={}) as response:
+        assert response.status == 404
+        response.read()
 
 
 def test_client_reads_refusal_after_first_heartbeat(tmp_path, monkeypatch) -> None:

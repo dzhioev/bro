@@ -5,19 +5,22 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import TracebackType
-from typing import Any, NotRequired, Self, TypedDict
+from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from bro.base import credentials
+from bro.trails.derivations import IndexReport
 from bro.trails.model import (
   AppendConflict as AppendConflict,
+  BuildStamp,
   Header,
   InvalidRequest as InvalidRequest,
   NoProjector as NoProjector,
   PermissionDenied as PermissionDenied,
   Row,
+  RowEntry,
   StartRequest,
   StoredHeader,
   StoredRow,
@@ -32,7 +35,8 @@ from bro.trails.model import (
   tools_sha256,
   trail_sha256,
 )
-from bro.trails.projectors import MESSAGE_TYPES, Message, MessageType
+from bro.trails.projectors import MESSAGE_TYPES, IndexState, Message, MessageType
+from bro.trails.search import SearchPage, SearchQuery
 from bro.workspace import paths
 
 LIST_PAGE_SIZE = 100
@@ -68,10 +72,31 @@ class ImportSealed(TrailExtent):
   duplicate: NotRequired[bool]
 
 
+class RebuildStamp(BuildStamp):
+  current: bool
+  refused: NotRequired[Literal[True]]
+
+
 class Reindexed(TypedDict):
   trail_id: str
-  by: str
-  through: int
+  index: RebuildStamp | None
+  search: RebuildStamp | None
+
+
+def rebuild_stamp(stamp: BuildStamp | None, *, state: IndexState) -> RebuildStamp | None:
+  if stamp is None:
+    return None
+  outcome: RebuildStamp = {
+    'by': stamp['by'],
+    'through': stamp['through'],
+    'build': stamp['build'],
+    'current': state == 'current',
+  }
+  if 'failed' in stamp:
+    outcome['failed'] = stamp['failed']
+  if state == 'newer':
+    outcome['refused'] = True
+  return outcome
 
 
 class Checked(TrailExtent):
@@ -98,6 +123,7 @@ class MessagePage(RowWindow):
 
 
 ExportSnapshot = tuple[StoredHeader, Iterator[StoredRow]]
+IndexSnapshot = tuple[Header, Iterator[tuple[int, RowEntry | None]]]
 
 
 class TrailsStore(ABC):
@@ -124,12 +150,19 @@ class TrailsStore(ABC):
     *,
     harness: str | None = None,
     bro: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     forked_from: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage: ...
+
+  @abstractmethod
+  def search(
+    self, query: SearchQuery, cursor: str | None = None, limit: int | None = None
+  ) -> SearchPage: ...
 
   @abstractmethod
   def get_rows(
@@ -167,10 +200,10 @@ class TrailsStore(ABC):
   def delete_trail(self, trail_id: str) -> TrailExtent: ...
 
   @abstractmethod
-  def reindex(self, trail_id: str) -> Reindexed: ...
+  def index_report(self) -> IndexReport: ...
 
   @abstractmethod
-  def reindex_stale(self) -> list[Reindexed]: ...
+  def reindex(self, trail_id: str) -> Reindexed: ...
 
   @abstractmethod
   def check(self, trail_id: str | None = None) -> list[Checked]: ...
@@ -187,6 +220,31 @@ class TrailsStore(ABC):
   @abstractmethod
   def export_snapshot(self, trail_id: str) -> AbstractContextManager[ExportSnapshot]:
     """Read a stored header and its counted row prefix for export."""
+
+  @contextmanager
+  def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
+    """Read a header and iterate entries up to its index's covered extent."""
+    header = self.get_trail(trail_id)
+    index = header['index']
+    through = 0 if index is None else index['through']
+    yield header, self._paged_index_entries(trail_id, through)
+
+  def _paged_index_entries(
+    self, trail_id: str, through: int
+  ) -> Iterator[tuple[int, RowEntry | None]]:
+    after = None
+    remaining = through
+    while remaining:
+      limit = min(ROW_PAGE_SIZE, remaining)
+      rows = self.get_rows(trail_id, after=after, limit=limit)['rows']
+      if len(rows) > limit:
+        raise ValueError(f'trail {trail_id} returned more than {limit} rows')
+      if not rows:
+        return
+      for row in rows:
+        yield row['step'], row['index']
+      remaining -= len(rows)
+      after = rows[-1]['step']
 
   def collect_rows(self, trail_id: str, *, extent: int, tail_from: int | None = None) -> list[Row]:
     def fetch(after: int | None, limit: int) -> tuple[list[Row], int | None]:

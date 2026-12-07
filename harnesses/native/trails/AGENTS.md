@@ -1,7 +1,8 @@
 # Native trail format
 
 `bro-native-trails` registers the `bro` projector from `bro/native_trails/projector.py`.
-It folds and projects native run-log lines through the `bro.trail_projectors` entry for `bro`, decoding each LLM response through the wire named on the call.
+The fold credits each native call from its stored response without loading a decoder.
+Message projection decodes the response through the wire named on the record.
 It depends on core alone;
 neither a harness nor a provider SDK is needed to read native trails.
 

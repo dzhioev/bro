@@ -31,7 +31,7 @@ from bro.benchmark.trial_store import (
 from bro.llm import providers
 from bro.llm.usage import from_wire_counts
 from bro.trails import reading
-from bro.trails.model import Header
+from bro.trails.model import CreditedCall, Header
 from bro.trails.projectors import Message
 from bro.trails.store import TrailsStore
 
@@ -67,13 +67,10 @@ def _content(value: Any) -> str | None:
 
 def _metrics(
   provider: str,
-  model: str,
-  raw: Any,
-  service_tier: str | None,
+  call: CreditedCall,
   price_tables: Mapping[str, Any],
 ) -> tuple[Metrics, Decimal | None]:
-  if not isinstance(raw, dict):
-    raise ValueError('llm_call usage must be an object')
+  model, raw, service_tier = call['model'], call['usage'], call.get('service_tier')
   counts = from_wire_counts(providers.declaration(provider).Recipe.WIRE, raw)
   table = price_tables.get(provider)
   cost = None if table is None else providers.price(provider, model, raw, service_tier, table)
@@ -132,10 +129,11 @@ def _agent_step(
   step_id: int,
   provider: str,
   llm_call: Message,
+  credited_call: CreditedCall | None,
   messages: list[Message],
   tool_results: Mapping[tuple[int, str], Message],
   price_tables: Mapping[str, Any],
-  default_model: str,
+  default_model: str | None,
 ) -> tuple[Step, dict[tuple[int, str], ObservationResult | None], Decimal | None]:
   assistant_messages = [message for message in messages if message.get('type') == 'assistant']
   reasoning_messages = [message for message in messages if message.get('type') == 'reasoning']
@@ -186,10 +184,9 @@ def _agent_step(
   if timestamp is not None and not isinstance(timestamp, str):
     raise ValueError('llm_call ts must be a string or null')
   model = _required_string(llm_call.get('model'), 'llm_call model')
-  service_tier = llm_call.get('service_tier')
-  if service_tier is not None and not isinstance(service_tier, str):
-    raise ValueError('llm_call service_tier must be a string or null')
-  metrics, cost = _metrics(provider, model, llm_call.get('usage'), service_tier, price_tables)
+  metrics, cost = (
+    (None, Decimal(0)) if credited_call is None else _metrics(provider, credited_call, price_tables)
+  )
   step = Step(
     step_id=step_id,
     timestamp=timestamp,
@@ -200,13 +197,16 @@ def _agent_step(
     tool_calls=calls or None,
     observation=Observation(results=observations) if len(observations) > 0 else None,
     metrics=metrics,
-    llm_call_count=1,
+    llm_call_count=None if credited_call is None else 1,
   )
   return step, observations_by_call, cost
 
 
 def _convert_steps(
-  provider: str, messages: list[Message], price_tables: Mapping[str, Any]
+  provider: str,
+  messages: list[Message],
+  calls: dict[int, CreditedCall],
+  price_tables: Mapping[str, Any],
 ) -> _ConvertedSteps:
   groups: dict[int, list[Message]] = defaultdict(list)
   pending: dict[str, int] = {}
@@ -229,11 +229,9 @@ def _convert_steps(
       groups[source_step].append(message)
 
   llm_calls = {raw_step_id: _llm_call(group) for raw_step_id, group in groups.items()}
-  models = Counter(
-    _required_string(llm_call.get('model'), 'llm_call model')
-    for _, llm_call in sorted(llm_calls.items())
-    if llm_call is not None
-  )
+  if unprojected := calls.keys() - {step for step, call in llm_calls.items() if call is not None}:
+    raise ValueError(f'credited calls lack projected responses at steps {sorted(unprojected)}')
+  models = Counter(call['model'] for _, call in sorted(calls.items()))
   default_model = models.most_common(1)[0][0] if len(models) > 0 else None
   steps: list[Step] = []
   observations_by_call: dict[tuple[int, str], ObservationResult | None] = {}
@@ -242,9 +240,15 @@ def _convert_steps(
     group = groups[raw_step_id]
     llm_call = llm_calls[raw_step_id]
     if llm_call is not None:
-      assert default_model is not None
       step, group_observations, cost = _agent_step(
-        len(steps) + 1, provider, llm_call, group, tool_results, price_tables, default_model
+        len(steps) + 1,
+        provider,
+        llm_call,
+        calls.get(raw_step_id),
+        group,
+        tool_results,
+        price_tables,
+        default_model,
       )
       observations_by_call.update(group_observations)
       if cost is None:
@@ -264,6 +268,7 @@ def _build_trajectory(
   trail_id: str,
   headers: dict[str, Header],
   messages: dict[str, list[Message]],
+  calls: dict[str, dict[int, CreditedCall]],
   children: dict[str, list[str]],
   agent_version: str,
   price_tables: Mapping[str, Any],
@@ -274,7 +279,9 @@ def _build_trajectory(
     raise ValueError(f'summoned trail cycle reaches {trail_id}')
   visiting.add(trail_id)
   header = headers[trail_id]
-  converted = _convert_steps(trail_provider(header), messages[trail_id], price_tables)
+  converted = _convert_steps(
+    trail_provider(header), messages[trail_id], calls[trail_id], price_tables
+  )
   total_cost = converted.cost_usd
   subagents: list[Trajectory] = []
   for child_id in children.get(trail_id, []):
@@ -295,6 +302,7 @@ def _build_trajectory(
       child_id,
       headers,
       messages,
+      calls,
       children,
       agent_version,
       price_tables,
@@ -336,7 +344,13 @@ def _build_trajectory(
 def trajectory_from_store(
   store: TrailsStore, *, agent_version: str, price_tables: Mapping[str, Any]
 ) -> Trajectory:
-  headers = {header['id']: header for header in store.iter_trails()}
+  headers: dict[str, Header] = {}
+  calls: dict[str, dict[int, CreditedCall]] = {}
+  for listed in store.iter_trails():
+    trail_id = listed['id']
+    with reading.credited_calls(store, trail_id) as (header, entries):
+      headers[trail_id] = header
+      calls[trail_id] = dict(entries)
   if not headers:
     raise ValueError('trails store holds no trails')
   roots = [trail_id for trail_id, header in headers.items() if 'summoned_by' not in header]
@@ -364,6 +378,7 @@ def trajectory_from_store(
     roots[0],
     headers,
     projected,
+    calls,
     children,
     agent_version,
     price_tables,

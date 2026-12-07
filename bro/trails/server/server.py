@@ -692,6 +692,7 @@ def create_app(
   admin: Optional[DynamoStore] = None,
   v2_store: TrailsStoreV2 | None = None,
   sweep_interval_seconds: Optional[float] = None,
+  background_reindex: bool = True,
 ) -> web.Application:
   if admin is not None and admin is not store:
     raise ValueError('the trails admin surface must be the hosted store')
@@ -707,6 +708,13 @@ def create_app(
     app.middlewares.append(_legacy_transition)
   if isinstance(v2_store, PostgresStore):
     workers.mount(app, v2_store.workers, v2_store.lock_timeout_seconds)
+
+    if background_reindex:
+
+      async def start_reindexer(_: web.Application) -> None:
+        v2_store.start_reindexer()
+
+      app.on_startup.append(start_reindexer)
   if store is not None:
     _mount_legacy(app, store, admin, sweep_interval_seconds, transition)
   if v2_store is not None:

@@ -117,18 +117,27 @@ def _report_corruption(results: Iterable[Checked], *, source: str) -> bool:
   return ok
 
 
-def _command_reindex(client: NetworkStore, *, stale: bool, trail_ids: list[str]) -> int:
-  if stale and trail_ids:
-    raise base_args.CLIError('--stale does not take trail ids')
-  if stale:
-    rebuilt = client.reindex_stale()
-  else:
-    ids = dict.fromkeys(trail_ids) if trail_ids else (item['trail_id'] for item in client.check())
-    rebuilt = [client.reindex(trail_id) for trail_id in ids]
-  for index in rebuilt:
-    print(f'{index["trail_id"]}: {index["by"]} through {index["through"]}')
-  print(f'{len(rebuilt)} trails reindexed')
+def _command_index(client: TrailsStore) -> int:
+  print(json.dumps(client.index_report(), ensure_ascii=False))
   return 0
+
+
+def _command_reindex(client: NetworkStore, *, trail_ids: list[str]) -> int:
+  ids = dict.fromkeys(trail_ids) if trail_ids else (item['trail_id'] for item in client.check())
+  ok = True
+  for trail_id in ids:
+    try:
+      rebuilt = client.reindex(trail_id)
+    except (NoProjector, TrailNotFound, TransientUnavailable) as error:
+      log.error('could not rebuild %s: %s', trail_id, error)
+      ok = False
+      continue
+    print(json.dumps(rebuilt, ensure_ascii=False))
+    if any(
+      stamp is None or not stamp['current'] for stamp in (rebuilt['index'], rebuilt['search'])
+    ):
+      ok = False
+  return 0 if ok else 1
 
 
 def _command_delete(client: TrailsStore, args: dict[str, Any]) -> int:
@@ -270,8 +279,10 @@ def main(argv: list[str]) -> Optional[int]:
     lambda **args: _dispatch_service(lambda client: _command_check(client, **args))
   )
 
-  reindex_parser = subparsers.add_parser('reindex', help='rebuild stored trail indexes')
-  reindex_parser.add_argument('--stale', action='store_true', help='rebuild only stale indexes')
+  index_parser = subparsers.add_parser('index', help='report index and search coverage')
+  index_parser.set_handler(lambda: _dispatch(_command_index, open_store=default_store))
+
+  reindex_parser = subparsers.add_parser('reindex', help='rebuild the index and search entries')
   reindex_parser.add_argument('trail_ids', nargs='*', help='trail ids to reindex; default: all')
   reindex_parser.set_handler(
     lambda **args: _dispatch_service(lambda client: _command_reindex(client, **args))

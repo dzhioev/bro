@@ -56,6 +56,7 @@
       "assistant"
     ],
     "reply": "native reply",
+    "reply_step": 1,
     "fork_kind": "resume"
   },
   {
@@ -87,7 +88,8 @@
       "llm_call",
       "assistant"
     ],
-    "reply": "claude reply"
+    "reply": "claude reply",
+    "reply_step": 1
   },
   {
     "name": "chat",
@@ -144,7 +146,8 @@
       "reasoning",
       "assistant"
     ],
-    "reply": "chat reply"
+    "reply": "chat reply",
+    "reply_step": 1
   },
   {
     "name": "native-line-rows",
@@ -178,6 +181,7 @@
       "llm_call",
       "assistant"
     ],
-    "reply": "native reply"
+    "reply": "native reply",
+    "reply_step": 1
   }
 ]

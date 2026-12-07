@@ -137,6 +137,17 @@ def test_import_refuses_a_served_or_unfinished_header(stored):
     model.validate_exported_header({**stored, 'importing': {'end': None, 'extent': 2, 'tools': []}})
 
 
+@pytest.mark.parametrize('field', ['started_at', 'last_alive_at', 'end.at'])
+def test_import_rejects_non_ascii_timestamp_digits(stored, field):
+  time = '２０２６-11-20T10:45:00.000000Z'
+  if field == 'end.at':
+    stored['end'] = {'at': time, 'reason': 'ok'}
+  else:
+    stored[field] = time
+  with pytest.raises(model.InvalidRequest, match=field):
+    model.validate_exported_header(stored)
+
+
 def test_unreported_end_is_inferred_only_at_the_hour_and_never_stored(stored):
   header = model.validate_stored_header(stored)
   hour_later = datetime(2026, 11, 20, 11, 45, tzinfo=UTC)
@@ -179,22 +190,37 @@ def test_header_refuses_newer_schema_before_interpreting_its_fields(validate):
 
 def test_header_accepts_an_index_from_an_earlier_revision_with_less_coverage(stored):
   stored['extent'] = 2
-  index = {'by': 'future-harness@1', 'through': 1, 'usage': {}, 'kinds': {}, 'turns': 0}
-  assert model.validate_header({**stored, 'index': index})['index'] == index
+  index = {
+    'by': 'future-harness@1',
+    'build': 'b',
+    'through': 1,
+    'usage': {},
+    'kinds': {},
+    'turns': 0,
+  }
+  assert model.validate_header({**stored, 'index': index, 'search': None})['index'] == index
 
 
 @pytest.mark.parametrize(
   ('override', 'reason'),
   [
-    ({'through': 3}, 'index through exceeds trail extent'),
+    ({'through': 3}, 'stamp through exceeds trail extent'),
     ({'by': 'other@1'}, 'index projector format does not match record format'),
   ],
 )
 def test_header_refuses_impossible_stamps(stored, override, reason):
   stored['extent'] = 2
-  index = {'by': 'future-harness@1', 'through': 1, 'usage': {}, 'kinds': {}, 'turns': 0, **override}
+  index = {
+    'by': 'future-harness@1',
+    'build': 'b',
+    'through': 1,
+    'usage': {},
+    'kinds': {},
+    'turns': 0,
+    **override,
+  }
   with pytest.raises(model.InvalidRequest, match=reason):
-    model.validate_header({**stored, 'index': index})
+    model.validate_header({**stored, 'index': index, 'search': None})
 
 
 def test_digests_cover_utf8_records_canonical_tools_and_ordered_binary_digests():

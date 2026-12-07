@@ -8,7 +8,7 @@ from bro.base import credentials
 from bro.base.args import CLIError, run_cli
 from bro.trails import transfer, wire
 from bro.trails.admin import main
-from bro.trails.contract_test_helper import start_request
+from bro.trails.contract_test_helper import Projection, start_request
 from bro.trails.local import LocalStore
 from bro.trails.model import Edge, PermissionDenied
 from bro.trails.network import NetworkStore
@@ -173,7 +173,7 @@ def test_check_compares_digests_and_both_id_sets(tmp_path, service, capsys):
   assert capsys.readouterr().out == '1 trails checked\n'
 
 
-def test_all_reindex_modes_use_the_admin_routes(tmp_path, service, capsys):
+def test_reindex_reports_both_stamps_for_local_storage(tmp_path, service, capsys):
   destination, url = service
   request = start_request()
   trail_id = request['id']
@@ -182,18 +182,15 @@ def test_all_reindex_modes_use_the_admin_routes(tmp_path, service, capsys):
   with NetworkStore(url, 'write') as writer:
     writer.start_trail(request)
     writer.append_records(trail_id, 0, ['record'])
-  index = tmp_path / 'destination' / 'trails' / trail_id / 'index.json'
+  index = tmp_path / 'destination' / 'trails' / trail_id / 'fold.json'
   index.unlink()
 
-  assert main(['trails', 'reindex', '--stale']) == 0
-  assert trail_id in capsys.readouterr().out
-  assert index.is_file()
-  assert main(['trails', 'reindex', '--stale']) == 0
-  assert capsys.readouterr().out == '0 trails reindexed\n'
   assert main(['trails', 'reindex', trail_id]) == 0
-  assert trail_id in capsys.readouterr().out
-  assert main(['trails', 'reindex']) == 0
-  assert trail_id in capsys.readouterr().out
+  rebuilt = json.loads(capsys.readouterr().out)
+  assert rebuilt['trail_id'] == trail_id
+  for derivation in ('index', 'search'):
+    assert rebuilt[derivation]['current'] and rebuilt[derivation]['through'] == 1
+  assert index.is_file()
   assert destination.get_trail(trail_id)['extent'] == 1
 
 
@@ -268,3 +265,35 @@ def test_import_bounds_serialized_append_bodies_but_sends_a_larger_record_alone(
   ]
   assert [len(body) > budget for body in bodies] == [False, False, False, True, False]
   assert [row['record'] for row in destination.get_rows(trail_id)['rows']] == records
+
+
+def test_local_index_reports_coverage_without_rebuilding(tmp_path, monkeypatch, capsys):
+  old = Projection(fold_revision=1, messages_revision=1)
+  new = Projection(fold_revision=2, messages_revision=2)
+  with (
+    LocalStore(tmp_path, projector_for=old.get) as writer,
+    LocalStore(tmp_path, projector_for=lambda _: None) as unprojected,
+    LocalStore(tmp_path, projector_for=new.get) as reader,
+  ):
+    _start_trail(writer)
+    _start_trail(unprojected)
+    _start_trail(reader)
+    monkeypatch.setattr('bro.trails.admin.default_store', lambda: reader)
+
+    assert main(['trails', 'index']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reindexer'] is None
+    assert report['revisions']['projectors']['fixture'] == {
+      'fold': new.fold_revision,
+      'messages': new.messages_revision,
+    }
+    for derivation in ('index', 'search'):
+      assert report[derivation] == {
+        'current': 1,
+        'behind': 0,
+        'older': 1,
+        'absent': 1,
+        'failed': 0,
+        'rows_behind': 1,
+      }
+    assert reader.index_report() == report

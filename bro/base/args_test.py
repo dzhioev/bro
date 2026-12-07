@@ -19,6 +19,17 @@ from bro.base.args import (
 )
 
 
+def test_store_once_rejects_repetition_across_aliases_without_retaining_state(capsys):
+  parser = Parser()
+  parser.add_argument('--value', '-v', action='store_once', default='default')
+  assert parser.parse(['command', '--value', 'default']) == {'value': 'default'}
+  with pytest.raises(SystemExit) as error:
+    parser.parse(['command', '-v', 'default', '--value', 'other'])
+  assert error.value.code == 2
+  assert 'may only be specified once' in capsys.readouterr().err
+  assert parser.parse(['command', '--value', 'other']) == {'value': 'other'}
+
+
 class TestExclusiveGroups:
   def test_exclusive_groups_allows_first_group(self):
     parser = Parser()
@@ -837,13 +848,13 @@ class TestCommandSignature:
     assert positional.required is True
     assert positional.kind == 'value'
     assert positional.option is None
-    flag = {a.name: a for a in command_signature(('rewind', 'grep')).arguments}['ignore_case']
+    flag = {a.name: a for a in command_signature(('rewind', 'search')).arguments}['ignore_case']
     assert flag.kind == 'flag'
     assert flag.option == '--ignore-case'
     assert flag.required is False
 
   def test_choices_types_and_variadic_positionals_carry(self):
-    arguments = {a.name: a for a in command_signature(('rewind', 'grep')).arguments}
+    arguments = {a.name: a for a in command_signature(('rewind', 'search')).arguments}
     assert arguments['color'].choices == ('auto', 'always', 'never')
     assert arguments['after_context'].value_type == 'integer'
     assert arguments['after_context'].option == '--after-context'  # the long form, not -A
