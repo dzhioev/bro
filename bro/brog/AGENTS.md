@@ -39,14 +39,15 @@ The GitHub backend uses `bro/extra/github/api.py`:
 one issue per task, labels as tags, and no projects.
 Refs may be an issue number, `#N`, or an issue URL;
 the repo comes from config `repo` or the workspace's `origin` remote (`origin_repo`).
-Pull requests share issue numbering, so every operation rejects a ref resolving to one and `list_tasks` filters them out.
+Pull requests share issue numbering, so every operation rejects a ref resolving to one.
 Comment author and timestamp come from GitHub;
 the topic is stored as the body's leading `### <topic>` heading, while a headingless comment has no topic.
-`blocked_by` reads the issue-dependencies endpoint, short-circuited by the issue's dependency-count summary.
+`get_task` and `list_tasks` read through GraphQL, one query fragment building their `Task`s with labels and open blockers.
+`list_tasks` makes one request per page, paging by GraphQL cursors, and splitting done from dropped client-side on `stateReason`.
 
 ## Components
 
-- `model.py` — `Task` / `Project` / `Comment` / `Status`
+- `model.py` — `Task` / `TaskPage` / `Project` / `Comment` / `Status`
 - `system.py` — the `System` ABC, config parsing and validation, backend discovery, and `build_system` / `default_system` / generation-refreshed `current_system`;
   author is the session persona from `RIDE_BRO`
 - `github.py` — built-in GitHub Issues backend

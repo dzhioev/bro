@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from bro.base import credentials
 from bro.brog.mcp import toolset
-from bro.brog.model import Comment, Project, Task
+from bro.brog.model import Comment, Project, Task, TaskPage
 
 # tools are built once against a shared mock System (schema derivation is not
 # free); the autouse fixture resets the mock between tests.
@@ -228,10 +228,10 @@ class TestDescriptionTools:
 class TestListTasks:
   @pytest.mark.asyncio
   async def test_no_filters(self, fake_system):
-    fake_system.list_tasks.return_value = [_task()]
+    fake_system.list_tasks.return_value = TaskPage(items=[_task()], next_cursor='next')
     result = await tool('list_tasks').call({})
     assert result == {
-      'result': [
+      'items': [
         {
           'id': 'tid',
           'name': 'a task',
@@ -241,15 +241,21 @@ class TestListTasks:
           'project': None,
           'blocked_by': [],
         }
-      ]
+      ],
+      'next_cursor': 'next',
     }
-    fake_system.list_tasks.assert_called_once_with(status=None, project=None, limit=20)
+    fake_system.list_tasks.assert_called_once_with(status=None, project=None, limit=20, cursor=None)
 
   @pytest.mark.asyncio
-  async def test_filters_pass_through(self, fake_system):
-    fake_system.list_tasks.return_value = []
-    await tool('list_tasks').call({'status': 'open', 'project': 'pid', 'limit': 5})
-    fake_system.list_tasks.assert_called_once_with(status='open', project='pid', limit=5)
+  async def test_filters_and_cursor_pass_through(self, fake_system):
+    fake_system.list_tasks.return_value = TaskPage(items=[], next_cursor=None)
+    result = await tool('list_tasks').call(
+      {'status': 'open', 'project': 'pid', 'limit': 5, 'cursor': 'c'}
+    )
+    assert result == {'items': [], 'next_cursor': None}
+    fake_system.list_tasks.assert_called_once_with(
+      status='open', project='pid', limit=5, cursor='c'
+    )
 
   @pytest.mark.asyncio
   async def test_invalid_status_rejected(self, fake_system):

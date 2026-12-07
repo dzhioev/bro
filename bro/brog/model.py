@@ -34,6 +34,15 @@ class Task:
 
 
 @dataclass
+class TaskPage:
+  """one page of a task listing; next_cursor resumes it and is None once the listing
+  is exhausted"""
+
+  items: list[Task]
+  next_cursor: Optional[str]
+
+
+@dataclass
 class Comment:
   """one comment-stream entry: a timestamped development event
 
