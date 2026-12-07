@@ -4,7 +4,7 @@ from typing import Annotated, Optional
 from pydantic import Field
 
 from bro.base.text_window import numbered
-from bro.brog.model import Comment, Status, Task
+from bro.brog.model import Comment, Status, Task, TaskPage
 from bro.brog.system import System, current_system
 from bro.llm.mcp import Context
 from bro.mcp import Toolset
@@ -193,7 +193,12 @@ def edit_description(
   return f'replaced {count} occurrence(s)'
 
 
-@toolset.tool('query tasks — sibling context for the one being worked; omitted filters match any')
+@toolset.tool(
+  'query tasks — sibling context for the one being worked; omitted filters match any. '
+  'Returns one page: items, and next_cursor — pass it back as cursor with the same '
+  'filters for the next page. A page may hold fewer items than the limit, or none, '
+  'before the listing ends; only a null next_cursor ends it'
+)
 def list_tasks(
   context: Context[System],
   status: Annotated[
@@ -206,7 +211,11 @@ def list_tasks(
   ] = None,
   limit: Annotated[
     int,
-    Field(description='max results (1-100)', ge=1, le=100),
+    Field(description='max results per page (1-100)', ge=1, le=100),
   ] = 20,
-) -> list[Task]:
-  return context.state.list_tasks(status=status, project=project, limit=limit)
+  cursor: Annotated[
+    Optional[str],
+    Field(description="the previous page's next_cursor; omit for the first page"),
+  ] = None,
+) -> TaskPage:
+  return context.state.list_tasks(status=status, project=project, limit=limit, cursor=cursor)

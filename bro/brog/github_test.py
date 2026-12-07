@@ -19,7 +19,6 @@ def _issue(
   state_reason: Optional[str] = None,
   body: Optional[str] = 'the description',
   labels: tuple[str, ...] = (),
-  total_blocked_by: int = 0,
   pull_request: bool = False,
 ) -> dict[str, Any]:
   issue: dict[str, Any] = {
@@ -30,16 +29,41 @@ def _issue(
     'body': body,
     'labels': [{'name': name} for name in labels],
     'html_url': f'https://github.com/{_REPO}/issues/{number}',
-    'issue_dependencies_summary': {
-      'blocked_by': total_blocked_by,
-      'total_blocked_by': total_blocked_by,
-      'blocking': 0,
-      'total_blocking': 0,
-    },
   }
   if pull_request:
     issue['pull_request'] = {'url': f'{_API}/pulls/{number}'}
   return issue
+
+
+def _node(
+  number: int = 5,
+  title: str = 'fix the thing',
+  state: str = 'OPEN',
+  state_reason: Optional[str] = None,
+  labels: tuple[str, ...] = (),
+  blockers: tuple[tuple[int, str], ...] = (),
+) -> dict[str, Any]:
+  return {
+    '__typename': 'Issue',
+    'number': number,
+    'title': title,
+    'url': f'https://github.com/{_REPO}/issues/{number}',
+    'state': state,
+    'stateReason': state_reason,
+    'labels': {'totalCount': len(labels), 'nodes': [{'name': name} for name in labels]},
+    'blockedBy': {
+      'totalCount': len(blockers),
+      'nodes': [{'number': blocker, 'state': state} for blocker, state in blockers],
+    },
+  }
+
+
+def _listing(*nodes: dict[str, Any], has_next_page: bool = False) -> dict[str, Any]:
+  end_cursor = f'c{nodes[-1]["number"]}' if len(nodes) > 0 else None
+  return {
+    'pageInfo': {'hasNextPage': has_next_page, 'endCursor': end_cursor},
+    'nodes': list(nodes),
+  }
 
 
 def _comment(
@@ -56,21 +80,25 @@ def _comments_url(number: int = 5, page: int = 1) -> str:
   return f'{_API}/issues/{number}/comments?per_page=100&page={page}'
 
 
-def _blocked_by_url(number: int = 5) -> str:
-  return f'{_API}/issues/{number}/dependencies/blocked_by?per_page=100'
-
-
-def _list_url(state: str, page: int = 1) -> str:
-  return f'{_API}/issues?state={state}&per_page=100&page={page}'
-
-
 class _FakeAPI:
-  """serves canned responses by url; records every call as (method, url, body)"""
+  """serves canned REST responses by url, GraphQL issues by number and listing pages by
+  their `after` cursor; records every call as (method, url or query description, body
+  or variables)"""
 
   def __init__(self):
     self.responses: dict[str, Any] = {}
+    self.nodes: dict[int, dict[str, Any]] = {}
+    self.listings: dict[Optional[str], dict[str, Any]] = {}
     self.calls: list[tuple[str, str, Optional[Any]]] = []
     self.tokens: set[str] = set()
+
+  def graphql(self, query: str, token: str, description: str, **variables: Any) -> Any:
+    self.tokens.add(token)
+    self.calls.append(('GRAPHQL', description, variables))
+    assert (variables['owner'], variables['name']) == tuple(_REPO.split('/'))
+    if 'number' in variables:
+      return {'repository': {'issueOrPullRequest': self.nodes[variables['number']]}}
+    return {'repository': {'issues': self.listings[variables['after']]}}
 
   def get(self, url: str, token: str) -> Any:
     self.tokens.add(token)
@@ -94,6 +122,7 @@ def api(monkeypatch) -> _FakeAPI:
   monkeypatch.setattr(bro.extra.github.api, 'get', fake.get)
   monkeypatch.setattr(bro.extra.github.api, 'post', fake.post)
   monkeypatch.setattr(bro.extra.github.api, 'patch', fake.patch)
+  monkeypatch.setattr(bro.extra.github.api, 'graphql', fake.graphql)
   return fake
 
 
@@ -108,8 +137,8 @@ class TestConstruction:
       System(token=lambda: 't', repo=repo)
 
   def test_token_provider_consulted_per_call(self, api):
-    api.responses[_issue_url(1)] = _issue(number=1)
-    api.responses[_issue_url(2)] = _issue(number=2)
+    api.nodes[1] = _node(number=1)
+    api.nodes[2] = _node(number=2)
     tokens = iter(['t1', 't2'])
     system = System(token=lambda: next(tokens), repo=_REPO)
     system.get_task('1')
@@ -123,7 +152,7 @@ class TestRefs:
     'ref', ['5', '#5', f'https://github.com/{_REPO}/issues/5'], ids=['number', 'hash', 'url']
   )
   def test_natural_refs_accepted(self, api, ref):
-    api.responses[_issue_url(5)] = _issue(number=5)
+    api.nodes[5] = _node(number=5)
     task = _system().get_task(ref)
     assert task.id == '5'
 
@@ -140,6 +169,7 @@ class TestRefs:
 
   def test_pull_request_ref_rejected_on_every_op(self, api):
     api.responses[_issue_url(7)] = _issue(number=7, pull_request=True)
+    api.nodes[7] = {'__typename': 'PullRequest'}
     system = _system()
     for operation in (
       lambda: system.get_task('7'),
@@ -153,22 +183,22 @@ class TestRefs:
       with pytest.raises(ValueError, match='is a pull request'):
         operation()
     # the rejection happens on the pre-fetch; nothing was written
-    assert all(method == 'GET' for method, _, _ in api.calls)
+    assert all(method in ('GET', 'GRAPHQL') for method, _, _ in api.calls)
 
 
 class TestStatusMapping:
   @pytest.mark.parametrize(
     ('state', 'state_reason', 'expected'),
     [
-      ('open', None, 'open'),
-      ('closed', 'completed', 'done'),
-      ('closed', None, 'done'),
-      ('closed', 'not_planned', 'dropped'),
-      ('closed', 'duplicate', 'dropped'),
+      ('OPEN', None, 'open'),
+      ('CLOSED', 'COMPLETED', 'done'),
+      ('CLOSED', None, 'done'),
+      ('CLOSED', 'NOT_PLANNED', 'dropped'),
+      ('CLOSED', 'DUPLICATE', 'dropped'),
     ],
   )
   def test_read(self, api, state, state_reason, expected):
-    api.responses[_issue_url()] = _issue(state=state, state_reason=state_reason)
+    api.nodes[5] = _node(state=state, state_reason=state_reason)
     assert _system().get_task('5').status == expected
 
   @pytest.mark.parametrize(
@@ -187,7 +217,7 @@ class TestStatusMapping:
 
 class TestGetTask:
   def test_maps_issue_fields(self, api):
-    api.responses[_issue_url()] = _issue(title='a bug', labels=('dev', 'urgent'))
+    api.nodes[5] = _node(title='a bug', labels=('dev', 'urgent'))
     task = _system().get_task('5')
     assert task.id == '5'
     assert task.name == 'a bug'
@@ -195,19 +225,19 @@ class TestGetTask:
     assert task.tags == ['dev', 'urgent']
     assert task.project is None
     assert api.tokens == {'t'}
-
-  def test_no_dependencies_short_circuits_blocked_by(self, api):
-    api.responses[_issue_url()] = _issue(total_blocked_by=0)
-    assert _system().get_task('5').blocked_by == []
-    assert api.calls == [('GET', _issue_url(), None)]
+    assert len(api.calls) == 1
 
   def test_blocked_by_lists_open_blockers_only(self, api):
-    api.responses[_issue_url()] = _issue(total_blocked_by=2)
-    api.responses[_blocked_by_url()] = [
-      _issue(number=8, state='open'),
-      _issue(number=9, state='closed', state_reason='completed'),
-    ]
+    api.nodes[5] = _node(blockers=((8, 'OPEN'), (9, 'CLOSED')))
     assert _system().get_task('5').blocked_by == ['8']
+
+  @pytest.mark.parametrize('field', ['labels', 'blockedBy'])
+  def test_partly_read_connection_raises(self, api, field):
+    node = _node(labels=('dev',), blockers=((8, 'OPEN'),))
+    node[field]['totalCount'] = 101
+    api.nodes[5] = node
+    with pytest.raises(ValueError, match=f'#5 has 101 {field}'):
+      _system().get_task('5')
 
 
 class TestCreateTask:
@@ -359,62 +389,94 @@ class TestEditDescription:
     assert api.calls == []
 
 
+def _listed_variables(**overrides: Any) -> dict[str, Any]:
+  variables = {
+    'owner': 'octo',
+    'name': 'scratch',
+    'first': 20,
+    'after': None,
+    'states': None,
+  }
+  variables.update(overrides)
+  return variables
+
+
 class TestListTasks:
   def test_project_filter_rejected(self, api):
     with pytest.raises(ValueError, match='has no projects'):
       _system().list_tasks(project='p-1')
     assert api.calls == []
 
-  def test_no_status_lists_all_states(self, api):
-    api.responses[_list_url('all')] = [_issue(number=1), _issue(number=2, state='closed')]
-    tasks = _system().list_tasks()
-    assert [task.id for task in tasks] == ['1', '2']
+  def test_no_filters_list_every_state(self, api):
+    api.listings[None] = _listing(_node(number=2), _node(number=1, state='CLOSED'))
+    page = _system().list_tasks()
+    assert [task.id for task in page.items] == ['2', '1']
+    assert page.next_cursor is None
+    assert api.calls == [('GRAPHQL', 'listing issues', _listed_variables())]
 
-  def test_pull_requests_are_filtered_out(self, api):
-    api.responses[_list_url('open')] = [
-      _issue(number=1),
-      _issue(number=2, pull_request=True),
-      _issue(number=3),
-    ]
-    tasks = _system().list_tasks(status='open')
-    assert [task.id for task in tasks] == ['1', '3']
+  @pytest.mark.parametrize(
+    ('status', 'states'), [('open', ['OPEN']), ('done', ['CLOSED']), ('dropped', ['CLOSED'])]
+  )
+  def test_status_selects_the_issue_state(self, api, status, states):
+    api.listings[None] = _listing()
+    _system().list_tasks(status=status)
+    assert api.calls[0][2]['states'] == states
 
   def test_done_excludes_not_planned_closures(self, api):
-    api.responses[_list_url('closed')] = [
-      _issue(number=1, state='closed', state_reason='completed'),
-      _issue(number=2, state='closed', state_reason='not_planned'),
-      _issue(number=3, state='closed', state_reason='duplicate'),
-    ]
-    tasks = _system().list_tasks(status='done')
-    assert [task.id for task in tasks] == ['1']
+    api.listings[None] = _listing(
+      _node(number=3, state='CLOSED', state_reason='COMPLETED'),
+      _node(number=2, state='CLOSED', state_reason='NOT_PLANNED'),
+      _node(number=1, state='CLOSED', state_reason='DUPLICATE'),
+    )
+    page = _system().list_tasks(status='done')
+    assert [task.id for task in page.items] == ['3']
 
   def test_dropped_selects_not_planned_and_duplicate(self, api):
-    api.responses[_list_url('closed')] = [
-      _issue(number=1, state='closed', state_reason='completed'),
-      _issue(number=2, state='closed', state_reason='not_planned'),
-      _issue(number=3, state='closed', state_reason='duplicate'),
-    ]
-    tasks = _system().list_tasks(status='dropped')
-    assert [task.id for task in tasks] == ['2', '3']
+    api.listings[None] = _listing(
+      _node(number=3, state='CLOSED', state_reason='COMPLETED'),
+      _node(number=2, state='CLOSED', state_reason='NOT_PLANNED'),
+      _node(number=1, state='CLOSED', state_reason='DUPLICATE'),
+    )
+    page = _system().list_tasks(status='dropped')
+    assert [task.id for task in page.items] == ['2', '1']
 
-  def test_pages_past_pr_polluted_pages_until_limit(self, api):
-    api.responses[_list_url('open', page=1)] = [
-      _issue(number=i, pull_request=True) for i in range(100)
-    ]
-    api.responses[_list_url('open', page=2)] = [_issue(number=200), _issue(number=201)]
-    tasks = _system().list_tasks(status='open', limit=2)
-    assert [task.id for task in tasks] == ['200', '201']
+  def test_next_page_yields_its_end_cursor(self, api):
+    api.listings[None] = _listing(_node(number=3), _node(number=2), has_next_page=True)
+    page = _system().list_tasks(limit=2)
+    assert [task.id for task in page.items] == ['3', '2']
+    assert page.next_cursor == 'c2'
 
-  def test_stops_at_limit(self, api):
-    api.responses[_list_url('open')] = [_issue(number=i) for i in range(1, 8)]
-    tasks = _system().list_tasks(status='open', limit=3)
-    assert [task.id for task in tasks] == ['1', '2', '3']
+  def test_cursor_resumes_the_listing(self, api):
+    api.listings['c2'] = _listing(_node(number=1))
+    page = _system().list_tasks(limit=2, cursor='c2')
+    assert [task.id for task in page.items] == ['1']
+    assert page.next_cursor is None
+    assert api.calls == [('GRAPHQL', 'listing issues', _listed_variables(first=2, after='c2'))]
 
-  def test_short_page_ends_the_listing(self, api):
-    api.responses[_list_url('open')] = [_issue(number=1)]
-    tasks = _system().list_tasks(status='open', limit=20)
-    assert [task.id for task in tasks] == ['1']
-    assert api.calls == [('GET', _list_url('open'), None)]
+  def test_filtered_out_page_resumes_to_a_later_match(self, api):
+    api.listings[None] = _listing(
+      _node(number=4, state='CLOSED', state_reason='COMPLETED'),
+      _node(number=3, state='CLOSED', state_reason='COMPLETED'),
+      has_next_page=True,
+    )
+    api.listings['c3'] = _listing(
+      _node(number=2, state='CLOSED', state_reason='NOT_PLANNED'),
+      _node(number=1, state='CLOSED', state_reason='COMPLETED'),
+    )
+    system = _system()
+    first = system.list_tasks(status='dropped', limit=2)
+    assert first.items == []
+    assert first.next_cursor == 'c3'
+    second = system.list_tasks(status='dropped', limit=2, cursor=first.next_cursor)
+    assert [task.id for task in second.items] == ['2']
+    assert second.next_cursor is None
+    assert [call[2]['after'] for call in api.calls] == [None, 'c3']
+
+  @pytest.mark.parametrize('limit', [0, 101])
+  def test_limit_outside_a_page_rejected(self, api, limit):
+    with pytest.raises(ValueError, match=f'limit must be between 1 and 100, got {limit}'):
+      _system().list_tasks(limit=limit)
+    assert api.calls == []
 
 
 class _FakeCompletedProcess:

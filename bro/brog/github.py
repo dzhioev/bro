@@ -1,11 +1,12 @@
-"""GitHub Issues backend of the brog System: brog ops mapped onto the REST API.
+"""GitHub Issues backend of the brog System: brog ops mapped onto the REST API, and
+task reads onto GraphQL.
 
 One issue per task; labels are tags; there are no projects. The comment stream is
 the issue's native comments, and the comment metadata is native too — the author is
 the comment's login (the configured token's account is the acting identity), the
 timestamp its creation time; only the topic needs a place, written as a leading
-`### <topic>` heading in the body. Pull requests share the issues numbering and
-listings; every op rejects a ref resolving to one.
+`### <topic>` heading in the body. Pull requests share the issues numbering; every op
+rejects a ref resolving to one.
 """
 
 import re
@@ -16,22 +17,69 @@ from typing import Any, Optional
 
 import bro.brog.system as brog_system
 from bro.base.git_url import github_repository, is_git_url
-from bro.brog.model import Comment, Status, Task
+from bro.brog.model import Comment, Status, Task, TaskPage
 from bro.extra.github import api
 
 _PAGE_SIZE = 100
 
 # write side of the status mapping: the PATCH payload each brog status selects.
-# the read side (_status_from_issue) folds every closed flavor into done/dropped.
+# the read side (_status_from_node) folds every closed flavor into done/dropped.
 _STATUS_TO_PATCH: dict[Status, dict[str, str]] = {
   'open': {'state': 'open'},
   'done': {'state': 'closed', 'state_reason': 'completed'},
   'dropped': {'state': 'closed', 'state_reason': 'not_planned'},
 }
 
-# closed state_reasons that mean won't-happen; every other closed issue
+# closed stateReasons that mean won't-happen; every other closed issue
 # (completed, legacy null) reads as done
-_DROPPED_STATE_REASONS = ('not_planned', 'duplicate')
+_DROPPED_STATE_REASONS = ('NOT_PLANNED', 'DUPLICATE')
+
+# GitHub caps an issue at 100 labels and 50 blocked-by issues, so one page of each
+# connection reads it whole
+_TASK_FIELDS = """
+fragment TaskFields on Issue {
+  number
+  title
+  url
+  state
+  stateReason
+  labels(first: 100) { totalCount nodes { name } }
+  blockedBy(first: 100) { totalCount nodes { number state } }
+}
+"""
+
+_GET_TASK_QUERY = (
+  """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) { __typename ...TaskFields }
+  }
+}
+"""
+  + _TASK_FIELDS
+)
+
+# cursors encode the creation time and id, so issues opening or closing between pages
+# shift no page
+_LIST_TASKS_QUERY = (
+  """
+query(
+  $owner: String!, $name: String!, $first: Int!, $after: String,
+  $states: [IssueState!]
+) {
+  repository(owner: $owner, name: $name) {
+    issues(
+      first: $first, after: $after, states: $states,
+      orderBy: {field: CREATED_AT, direction: DESC}
+    ) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...TaskFields }
+    }
+  }
+}
+"""
+  + _TASK_FIELDS
+)
 
 # the shape add_comment writes the topic in: the body's leading heading line
 _TOPIC_HEADING_RE = re.compile(r'### (?P<topic>.+)')
@@ -49,12 +97,36 @@ def origin_repo() -> str:
   return repository
 
 
-def _status_from_issue(issue: dict[str, Any]) -> Status:
-  if issue['state'] == 'open':
+def _status_from_node(node: dict[str, Any]) -> Status:
+  if node['state'] == 'OPEN':
     return 'open'
-  if issue.get('state_reason') in _DROPPED_STATE_REASONS:
+  if node['stateReason'] in _DROPPED_STATE_REASONS:
     return 'dropped'
   return 'done'
+
+
+def _whole(node: dict[str, Any], field: str) -> list[dict[str, Any]]:
+  connection = node[field]
+  if connection['totalCount'] != len(connection['nodes']):
+    raise ValueError(
+      f'#{node["number"]} has {connection["totalCount"]} {field}; '
+      f'one query reads {len(connection["nodes"])}'
+    )
+  return connection['nodes']
+
+
+def _task_from_node(node: dict[str, Any]) -> Task:
+  return Task(
+    id=str(node['number']),
+    name=node['title'],
+    status=_status_from_node(node),
+    url=node['url'],
+    tags=[label['name'] for label in _whole(node, 'labels')],
+    project=None,
+    blocked_by=[
+      str(blocker['number']) for blocker in _whole(node, 'blockedBy') if blocker['state'] == 'OPEN'
+    ],
+  )
 
 
 def _to_comment(native: dict[str, Any]) -> Comment:
@@ -73,7 +145,7 @@ def _to_comment(native: dict[str, Any]) -> Comment:
 
 
 class System(brog_system.System):
-  """brog ops over the GitHub Issues REST API of one `owner/name` repo
+  """brog ops over the GitHub Issues REST and GraphQL APIs of one `owner/name` repo
 
   The token's account is the acting identity: issues and comments are created
   under it, so comments carry no embedded author segment (authorship is native).
@@ -86,6 +158,7 @@ class System(brog_system.System):
       raise ValueError(f'GitHub repo must be owner/name, got {repo!r}')
     self._token = token
     self._repo = repo
+    self._owner, self._name = repo.split('/')
 
   def _url(self, path: str) -> str:
     return f'https://api.github.com/repos/{self._repo}{path}'
@@ -106,33 +179,18 @@ class System(brog_system.System):
   def _issue(self, ref: str) -> dict[str, Any]:
     """resolve a task ref to its issue object, rejecting pull requests
 
-    every op starts here — the issues API happily serves and mutates PRs, which
-    brog does not track.
+    every REST op on an existing task ref starts here — the issues API happily serves
+    and mutates PRs, which brog does not track.
     """
     issue = api.get(self._url(f'/issues/{self._issue_number(ref)}'), self._token())
     if 'pull_request' in issue:
       raise ValueError(f'#{issue["number"]} is a pull request, not an issue')
     return issue
 
-  def _blocked_by(self, issue: dict[str, Any]) -> list[str]:
-    if issue['issue_dependencies_summary']['total_blocked_by'] == 0:
-      return []
-    blockers = api.get(
-      self._url(f'/issues/{issue["number"]}/dependencies/blocked_by?per_page={_PAGE_SIZE}'),
-      self._token(),
-    )
-    return [str(blocker['number']) for blocker in blockers if blocker['state'] == 'open']
-
-  def _to_task(self, issue: dict[str, Any]) -> Task:
-    return Task(
-      id=str(issue['number']),
-      name=issue['title'],
-      status=_status_from_issue(issue),
-      url=issue['html_url'],
-      tags=[label['name'] for label in issue['labels']],
-      project=None,
-      blocked_by=self._blocked_by(issue),
-    )
+  def _graphql(self, query: str, description: str, **variables: Any) -> Any:
+    return api.graphql(
+      query, self._token(), description, owner=self._owner, name=self._name, **variables
+    )['repository']
 
   def create_task(
     self, *, name: str, body: Optional[str] = None, tags: Optional[list[str]] = None
@@ -155,7 +213,11 @@ class System(brog_system.System):
     )
 
   def get_task(self, task_id: str) -> Task:
-    return self._to_task(self._issue(task_id))
+    number = self._issue_number(task_id)
+    node = self._graphql(_GET_TASK_QUERY, f'reading #{number}', number=number)['issueOrPullRequest']
+    if node['__typename'] != 'Issue':
+      raise ValueError(f'#{number} is a pull request, not an issue')
+    return _task_from_node(node)
 
   def get_task_description(self, task_id: str) -> str:
     issue = self._issue(task_id)
@@ -238,29 +300,27 @@ class System(brog_system.System):
     status: Optional[Status] = None,
     project: Optional[str] = None,
     limit: int = 20,
-  ) -> list[Task]:
+    cursor: Optional[str] = None,
+  ) -> TaskPage:
     if project is not None:
       raise ValueError('the GitHub backend has no projects; the project filter is not supported')
-    state = (
-      'all' if status is None else {'open': 'open', 'done': 'closed', 'dropped': 'closed'}[status]
+    if not 1 <= limit <= _PAGE_SIZE:
+      raise ValueError(f'limit must be between 1 and {_PAGE_SIZE}, got {limit}')
+    states = None if status is None else ['OPEN' if status == 'open' else 'CLOSED']
+    issues = self._graphql(
+      _LIST_TASKS_QUERY,
+      'listing issues',
+      first=limit,
+      after=cursor,
+      states=states,
+    )['issues']
+    page_info = issues['pageInfo']
+    return TaskPage(
+      # done vs dropped both live under CLOSED; the reason splits client-side
+      items=[
+        _task_from_node(node)
+        for node in issues['nodes']
+        if status is None or _status_from_node(node) == status
+      ],
+      next_cursor=page_info['endCursor'] if page_info['hasNextPage'] else None,
     )
-    tasks: list[Task] = []
-    page = 1
-    while len(tasks) < limit:
-      batch = api.get(
-        self._url(f'/issues?state={state}&per_page={_PAGE_SIZE}&page={page}'), self._token()
-      )
-      for issue in batch:
-        # the issues listing includes pull requests; brog tracks issues only
-        if 'pull_request' in issue:
-          continue
-        # done vs dropped both live under state=closed; the reason splits client-side
-        if status is not None and _status_from_issue(issue) != status:
-          continue
-        tasks.append(self._to_task(issue))
-        if len(tasks) == limit:
-          break
-      if len(batch) < _PAGE_SIZE:
-        break
-      page += 1
-    return tasks

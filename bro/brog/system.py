@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any, Optional, cast
 
 from bro.base import credentials
-from bro.brog.model import Comment, Status, Task
+from bro.brog.model import Comment, Status, Task, TaskPage
 
 
 class System(ABC):
@@ -88,8 +88,14 @@ class System(ABC):
     status: Optional[Status] = None,
     project: Optional[str] = None,
     limit: int = 20,
-  ) -> list[Task]:
-    """query tasks; None filters match any. No pagination — raise the limit instead"""
+    cursor: Optional[str] = None,
+  ) -> TaskPage:
+    """query one page of at most `limit` tasks; None filters match any
+
+    `cursor` is the previous page's `next_cursor`, passed with the same filters. A page
+    may hold fewer tasks, or none, before the listing ends; only a `next_cursor` of None
+    ends it.
+    """
     ...
 
 
