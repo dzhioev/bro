@@ -284,6 +284,7 @@ PYTEST_FILES = [
   'bro/trails/cost_test.py',
   'bro/trails/legacy/model_test.py',
   'bro/trails/model_test.py',
+  'bro/trails/pattern_test.py',
   'bro/trails/contract_test.py',
   'bro/trails/local_test.py',
   'bro/trails/projectors_test.py',
@@ -578,6 +579,7 @@ SANDBOX_PYTEST_FILES = [
 
 
 POSTGRES_PYTEST_FILES = [
+  'bro/trails/server/pattern_agreement_test.py',
   'bro/trails/server/postgres_test.py',
   'bro/trails/server/standalone_test.py',
   'bro/trails/server/transition_test.py',
