@@ -131,6 +131,11 @@ def start_request(*, edge: Edge | None = None) -> StartRequest:
 
 
 class StoreContract:
+  stamped_without_projector_errors: tuple[type[Exception], type[Exception]] = (
+    NoProjector,
+    NoProjector,
+  )
+
   def test_start_is_decided_by_stored_declarations(self, stores: StoreFactory) -> None:
     request = start_request()
     with stores('store') as store:
@@ -491,15 +496,19 @@ class StoreContract:
       assert store.get_trail(trail)['index'] == stamp
       assert store.get_row(trail, 0)['index'] is not None
       assert store.get_row(trail, 1)['index'] is None
-      with pytest.raises(NoProjector) as error:
+      messages_error, reindex_error = self.stamped_without_projector_errors
+      with pytest.raises(messages_error):
         store.get_messages(trail)
-      assert (error.value.format, error.value.version) == ('fixture', 1)
-      with pytest.raises(NoProjector):
+      with pytest.raises(reindex_error):
         store.reindex(trail)
       assert store.reindex_stale() == []
-      absent = start_request()
-      store.start_trail(absent)
-      assert store.get_trail(absent['id'])['index'] is None
+      absent = store.start_trail(start_request())['id']
+      assert store.get_trail(absent)['index'] is None
+      with pytest.raises(NoProjector) as error:
+        store.get_messages(absent)
+      assert (error.value.format, error.value.version) == ('fixture', 1)
+      with pytest.raises(NoProjector):
+        store.reindex(absent)
 
   def test_import_admission_and_seal(self, stores: StoreFactory) -> None:
     request = start_request()
