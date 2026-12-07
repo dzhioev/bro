@@ -10,6 +10,7 @@ from bro.benchmark.retention_test import FakeS3, _configure, _write_job
 from bro.benchmark.trial_store_test_helper import record_trial
 from bro.trails.local import LocalStore
 from bro.trails.store import configured_store, local_root
+from bro.trails.transfer import exported_header
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def test_import_trails_moves_the_retained_store_into_the_configured_store(
   with configured_store() as registry, LocalStore(source / store_directory) as trial_store:
     for trail_id in (root, child):
       header = trial_store.get_trail(trail_id)
-      assert registry.get_trail(trail_id) == header
+      assert exported_header(registry.get_trail(trail_id)) == exported_header(header)
       assert registry.collect_rows(trail_id, extent=header['extent']) == trial_store.collect_rows(
         trail_id, extent=header['extent']
       )

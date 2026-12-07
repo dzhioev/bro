@@ -11,14 +11,14 @@ from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import BinaryIO, cast
+from typing import BinaryIO
+from uuid import uuid4
 
 from bro.base import log
 from bro.trails import directory, importing
 from bro.trails.directory import Boundary, StoreDirectory
 from bro.trails.model import (
   SCHEMA,
-  Fold,
   Header,
   Index,
   InvalidRequest,
@@ -44,6 +44,7 @@ from bro.trails.projectors import (
   MessageType,
   Projector,
   empty_fold,
+  fold_summary,
   index_state,
   registry,
   stamp_index,
@@ -73,6 +74,7 @@ from bro.trails.store import (
   message_types,
   page_size,
   prepare_append,
+  rebuild_stamp,
   require_ordinal,
   require_trail_id,
   row_bounds,
@@ -163,16 +165,15 @@ def _fold(
     state = empty_fold()
     entries: list[RowEntry] = []
   else:
-    state = cast(
-      Fold, {key: value for key, value in previous.stamp.items() if key not in ('by', 'through')}
-    )
+    state = fold_summary(previous.stamp)
     entries = previous.entries.copy()
   for row in rows:
     state, entry = projector.fold(state, row['step'], row['record'])
     entries.append(entry)
   if len(entries) != extent:
     raise ValueError('cannot index rows that do not match the trail extent')
-  return _Index(stamp_index(projector, state, extent), entries)
+  build = uuid4().hex if previous is None else previous.stamp['build']
+  return _Index({**stamp_index(projector, state, extent), 'build': build}, entries)
 
 
 class LocalStore(TrailsStore):
@@ -226,7 +227,7 @@ class LocalStore(TrailsStore):
       Boundary(header, 0).write(staging)
       projector = self._projector_for(header['record'])
       if projector is not None:
-        _Index(stamp_index(projector, empty_fold(), 0), []).write(staging)
+        _Index({**stamp_index(projector, empty_fold(), 0), 'build': uuid4().hex}, []).write(staging)
       try:
         staging.rename(path)
       except OSError as error:
@@ -551,36 +552,23 @@ class LocalStore(TrailsStore):
         path.rename(Path(staging) / 'deleted')
       return {'trail_id': trail_id, 'extent': header['extent']}
 
-  def _reindex(self, trail_id: str, *, stale_only: bool) -> Reindexed | None:
-    with (
-      self._write_lock(trail_id) as path,
-      self._snapshot(trail_id) as snapshot,
-    ):
+  def reindex(self, trail_id: str) -> Reindexed:
+    with self._write_lock(trail_id) as path, self._snapshot(trail_id) as snapshot:
       record = snapshot.header['record']
       projector = self._projector_for(record)
       stamp = snapshot.stamp
       state = index_state(stamp, snapshot.header['extent'], projector)
-      if stale_only and (projector is None or state in ('current', 'newer')):
-        return None
-      if stamp is not None and state == 'newer':
-        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {stamp["by"]}')
-      if projector is None:
-        raise NoProjector(record['format'], record['version'])
-      index = self._rebuild(snapshot, projector, whole=True)
-      index.write(path)
-      return {'trail_id': trail_id, 'by': index.stamp['by'], 'through': index.stamp['through']}
-
-  def reindex(self, trail_id: str) -> Reindexed:
-    result = self._reindex(trail_id, stale_only=False)
-    assert result is not None
-    return result
-
-  def reindex_stale(self) -> list[Reindexed]:
-    return [
-      result
-      for trail_id in sorted(self._layout.trail_ids())
-      if (result := self._reindex(trail_id, stale_only=True)) is not None
-    ]
+      if state != 'newer':
+        if projector is None:
+          raise NoProjector(record['format'], record['version'])
+        index = self._rebuild(snapshot, projector, whole=True)
+        index.write(path)
+        stamp, state = index.stamp, 'current'
+      return {
+        'trail_id': trail_id,
+        'index': rebuild_stamp(stamp, state=state),
+        'search': None,
+      }
 
   def check(self, trail_id: str | None = None) -> list[Checked]:
     checked: list[Checked] = []

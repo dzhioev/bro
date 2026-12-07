@@ -37,7 +37,11 @@ Compare `index.through` with `extent` to see how much of the trail is indexed, a
 A list reads the stored index without refreshing it.
 An index with the installed fold revision is current when it covers the extent and behind when it does not.
 A lower revision is older, and a higher revision or an index for which no projector is installed is newer.
-Reading one trail's header or rows can catch up a behind index or rebuild an absent or older one, but never overwrites a newer index.
+Reading one trail's header or rows can catch up a behind index or rebuild an absent or older one,
+but never overwrites a newer index or retries an active build failure.
+PostgreSQL also stores search entries derived from projected messages.
+The header's `search` stamp tracks their revision and coverage separately from `index`.
+Both stamps carry a build identifier and, for a failed build, the step and error.
 Messages are projected directly from records and do not need an index.
 Each record holding a decoded model response yields an `llm_call` message, with `response_id` when recorded, but without usage.
 `service_tier` on a message or credited call names a response-level tier;
@@ -45,7 +49,7 @@ provider-specific fields nested in usage stay in the raw `usage` of the credited
 Count and price calls using credited row entries from a fold covering the whole trail,
 not the `llm_call` messages, which can share a response id.
 
-`trails reindex` refuses to rebuild a newer index, and `trails reindex --stale` skips it.
+`trails reindex` leaves newer index and search stamps untouched and reports them as refused.
 Without a matching projector, the service answers message reads with HTTP 501.
 A reader with the projector can then project locally; if neither has one, `rewind show` displays the records as raw text.
 
@@ -64,6 +68,7 @@ The header declares the run log once and the index covers all three rows (worksp
   "id": "01m8v65adv-mzh8hsfr-byhbx9qv",
   "index": {
     "by": "bro@3",
+    "build": "11",
     "kinds": {
       "llm_call": 1,
       "system_prompt": 1,
@@ -92,6 +97,7 @@ The header declares the run log once and the index covers all three rows (worksp
     "version": "0.1.0"
   },
   "schema": 1,
+  "search": {"by": "bro@1/text@1", "through": 3, "build": "12"},
   "started_at": "2026-12-02T10:52:45.381611Z",
   "tools": [
     "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
@@ -163,6 +169,7 @@ As a database administrator, run this in `psql` to create a database and login r
 CREATE ROLE trails LOGIN;
 CREATE DATABASE trails;
 \connect trails
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 GRANT USAGE, CREATE ON SCHEMA public TO trails;
 ```
 
@@ -240,7 +247,7 @@ Live trails have no upper bound on their lifetime.
 | `trails export [--jobs N] -o DIR ID…` | Write the selected trails and their fork ancestors to an empty store directory, without derived indexes. Use `--all` instead of ids to export the whole store. |
 | `trails import [--jobs N] [--replace] DIR` | Import a store directory into the service, in fork order. The destination computes its own indexes. |
 | `trails delete ID…` | Delete the selected trails. A trail with remaining forks cannot be deleted. |
-| `trails reindex [--stale] [ID…]` | Rebuild each selected trail's index from the start. Use `--stale` on its own for missing or stale indexes, or omit both for the whole store. |
+| `trails reindex [ID…]` | Rebuild each selected trail's index and search entries from the start, or omit IDs for the whole store. Prints one JSON outcome per trail and exits 1 unless both derivations of every trail ended current. |
 | `trails check [--against DIR] [ID…]` | Check steps, extents and record digests. With `--against`, also compare each trail's extent and aggregate digest with the directory; when no ids are given, require matching inventories. |
 
 Export uses the read permission on a service, while import, delete, reindex and check use administer permission.

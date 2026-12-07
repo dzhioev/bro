@@ -7,13 +7,14 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from time import monotonic
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import regex
 from dateutil.parser import isoparser
 
-from bro.trails.model import InvalidRequest, timestamp
-from bro.trails.projectors import Message, MessageType
+from bro.llm import wires
+from bro.trails.model import BuildStamp, InvalidRequest, search_revisions, timestamp
+from bro.trails.projectors import IndexState, Message, MessageType, Projector
 
 # Bump when derivation or its YAML rendering changes the persisted text.
 TEXT_REVISION = 1
@@ -73,13 +74,55 @@ class SearchHit(_Location):
 
 
 class MissingSearchWire(ValueError):
-  def __init__(self, wire: str) -> None:
+  def __init__(self, wire: object) -> None:
+    if not isinstance(wire, str):
+      raise ValueError('missing wire must be text')
+    try:
+      wire.encode('utf-8')
+    except UnicodeEncodeError as error:
+      raise ValueError('missing wire must be valid utf-8 text') from error
     self.wire = wire
     super().__init__(f'no decoder installed for wire {wire!r}')
 
 
 class EntryMatchTimeout(TimeoutError):
   pass
+
+
+def search_by(projector: Projector) -> str:
+  return f'{projector.format}@{projector.messages_revision}/text@{TEXT_REVISION}'
+
+
+def search_state(
+  stamp: BuildStamp | None, extent: int, projector: Projector | None
+) -> IndexState | Literal['incomparable']:
+  if stamp is None:
+    return 'absent'
+  if projector is None:
+    return 'newer'
+  messages, text = search_revisions(stamp['by'], projector.format)
+  older = messages < projector.messages_revision or text < TEXT_REVISION
+  newer = messages > projector.messages_revision or text > TEXT_REVISION
+  if older and newer:
+    return 'incomparable'
+  if newer:
+    return 'newer'
+  if older:
+    return 'older'
+  return 'current' if stamp['through'] == extent else 'behind'
+
+
+def failure_active(stamp: BuildStamp) -> bool:
+  failure = stamp.get('failed')
+  if failure is None:
+    return False
+  if 'missing_wire' in failure:
+    try:
+      wires.registry.get(failure['missing_wire'])
+    except wires.WireUnavailable:
+      return True
+    return False
+  return True
 
 
 def derive_entries(trail_id: str, step: int, messages: Iterable[Message]) -> list[SearchEntry]:

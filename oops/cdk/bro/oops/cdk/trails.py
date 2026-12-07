@@ -229,6 +229,9 @@ class TrailsServerStack(Stack):
     bootstrap = statements.resource(
       self, 'PostgresRole', apply=(*bootstrap_statements(_SERVER_ROLE), 'SELECT 1')
     )
+    search_extension = statements.resource(
+      self, 'PostgresTrigram', apply=('CREATE EXTENSION IF NOT EXISTS pg_trgm',)
+    )
     transition = statements.resource(
       self,
       'TransitionTables',
@@ -261,7 +264,9 @@ class TrailsServerStack(Stack):
     )
     store_parameter.grant_read(task_role).apply_before(service_resource)
     service.node.add_dependency(legacy_parameter)
-    service_resource.node.add_dependency(database.ingress, store_parameter, bootstrap, transition)
+    service_resource.node.add_dependency(
+      database.ingress, store_parameter, bootstrap, search_extension, transition
+    )
     database.backup_selection.node.add_dependency(service_resource)
 
     target_group = elbv2.ApplicationTargetGroup(

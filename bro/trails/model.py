@@ -157,14 +157,34 @@ class Fold(TypedDict):
   state: NotRequired[Any]
 
 
-class Index(Fold):
+class Stamp(TypedDict):
   by: str
   through: int
+
+
+class FoldIndex(Fold, Stamp):
+  pass
+
+
+class BuildFailure(TypedDict):
+  step: int
+  error: str
+  missing_wire: NotRequired[str]
+
+
+class BuildStamp(Stamp):
+  build: str
+  failed: NotRequired[BuildFailure]
+
+
+class Index(Fold, BuildStamp):
+  pass
 
 
 class Header(TrailFields):
   end: End | InferredEnd | None
   index: Index | None
+  search: BuildStamp | None
 
 
 class StoredRow(TypedDict):
@@ -308,16 +328,22 @@ def validate_header(value: object) -> Header:
     _validate_end(end)
   if header['index'] is not None:
     validate_index(header['index'], extent=header['extent'], format=header['record']['format'])
+  if header['search'] is not None:
+    validate_search_stamp(
+      header['search'], extent=header['extent'], format=header['record']['format']
+    )
   return cast(Header, header)
 
 
-def serve_header(header: StoredHeader, index: Index | None, *, now: datetime) -> Header:
+def serve_header(
+  header: StoredHeader, index: Index | None, search: BuildStamp | None = None, *, now: datetime
+) -> Header:
   end: End | InferredEnd | None = header['end']
   if end is None:
     last_alive = _parse_timestamp(header['last_alive_at'], 'last_alive_at')
     if now - last_alive >= _UNREPORTED_AFTER:
       end = InferredEnd(at=header['last_alive_at'], inference='unreported')
-  return {**header, 'end': end, 'index': index}
+  return {**header, 'end': end, 'index': index, 'search': search}
 
 
 def validate_stored_row(value: object, *, verify_digest: bool = True) -> StoredRow:
@@ -520,17 +546,67 @@ def _validate_extent_tools(value: dict) -> None:
   _require(len(tools) == len(set(tools)), 'tools must not contain duplicate digests')
 
 
-def validate_index(value: object, *, extent: int, format: str) -> Index:
-  index = _object(value, 'index', Index.__required_keys__)
-  by = index['by']
+def _validate_stamp(stamp: dict, *, extent: int) -> None:
+  _require(_ordinal(stamp['through']), 'stamp through must be a non-negative integer')
+  _require(stamp['through'] <= extent, 'stamp through exceeds trail extent')
+
+
+def _validate_build(stamp: dict, *, extent: int) -> None:
+  _require(_nonempty(stamp['build']), 'build identifier must be non-empty text')
+  if 'failed' in stamp:
+    failed = _object(
+      stamp['failed'],
+      'build failure',
+      BuildFailure.__required_keys__,
+      BuildFailure.__optional_keys__,
+    )
+    _require(
+      _ordinal(failed['step']) and stamp['through'] <= failed['step'] < extent,
+      'failure step outside unbuilt extent',
+    )
+    _require(_nonempty(failed['error']), 'build error must be non-empty text')
+    if 'missing_wire' in failed:
+      _require(isinstance(failed['missing_wire'], str), 'missing wire must be text')
+
+
+def search_revisions(by: object, format: str) -> tuple[int, int]:
   if not isinstance(by, str):
-    raise InvalidRequest('invalid index projector stamp')
+    raise InvalidRequest('invalid search stamp')
+  match = re.fullmatch(rf'{re.escape(format)}@([1-9][0-9]*)/text@([1-9][0-9]*)', by)
+  if match is None:
+    raise InvalidRequest('invalid search stamp')
+  return int(match[1]), int(match[2])
+
+
+def validate_search_stamp(value: object, *, extent: int, format: str) -> BuildStamp:
+  stamp = _object(value, 'search stamp', BuildStamp.__required_keys__, BuildStamp.__optional_keys__)
+  search_revisions(stamp['by'], format)
+  _validate_stamp(stamp, extent=extent)
+  _validate_build(stamp, extent=extent)
+  return cast(BuildStamp, stamp)
+
+
+def validate_index(value: object, *, extent: int, format: str) -> Index:
+  index = _object(value, 'index', Index.__required_keys__, Index.__optional_keys__)
+  _validate_fold_index(index, extent=extent, format=format)
+  _validate_build(index, extent=extent)
+  return cast(Index, index)
+
+
+def validate_fold_index(value: object, *, extent: int, format: str) -> FoldIndex:
+  index = _object(value, 'fold index', FoldIndex.__required_keys__, FoldIndex.__optional_keys__)
+  _validate_fold_index(index, extent=extent, format=format)
+  return cast(FoldIndex, index)
+
+
+def _validate_fold_index(index: dict, *, extent: int, format: str) -> None:
+  by = index['by']
+  _require(isinstance(by, str), 'invalid index projector stamp')
   projector_format, _, revision = by.partition('@')
   _require(re.fullmatch(r'[1-9][0-9]*', revision) is not None, 'invalid index projector revision')
-  for key in ('through', 'turns'):
-    _require(_ordinal(index[key]), f'index {key} must be a non-negative integer')
   _require(projector_format == format, 'index projector format does not match record format')
-  _require(index['through'] <= extent, 'index through exceeds trail extent')
+  _validate_stamp(index, extent=extent)
+  _require(_ordinal(index['turns']), 'index turns must be a non-negative integer')
   kinds = index['kinds']
   _require(
     isinstance(kinds, dict)
@@ -545,7 +621,6 @@ def validate_index(value: object, *, extent: int, format: str) -> Index:
   )
   if 'subject' in index:
     _require(_nonempty(index['subject']), 'index subject must be non-empty text')
-  return cast(Index, index)
 
 
 def _validate_row_fields(row: dict, *, verify_digest: bool = True) -> None:

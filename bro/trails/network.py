@@ -203,10 +203,7 @@ class NetworkStore(TrailsStore):
     return self._long('DELETE', _trail_path(trail_id, admin=True))
 
   def reindex(self, trail_id: str) -> Reindexed:
-    return self._long('POST', _trail_path(trail_id, admin=True) + '/reindex')
-
-  def reindex_stale(self) -> list[Reindexed]:
-    return self._long('POST', '/admin/reindex')
+    return self._long('POST', _trail_path(trail_id, admin=True) + '/rebuild')
 
   def check(self, trail_id: str | None = None) -> list[Checked]:
     return self._long('POST', '/admin/check', {} if trail_id is None else {'trail_id': trail_id})

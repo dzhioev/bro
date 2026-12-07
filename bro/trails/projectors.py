@@ -14,7 +14,7 @@ from bro.trails.model import (
   CreditedCall,
   Declared,
   Fold,
-  Index,
+  FoldIndex,
   Record,
   RowEntry,
   StoredRow,
@@ -152,11 +152,15 @@ def empty_fold() -> Fold:
   return {'usage': {}, 'kinds': {}, 'turns': 0}
 
 
-def stamp_index(projector: Projector, fold: Fold, through: int) -> Index:
+def stamp_index(projector: Projector, fold: Fold, through: int) -> FoldIndex:
   return {**fold, 'by': projector.by, 'through': through}
 
 
-def index_state(index: Index | None, extent: int, projector: Projector | None) -> IndexState:
+def fold_summary(index: FoldIndex) -> Fold:
+  return cast(Fold, {name: value for name, value in index.items() if name in Fold.__annotations__})
+
+
+def index_state(index: FoldIndex | None, extent: int, projector: Projector | None) -> IndexState:
   if index is None:
     return 'absent'
   if projector is None:
@@ -176,7 +180,7 @@ def fold_rows(
   rows: Iterable[StoredRow],
   *,
   emit_entry: Callable[[int, RowEntry], None],
-) -> Index:
+) -> FoldIndex:
   fold = empty_fold()
   through = 0
   for row in rows:

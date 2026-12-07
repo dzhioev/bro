@@ -9,6 +9,7 @@ from psycopg.rows import DictRow
 
 from bro.trails.legacy import pointers
 from bro.trails.model import (
+  BuildStamp,
   CallPointer,
   Index,
   InvalidRequest,
@@ -115,7 +116,7 @@ class TransitionStore(PostgresStore):
     fields = {key: request[key] for key in location_fields if isinstance(request.get(key), str)}
     if len(fields) < len(location_fields) and isinstance(trail_id, str) and is_trail_id(trail_id):
       try:
-        header, _ = self._header(database, trail_id)
+        header, _, _ = self._header(database, trail_id)
       except TrailNotFound:
         return fields
       stored = header['run'].get('location', {})
@@ -134,7 +135,7 @@ class TransitionStore(PostgresStore):
   def _repeat_start(self, database: Connection[DictRow], trail_id: str, digest: str) -> Started:
     try:
       self._lock(database, trail_id)
-      header, _ = self._header(database, trail_id)
+      header, _, _ = self._header(database, trail_id)
     except TrailNotFound as error:
       raise TransientUnavailable('trail was deleted during start') from error
     if 'importing' in header or self._start_digest(database, trail_id) != digest:
@@ -176,7 +177,7 @@ class TransitionStore(PostgresStore):
 
   def _recording_header(
     self, database: Connection[DictRow], trail_id: str
-  ) -> tuple[StoredHeader, Index | None]:
+  ) -> tuple[StoredHeader, Index | None, BuildStamp | None]:
     require_trail_id(trail_id)
     try:
       self._lock(database, trail_id)
@@ -184,12 +185,12 @@ class TransitionStore(PostgresStore):
       if self._start_digest(database, trail_id) is None:
         legacy_adapter.refuse_recorder(trail_id, None)
       raise
-    header, stamp = self._header(database, trail_id)
+    header, index, search = self._header(database, trail_id)
     if self._start_digest(database, trail_id) is None:
       legacy_adapter.refuse_recorder(trail_id, header['run'].get('location'))
     if 'importing' in header:
       raise TrailCollision(trail_id)
-    return header, stamp
+    return header, index, search
 
   def adapter_append(
     self,
@@ -200,10 +201,10 @@ class TransitionStore(PostgresStore):
     records: list[Any],
     tools: dict[str, list],
   ) -> Appended:
-    header, stamp = self._recording_header(database, trail_id)
+    header, index, search = self._recording_header(database, trail_id)
     texts = legacy_adapter.unwrap(header['record']['format'], records)
     rows, tool_lists = prepare_append(trail_id, offset, texts, tools)
-    return self._append_locked(database, header, stamp, offset, rows, tool_lists)
+    return self._append_locked(database, header, index, search, offset, rows, tool_lists)
 
   def adapter_end(
     self, database: Connection[DictRow], *, trail_id: str, reason: str, detail: str | None
@@ -349,7 +350,7 @@ class TransitionStore(PostgresStore):
           if self._pending_pointer(database, trail_id) is not None:
             pointers['pending'] += 1
           continue
-        header, _ = self._header(database, trail_id)
+        header, _, _ = self._header(database, trail_id)
         pointer = self._complete_pointer(database, header)
         if pointer is not None:
           pointers[pointer] += 1
