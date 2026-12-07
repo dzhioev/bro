@@ -36,7 +36,12 @@ A message's `source.step` names its row; `source.index` can be shared by several
 Compare `index.through` with `extent` to see how much of the trail is indexed, and check `index.by` to see which revision produced it.
 A list reads the stored index without refreshing it.
 A read of one trail can catch up or rebuild the index; if that work cannot finish in time, headers and rows can still be served with the stored index while projected messages are temporarily unavailable.
-If the store has no matching projector, a reader with one can project locally; if neither has one, `rewind show` displays the records as raw text.
+
+On PostgreSQL, a server leaves a stored index untouched if its projector revision is newer or no matching projector is installed.
+It serves the stored header and rows but answers message reads with a retryable HTTP 503.
+`trails reindex` refuses to rebuild such an index, and `trails reindex --stale` skips it.
+
+When a store reports that it has no matching projector, a reader with one can project locally; if neither has one, `rewind show` displays the records as raw text.
 
 ### Example
 

@@ -251,6 +251,18 @@ def _summary(index: Index) -> Fold:
   return cast(Fold, {name: value for name, value in index.items() if name not in ('by', 'through')})
 
 
+def _newer_index_stamp(stamp: Index | None, projector: Projector | None) -> str | None:
+  if stamp is None:
+    return None
+  label = stamp['by']
+  if projector is None:
+    return label
+  record_format, _, revision = label.partition('@')
+  if record_format == projector.format and int(revision) > projector.revision:
+    return label
+  return None
+
+
 def _transient(error: psycopg.Error) -> bool:
   state = error.sqlstate
   if state is None:
@@ -760,7 +772,11 @@ class PostgresStore(TrailsStore):
       self._bound_index(database, deadline)
       header, stamp = self._header(database, trail_id)
       projector = self._projector_for(header['record'])
-      if projector is not None and index_state(stamp, header['extent'], projector) != 'current':
+      if (
+        projector is not None
+        and _newer_index_stamp(stamp, projector) is None
+        and index_state(stamp, header['extent'], projector) != 'current'
+      ):
         self._rebuild(database, header, projector, stamp, deadline=deadline)
 
   @contextmanager
@@ -777,13 +793,18 @@ class PostgresStore(TrailsStore):
         header, stamp = self._header(database, trail_id)
         record = header['record']
         projector = self._projector_for(record)
-        if message_stop is not None and projector is None:
-          raise NoProjector(record['format'], record['version'])
+        newer_stamp = _newer_index_stamp(stamp, projector)
+        if message_stop is not None:
+          if newer_stamp is not None:
+            raise TransientUnavailable(f'trail {trail_id} has a newer index stamp: {newer_stamp}')
+          if projector is None:
+            raise NoProjector(record['format'], record['version'])
         covered = header['extent']
         if attempted and message_stop is not None:
           covered = min(covered, message_stop)
         if (
           projector is None
+          or newer_stamp is not None
           or (attempted and message_stop is None)
           or (stamp is not None and stamp['by'] == projector.by and stamp['through'] >= covered)
         ):
@@ -1006,9 +1027,12 @@ class PostgresStore(TrailsStore):
       header, stamp = self._header(database, trail_id)
       record = header['record']
       projector = self._projector_for(record)
+      newer_stamp = _newer_index_stamp(stamp, projector)
+      if stale_only and (newer_stamp is not None or projector is None):
+        return None
+      if newer_stamp is not None:
+        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {newer_stamp}')
       if projector is None:
-        if stale_only:
-          return None
         raise NoProjector(record['format'], record['version'])
       if stale_only and index_state(stamp, header['extent'], projector) == 'current':
         return None
