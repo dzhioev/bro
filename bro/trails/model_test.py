@@ -137,6 +137,17 @@ def test_import_refuses_a_served_or_unfinished_header(stored):
     model.validate_exported_header({**stored, 'importing': {'end': None, 'extent': 2, 'tools': []}})
 
 
+@pytest.mark.parametrize('field', ['started_at', 'last_alive_at', 'end.at'])
+def test_import_rejects_non_ascii_timestamp_digits(stored, field):
+  time = '２０２６-11-20T10:45:00.000000Z'
+  if field == 'end.at':
+    stored['end'] = {'at': time, 'reason': 'ok'}
+  else:
+    stored[field] = time
+  with pytest.raises(model.InvalidRequest, match=field):
+    model.validate_exported_header(stored)
+
+
 def test_unreported_end_is_inferred_only_at_the_hour_and_never_stored(stored):
   header = model.validate_stored_header(stored)
   hour_later = datetime(2026, 11, 20, 11, 45, tzinfo=UTC)

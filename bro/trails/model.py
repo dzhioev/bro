@@ -466,7 +466,7 @@ def _validate_run(value: object, *, starting: bool) -> None:
 def _parse_timestamp(value: object, name: str) -> datetime:
   if (
     not isinstance(value, str)
-    or re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z', value) is None
+    or re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z', value, re.ASCII) is None
   ):
     raise InvalidRequest(f'{name} must be a utc timestamp with microseconds')
   try:

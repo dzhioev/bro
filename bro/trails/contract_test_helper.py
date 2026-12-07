@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -8,6 +9,7 @@ from typing import Protocol, cast
 import pytest
 
 from bro.base.lulid import lulid
+from bro.trails import rewind
 from bro.trails.cost import strict_trail_cost, trail_cost
 from bro.trails.local import LocalStore
 from bro.trails.model import (
@@ -18,6 +20,7 @@ from bro.trails.model import (
   NoProjector,
   Record,
   RowEntry,
+  Run,
   StartRequest,
   StoredHeader,
   ToolNotFound,
@@ -341,9 +344,9 @@ class StoreContract:
     child = start_request(edge={'trail_id': parent['id'], 'step': 0, 'kind': 'resume'})
     other = start_request()
     with stores('store') as store:
-      older = store.start_trail(parent)['started_at']
+      store.start_trail(parent)
       clock.now += timedelta(seconds=1)
-      newer = store.start_trail(child)['started_at']
+      store.start_trail(child)
       store.start_trail({**other, 'run': {**other['run'], 'bro': 'other'}})
       page = store.list_trails(limit=1)
       assert [header['id'] for header in page['trails']] == [max(other['id'], child['id'])]
@@ -354,11 +357,8 @@ class StoreContract:
       ]
       assert [
         header['id']
-        for header in store.iter_trails(
-          harness='fixture', bro='dev', forked_from=parent['id'], since=newer, until=newer
-        )
+        for header in store.iter_trails(harness='fixture', bro='dev', forked_from=parent['id'])
       ] == [child['id']]
-      assert [header['id'] for header in store.iter_trails(until=older)] == [parent['id']]
       with pytest.raises(InvalidRequest):
         store.list_trails(cursor='!invalid')
       with pytest.raises(InvalidRequest):
@@ -369,6 +369,108 @@ class StoreContract:
       assert store.delete_trail(child['id']) == {'trail_id': child['id'], 'extent': 0}
       store.delete_trail(parent['id'])
       assert [item['trail_id'] for item in store.check()] == [other['id']]
+
+  def test_rewind_list_selects_recorded_names(
+    self, stores: StoreFactory, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+  ) -> None:
+    wanted = start_request()
+    recipe = {'type': 'engine\x00one', 'model': 'v1'}
+    wanted['run'].update(harness='Fixture[1]', bro='Ops', recipe=recipe)
+    alternate = start_request()
+    alternate['run'].update(
+      harness='Fixture[2]', bro='staff', recipe={'type': 'other', 'model': 'fallback'}
+    )
+    run = wanted['run']
+    excluded_runs: list[Run] = [
+      {**run, 'harness': 'fixture[1]'},
+      {**run, 'bro': 'ops'},
+      {**run, 'recipe': {**recipe, 'type': 'xengine\x00one'}},
+      {**run, 'recipe': {**recipe, 'model': 'v12'}},
+      {**run, 'recipe': {'type': 3, 'model': ['v1']}},
+      {**run, 'recipe': {}},
+    ]
+    excluded: list[StartRequest] = [{**start_request(), 'run': run} for run in excluded_runs]
+    with stores('store') as store:
+      for request in (wanted, alternate, *excluded):
+        store.start_trail(request)
+      monkeypatch.setattr(rewind, 'default_store', lambda: nullcontext(store))
+      assert (
+        rewind.main(
+          [
+            'rewind',
+            'list',
+            '--harness',
+            'missing,Fixture[?]',
+            '--bro',
+            'staff,Ops*',
+            '--provider',
+            'engine?one,other',
+            '--model',
+            'v?,fallback',
+          ]
+        )
+        == 0
+      )
+      output = capsys.readouterr().out
+      assert wanted['id'] in output and alternate['id'] in output
+      assert all(request['id'] not in output for request in excluded)
+      for option in ('--provider', '--model'):
+        assert rewind.main(['rewind', 'list', '--harness', 'other,Fixture[1]', option, '*']) == 0
+        output = capsys.readouterr().out
+        assert wanted['id'] in output and alternate['id'] not in output
+        assert all(request['id'] not in output for request in excluded[-2:])
+
+  def test_rewind_list_overlaps_the_trail_lifetime(
+    self,
+    stores: StoreFactory,
+    clock: Clock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+  ) -> None:
+    with stores('store') as store:
+      live = store.start_trail(start_request())['id']
+      unreported = store.start_trail(start_request())['id']
+      ended_before = store.start_trail(start_request())['id']
+      clock.now += timedelta(minutes=15)
+      store.end_trail(ended_before, 'ok')
+      clock.now += timedelta(minutes=15)
+      ended_at_start = store.start_trail(start_request())['id']
+      clock.now += timedelta(minutes=15)
+      store.end_trail(ended_at_start, 'ok')
+      clock.now += timedelta(minutes=15)
+      started_at_end = store.start_trail(start_request())['id']
+      store.keepalive(live)
+      store.append_records(ended_before, 0, ['late row'])
+      monkeypatch.setattr(rewind, 'default_store', lambda: nullcontext(store))
+      assert (
+        rewind.main(
+          [
+            'rewind',
+            'list',
+            '--start',
+            '2026-11-30T12:45',
+            '--end',
+            '2026-11-30T13',
+          ]
+        )
+        == 0
+      )
+      output = capsys.readouterr().out
+      assert output.index(ended_at_start) < output.index(live)
+      assert 'done:ok' in output and 'live' in output
+      assert all(trail not in output for trail in (unreported, ended_before, started_at_end))
+
+  def test_list_pages_are_cut_between_matches(self, stores: StoreFactory, clock: Clock) -> None:
+    with stores('store') as store:
+      matches = []
+      for model in ('hit-oldest', 'miss', 'hit-middle', 'hit-newest', 'miss'):
+        request = start_request()
+        request['run']['recipe'] = {'model': model}
+        if model != 'miss':
+          matches.append(request['id'])
+        store.start_trail(request)
+        clock.now += timedelta(seconds=1)
+      assert [header['id'] for header in store.iter_trails(model='hit-*', limit=1)] == matches[::-1]
 
   def test_missing_items(self, stores: StoreFactory) -> None:
     trail = start_request()['id']

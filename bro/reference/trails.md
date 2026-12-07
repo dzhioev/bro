@@ -215,11 +215,23 @@ For the AWS deployment, see the repository's [trails service deployment guide](h
 
 | Command | Result |
 |---|---|
-| `rewind list` | Recent trails, newest first; accepts filters for harness, bro, time range and fork parent. |
+| `rewind list` | Trails, newest start first, filtered by name selectors, lifetime and fork parent. |
 | `rewind show ID` | The conversation, including fork history up to each inclusive fork step. |
 | `rewind steps ID` | The trail's original records, labeled with step, timestamp and kind when available. |
 | `rewind grep PATTERN [ID…]` | Search rendered conversations with a regular expression. |
 | `rewind tree ID` | The fork hierarchy, with edge kinds and steps. |
+
+For `rewind list`, `--harness`, `--bro`, `--provider` and `--model` match the names recorded on the trail;
+`--forked-from ID` selects its direct forks.
+Each name selector accepts comma-separated alternatives and matches the whole name case-sensitively.
+`*` matches zero or more characters and `?` matches one, so `--model 'gpt-6*,claude-opus-*'` matches either family.
+Empty alternatives are errors; an absent or non-string name matches no selector.
+
+`--start` and `--end` take UTC ISO-8601 prefixes from a year through seconds and up to six fractional digits, with an optional `Z` after the seconds or fraction.
+A prefix denotes its first instant, so `--start 2026-12-01 --end 2026-12-02` selects trails overlapping that UTC day.
+A trail must start before `--end` and last at least until `--start`; when both bounds are given, `--start` must be earlier than `--end`.
+The lifetime ends at the recorded end time, or at the last liveness report for a trail inferred `unreported`.
+Live trails have no upper bound on their lifetime.
 
 `rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
 

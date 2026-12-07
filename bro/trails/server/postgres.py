@@ -5,6 +5,7 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from itertools import batched
 from threading import BoundedSemaphore, Thread
 from time import monotonic
@@ -55,6 +56,7 @@ from bro.trails.projectors import (
   registry,
   stamp_index,
 )
+from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions, read_revisions
 from bro.trails.store import (
   LIST_PAGE_SIZE,
@@ -871,24 +873,28 @@ class PostgresStore(TrailsStore):
     *,
     harness: str | None = None,
     bro: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     forked_from: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage:
     size = page_size(limit, default=LIST_PAGE_SIZE, maximum=MAX_LIST_PAGE_SIZE)
+    selectors = TrailSelectors.parse(harness=harness, bro=bro, provider=provider, model=model)
+    time_range = TimeRange.parse(start, end)
+    if forked_from is not None:
+      require_trail_id(forked_from)
     filters: list[sql.SQL | sql.Composed] = []
-    parameters: list[str | int | bytes] = []
-    for column, label in ((sql.Identifier('harness'), harness), (sql.Identifier('bro'), bro)):
-      if label is not None:
-        encoded = label.encode('utf-8')
-        filters.append(sql.SQL('sha256(t.{}) = sha256(%s) AND t.{} = %s').format(column, column))
-        parameters.extend((encoded, encoded))
+    parameters: list[str | list[bytes]] = []
+    for column, selector in (('harness', selectors.harness), ('bro', selectors.bro)):
+      if selector is not None and (names := selector.literals) is not None:
+        filters.append(sql.SQL('sha256(t.{}) = ANY(%s)').format(sql.Identifier(column)))
+        parameters.append([sha256(name.encode('utf-8')).digest() for name in names])
     for condition, value in (
       (sql.SQL('t.forked_from_id = %s'), forked_from),
-      (sql.SQL('t.started_at >= %s'), since),
-      (sql.SQL('t.started_at <= %s'), until),
+      (sql.SQL('t.started_at < %s'), time_range.end),
     ):
       if value is not None:
         filters.append(condition)
@@ -899,17 +905,25 @@ class PostgresStore(TrailsStore):
     query: sql.SQL | sql.Composed = _HEADER_SELECT
     if filters:
       query += sql.SQL(' WHERE ') + sql.SQL(' AND ').join(filters)
-    query += sql.SQL(' ORDER BY t.started_at DESC, t.id DESC LIMIT %s')
-    parameters.append(size + 1)
-    with self._transaction(read=True) as database:
-      rows = database.execute(query, parameters).fetchall()
+    query += sql.SQL(' ORDER BY t.started_at DESC, t.id DESC')
     now = self._clock()
-    return {
-      'trails': [serve_header(*_header_and_index(row), now=now) for row in rows[:size]],
-      'next': list_cursor((rows[size - 1]['started_at'], rows[size - 1]['id']))
-      if len(rows) > size
-      else None,
-    }
+    matches: list[Header] = []
+    with self._transaction(read=True) as database, database.cursor('trail_list') as candidates:
+      candidates.itersize = LIST_PAGE_SIZE
+      candidates.execute(query, parameters)
+      for row in candidates:
+        if not selectors.matches(row['run']):
+          continue
+        header = serve_header(*_header_and_index(row), now=now)
+        effective_end = header['end']
+        if time_range.overlaps(
+          header['started_at'], None if effective_end is None else effective_end['at']
+        ):
+          if len(matches) == size:
+            last = matches[-1]
+            return {'trails': matches, 'next': list_cursor((last['started_at'], last['id']))}
+          matches.append(header)
+    return {'trails': matches, 'next': None}
 
   def get_tool(self, digest: str) -> list:
     importing.require_digest(digest)

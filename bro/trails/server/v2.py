@@ -41,7 +41,7 @@ def mount(
   app[_STORE] = store
   app.middlewares.append(_invalid_requests)
   app.router.add_post('/v2/trails', _start)
-  app.router.add_get('/v2/trails', _list)
+  app.router.add_post('/v2/list', _list)
   app.router.add_get('/v2/trails/{trail_id}', _header)
   app.router.add_post('/v2/trails/{trail_id}/rows', _append)
   app.router.add_get('/v2/trails/{trail_id}/rows', _rows)
@@ -288,20 +288,16 @@ async def _start(request: web.Request) -> web.Response:
 
 @requires(Permission.READ)
 async def _list(request: web.Request) -> web.Response:
-  query = request.query
-  return await _answer(
+  body = await _payload(
     request,
-    partial(
-      request.app[_STORE].list_trails,
-      harness=query.get('harness'),
-      bro=query.get('bro'),
-      forked_from=query.get('forked_from'),
-      since=query.get('since'),
-      until=query.get('until'),
-      cursor=query.get('cursor'),
-      limit=_integer(query.get('limit'), 'limit'),
+    optional=frozenset(
+      {'harness', 'bro', 'provider', 'model', 'forked_from', 'start', 'end', 'cursor', 'limit'}
     ),
   )
+  for name, value in body.items():
+    if name != 'limit' and value is not None and not isinstance(value, str):
+      raise InvalidRequest(f'{name} must be a string')
+  return await _answer(request, partial(request.app[_STORE].list_trails, **body))
 
 
 @requires(Permission.READ)

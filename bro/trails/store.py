@@ -126,9 +126,11 @@ class TrailsStore(ABC):
     *,
     harness: str | None = None,
     bro: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     forked_from: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage: ...

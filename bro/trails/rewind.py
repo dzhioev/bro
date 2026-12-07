@@ -31,6 +31,7 @@ from bro.trails.model import (
   TransientUnavailable,
 )
 from bro.trails.network import HTTPStatusError
+from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.store import TrailsStore, default_store
 
 __cli_name__ = 'rewind'
@@ -67,16 +68,15 @@ def _limit(args: dict[str, Any]) -> int | None:
 
 
 def _command_list(client: TrailsStore, args: dict[str, Any]) -> int:
+  selectors = {name: args.get(name) for name in ('harness', 'bro', 'provider', 'model')}
+  TrailSelectors.parse(**selectors)
+  time_range = TimeRange.parse(args.get('start'), args.get('end'))
   adapter = RecordedAdapter(client)
   records = [
     adapter.trail_list_row(header)
     for header in islice(
       client.iter_trails(
-        harness=args.get('harness'),
-        bro=args.get('bro'),
-        forked_from=args.get('forked_from'),
-        since=args.get('since'),
-        until=args.get('until'),
+        **selectors, forked_from=args.get('forked_from'), start=time_range.start, end=time_range.end
       ),
       _limit(args),
     )
@@ -310,10 +310,12 @@ def main(argv: list[str]) -> Optional[int]:
   subparsers = parser.add_subparsers(dest='command')
 
   list_parser = subparsers.add_parser('list', help='list trail headers, newest first')
-  list_parser.add_argument('--harness', help='filter by recorded harness name')
-  list_parser.add_argument('--bro', help='filter by bro name')
-  list_parser.add_argument('--since', help='ISO timestamp lower bound on started_at')
-  list_parser.add_argument('--until', help='ISO timestamp upper bound on started_at')
+  for name in ('harness', 'bro', 'provider', 'model'):
+    list_parser.add_argument(
+      f'--{name}', action='store_once', help=f'{name} selector (comma-separated, with * and ?)'
+    )
+  list_parser.add_argument('--start', help='inclusive utc time prefix for the range start')
+  list_parser.add_argument('--end', help='exclusive utc time prefix for the range end')
   list_parser.add_argument('--forked-from', help='list forks of this trail id')
   list_parser.add_argument('--limit', type=int, default=50, help='max trails to list')
   _add_terminal_arguments(list_parser)

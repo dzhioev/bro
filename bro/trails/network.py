@@ -111,25 +111,28 @@ class NetworkStore(TrailsStore):
     *,
     harness: str | None = None,
     bro: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     forked_from: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage:
-    return self._request(
-      'GET',
-      '/trails',
-      query=_query(
+    payload = dict(
+      _query(
         harness=harness,
         bro=bro,
+        provider=provider,
+        model=model,
         forked_from=forked_from,
-        since=since,
-        until=until,
+        start=start,
+        end=end,
         cursor=cursor,
         limit=limit,
-      ),
+      )
     )
+    return self._request('POST', '/list', payload, retries=_READ_RETRIES)
 
   def get_rows(
     self, trail_id: str, *, after: int | None = None, limit: int | None = None

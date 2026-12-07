@@ -121,6 +121,18 @@ class _VersionAction(argparse.Action):
     parser.exit()
 
 
+_STORED_ONCE = '_stored_once'
+
+
+class _StoreOnceAction(argparse._StoreAction):
+  def __call__(self, parser, namespace, values, option_string=None):
+    seen = vars(namespace).setdefault(_STORED_ONCE, set())
+    if self.dest in seen:
+      raise argparse.ArgumentError(self, 'may only be specified once')
+    seen.add(self.dest)
+    super().__call__(parser, namespace, values, option_string)
+
+
 class _Formatter(argparse.HelpFormatter):
   _global_ids: frozenset[int] = frozenset()
 
@@ -152,6 +164,7 @@ class Parser(argparse.ArgumentParser):
     self._last_argv: Optional[list[str]] = None
     kwargs.setdefault('formatter_class', _Formatter)
     super().__init__(*args, **kwargs)
+    self.register('action', 'store_once', _StoreOnceAction)
     self._global_group = self.add_argument_group('global options')
     for action in self._actions:
       if isinstance(action, argparse._HelpAction):
@@ -390,6 +403,7 @@ class Parser(argparse.ArgumentParser):
       if namespace is None
       else super().parse_known_args(args, namespace)
     )
+    vars(parsed).pop(_STORED_ONCE, None)
     self._check_exclusive_groups(parsed)
     return parsed, remaining
 
