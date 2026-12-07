@@ -121,10 +121,17 @@ async def test_lead_exposes_the_rewind_read_surface_as_generated_commands():
     'rewind_list',
     'rewind_show',
     'rewind_steps',
-    'rewind_grep',
+    'rewind_search',
     'rewind_tree',
   } <= set(tools)
-  assert set(tools['rewind_show'].parameters['properties']) == {'trail_id', 'timeout_seconds'}
+  assert {'max_count', 'chain', 'type', 'tool', 'system_prompts'} <= set(
+    tools['rewind_search'].parameters['properties']
+  )
+  assert set(tools['rewind_show'].parameters['properties']) == {
+    'trail_id',
+    'chain',
+    'timeout_seconds',
+  }
 
 
 @pytest.mark.asyncio

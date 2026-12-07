@@ -8,17 +8,21 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
 ## Record scheme
 
 - `model.py` owns the start, stored and served documents, and record and tool digests.
-  `validate_exported_header` reads an import's input without accepting a served inference or index.
+  `validate_exported_header` reads an import's input without accepting served inferences or derivations.
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
-  An index has one stamp for the whole trail.
+  `search_text.py` owns the search revision and entry derivation.
+- `search.py` owns search queries, cursors, and coverage for completed trails.
+  `search_plan.py` resolves and orders named fork segments.
+  `server/postgres_search.py` walks indexed entry keys in batches, with texts read in the same snapshot.
 
 - `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
-  The local index file preserves the fold's key order in its summary and row entries.
-- `transfer.py` exports committed prefixes without their indexes and streams store directories in fork order.
+  Its `fold.json` preserves the fold's key order in its summary and row entries.
+- `local_search.py` writes the local search files and pins committed entry prefixes across build switches.
+- `transfer.py` exports committed prefixes without their derivations and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
   their own test modules cover file and database mechanics.
@@ -229,6 +233,9 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 - `server/v2.py` serves the record-scheme store under `/v2` when the app is given that store.
   Long operations stream heartbeats and end with one result or error object.
   Responses preserve key order, including in projected arguments, tool-result content, attachments and usage.
+- `server/reindexer.py` owns worker election, listening and progress.
+  The holder's dedicated session runs the scan and each build transaction, with no open transaction while idle.
+  `derivations.py` defines the `trails index` coverage counts for both stores.
 - `network.py` implements the `service` backend over `/v2`.
 
 - `legacy/model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.
@@ -284,14 +291,17 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 ## Readers
 
-`display/` owns the display records, presets and renderers.
-Structured values render as YAML, using block form with literal scalars when a flow line does not fit.
+`search_text.py` owns the search entries derived from projected messages and matches them into line groups.
+It also owns the YAML renderer used by `display/`, where structured values use block form with literal scalars when a flow line does not fit.
+`rewind_search.py` reads indexed text without projecting or rendering a conversation.
+`display/` owns the display records, presets and renderers;
+show reads recorded rows without depending on the search derivation.
 The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
 Finite reads collect ordered row windows concurrently;
 follow reads only the rows beyond its cursor.
-`reading.py` handles a local projection fallback from the trail prefix.
-`cost.py` prices one trail's projected `llm_call` messages through the provider named by `run.recipe.type`.
-`trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
+`reading.py` handles local message projection when the service has no projector and checks fold coverage before reading credited calls.
+`cost.py` prices credited calls through the provider named by `run.recipe.type`.
+`trail_cost` returns `None` for an incomplete index or an unpriced call, while `strict_trail_cost` raises;
 neither follows lineage or summon edges.
 
 ## Service auth

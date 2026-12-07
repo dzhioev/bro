@@ -24,25 +24,22 @@ def parents_first(
       yield member
 
 
-def fork_chain(
+class ForkCycle(InvalidRequest):
+  pass
+
+
+def fork_ancestors(
   trail: Header, fetch_parent: Callable[[str], Header]
-) -> list[tuple[Header, int | None]]:
-  """Return root-first headers with each ancestor's inclusive fork step."""
-  headers = {trail['id']: trail}
-  steps: dict[str, int] = {}
-
-  def parent_of(trail_id: str) -> str | None:
-    if trail_id not in headers:
-      header = fetch_parent(trail_id)
-      if header['id'] != trail_id:
-        raise InvalidRequest(f'lineage lookup for {trail_id!r} returned trail {header["id"]!r}')
-      headers[trail_id] = header
-    edge = headers[trail_id].get('forked_from')
-    if edge is None:
-      return None
-    steps[edge['trail_id']] = edge['step']
-    return edge['trail_id']
-
-  return [
-    (headers[trail_id], steps.get(trail_id)) for trail_id in parents_first([trail['id']], parent_of)
-  ]
+) -> Iterator[tuple[Header, int | None]]:
+  """Yield the trail and then its ancestors with their inclusive fork steps."""
+  seen = {trail['id']}
+  yield trail, None
+  while (edge := trail.get('forked_from')) is not None:
+    trail_id = edge['trail_id']
+    if trail_id in seen:
+      raise ForkCycle(f'fork ancestry cycles through {trail_id}')
+    trail = fetch_parent(trail_id)
+    if trail['id'] != trail_id:
+      raise InvalidRequest(f'lineage lookup for {trail_id!r} returned trail {trail["id"]!r}')
+    seen.add(trail_id)
+    yield trail, edge['step']

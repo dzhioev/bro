@@ -28,7 +28,6 @@ from bro.benchmark.trial_store import (
 )
 from bro.llm import providers, usage
 from bro.trails import reading
-from bro.trails.projectors import Message
 
 RETENTION_CREDENTIAL = 'benchmark_retention'
 MANIFEST_FILENAME = 'retention.json'
@@ -177,17 +176,6 @@ def _agent_dimensions(config_path: Path) -> tuple[str, str, str]:
   return harness, bro, model
 
 
-def _message_call(message: Message) -> tuple[str, dict[str, Any], Optional[str]]:
-  model = _required_string(message.get('model'), 'llm_call model')
-  raw_usage = message.get('usage')
-  if not isinstance(raw_usage, dict):
-    raise ValueError('llm_call usage must be an object')
-  service_tier = message.get('service_tier')
-  if service_tier is not None and not isinstance(service_tier, str):
-    raise ValueError('llm_call service_tier must be a string or null')
-  return model, raw_usage, service_tier
-
-
 def _pricing_record(provider: str, models: set[str]) -> dict[str, object]:
   table = providers.price_table(provider)
   try:
@@ -244,20 +232,21 @@ def _trail_summary(
     tokens = usage.zero()
     cost: Optional[Decimal] = Decimal(0)
     priced_models: dict[str, set[str]] = {}
-    for header in headers:
-      name = trail_provider(header)
-      wire = providers.declaration(name).Recipe.WIRE
-      for message in reading.messages(store, header, extent=header['extent'], types={'llm_call'}):
-        model, raw_usage, service_tier = _message_call(message)
-        llm_calls += 1
-        tokens = usage.add(tokens, usage.from_wire_counts(wire, raw_usage))
-        price = providers.price(name, model, raw_usage, service_tier)
-        if price is None:
-          cost = None
-        else:
-          if cost is not None:
-            cost += price
-          priced_models.setdefault(name, set()).add(model)
+    for listed in headers:
+      with reading.credited_calls(store, listed['id']) as (header, calls):
+        name = trail_provider(header)
+        wire = providers.declaration(name).Recipe.WIRE
+        for _, call in calls:
+          model, raw_usage, service_tier = call['model'], call['usage'], call.get('service_tier')
+          llm_calls += 1
+          tokens = usage.add(tokens, usage.from_wire_counts(wire, raw_usage))
+          price = providers.price(name, model, raw_usage, service_tier)
+          if price is None:
+            cost = None
+          else:
+            if cost is not None:
+              cost += price
+            priced_models.setdefault(name, set()).add(model)
 
     return (
       root['id'],

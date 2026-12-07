@@ -33,7 +33,7 @@ from bro.trails.wire import append_batches
 
 
 def exported_header(header: Header) -> StoredHeader:
-  document = {key: value for key, value in header.items() if key != 'index'}
+  document = {key: value for key, value in header.items() if key not in ('index', 'search')}
   end = header['end']
   if end is not None and 'inference' in end:
     document['end'] = None

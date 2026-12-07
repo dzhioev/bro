@@ -284,6 +284,9 @@ PYTEST_FILES = [
   'bro/trails/cost_test.py',
   'bro/trails/legacy/model_test.py',
   'bro/trails/model_test.py',
+  'bro/trails/pattern_test.py',
+  'bro/trails/search_text_test.py',
+  'bro/trails/search_text_yaml_test.py',
   'bro/trails/contract_test.py',
   'bro/trails/local_test.py',
   'bro/trails/projectors_test.py',
@@ -301,7 +304,6 @@ PYTEST_FILES = [
   'bro/trails/display/terminal_test.py',
   'bro/trails/display/textual_test.py',
   'bro/trails/display/_reflow_test.py',
-  'bro/trails/display/_yaml_test.py',
   'bro/trails/record/recording_map_test.py',
   'bro/trails/record/settling_test.py',
   'bro/trails/record/spine_test.py',
@@ -578,6 +580,7 @@ SANDBOX_PYTEST_FILES = [
 
 
 POSTGRES_PYTEST_FILES = [
+  'bro/trails/server/pattern_agreement_test.py',
   'bro/trails/server/postgres_test.py',
   'bro/trails/server/standalone_test.py',
   'bro/trails/server/transition_test.py',

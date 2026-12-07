@@ -12,7 +12,7 @@ keeps only the divergences the definition itself caused, and writes its next ver
 Each edit is fixed in place through this session's pull request, or filed as a task when its surface is out of reach.
 
 parameters: {"material?": "the runs to reflect on instead of the current session: a trail id, or a description such as the last few sessions of a bro"}
-version: 3.8.0
+version: 3.8.1
 ---
 
 # Reflect
@@ -42,11 +42,11 @@ The default material is the current session, first user message to now;
 the definition in force is then what this session itself ran under.
 A `material` argument (in the appended `# Arguments` section) names other runs.
 Where the session has a shell, `rewind show <trail-id>` replays a trail named by id;
-a run named by description ("the last few assistant sessions") is located with `rewind list` and its filters (`--bro`, `--since`, `--limit`),
+a run named by description ("the last few assistant sessions") is located with `rewind list` and its filters (`--bro`, `--start`, `--limit`),
 and when more than one trail plausibly matches and the choice changes the material, confirm the pick before reading.
 Several runs under one definition are read together:
 a long trail is rendered whole into a scratch file (`rewind show <trail-id> > <file>`) and read from there,
-and `rewind grep <pattern> <trail-id>…` finds one step's traces across them.
+and `rewind search <pattern> <trail-id>…` finds matching messages at their recorded steps.
 
 Read each run against the version of the definition in force during it, not the current files.
 The trail carries most of it:

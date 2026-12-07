@@ -63,7 +63,7 @@ class PresentationBlock:
   timestamp: str | None
   items: tuple[BlockItem, ...]
   calendar_date: str | None = None
-  ordinal: int | None = None
+  steps: tuple[int, ...] = ()
   depth: int = 0
   tree_last: bool = False
   tree_ancestor_last: tuple[bool, ...] = ()
@@ -72,8 +72,8 @@ class PresentationBlock:
   def __post_init__(self) -> None:
     if len(self.id) == 0 or len(self.label) == 0:
       raise ValueError('block id and label must not be empty')
-    if self.ordinal is not None and self.ordinal <= 0:
-      raise ValueError('block ordinal must be positive when present')
+    if any(step < 0 for step in self.steps):
+      raise ValueError('block steps must be non-negative')
     if self.depth < 0:
       raise ValueError('block depth must be non-negative')
 

@@ -7,10 +7,11 @@
 #   smoke_build <dockerfile>
 #   smoke_copy <source> <container-path>
 #   smoke_start <internal-port> [-e KEY=VAL ...]
-#   smoke_await <path> [-H <header>]
-#   smoke_curl <path> [-H <header>]
-#   smoke_assert_status <path> <expected-status> [-H <header>]
+#   smoke_await <path> [request options]
+#   smoke_curl <path> [request options]
+#   smoke_assert_status <path> <expected-status> [request options]
 #
+# request options: -H <header> and --data <post-body>.
 # container and image are cleaned up on EXIT. $SMOKE_PORT holds the mapped host
 # port.
 
@@ -86,15 +87,22 @@ from contextlib import closing
 
 output_mode, port, path, *arguments = sys.argv[1:]
 headers = {}
-while len(arguments) > 0:
-  if len(arguments) < 2 or arguments[0] != "-H":
-    raise RuntimeError(f"unsupported smoke request arguments: {arguments}")
-  name, value = arguments[1].split(":", 1)
-  headers[name.strip()] = value.strip()
-  arguments = arguments[2:]
+payload = None
+while arguments:
+  if len(arguments) < 2:
+    raise RuntimeError(f"missing value for smoke request option: {arguments[0]}")
+  option, value, *arguments = arguments
+  if option == "-H":
+    name, header_value = value.split(":", 1)
+    headers[name.strip()] = header_value.strip()
+  elif option == "--data" and payload is None:
+    payload = value.encode()
+  else:
+    raise RuntimeError(f"unsupported or repeated smoke request option: {option}")
 
 with closing(http.client.HTTPConnection("127.0.0.1", int(port), timeout=2)) as connection:
-  connection.request("GET", path, headers=headers)
+  method = "GET" if payload is None else "POST"
+  connection.request(method, path, body=payload, headers=headers)
   response = connection.getresponse()
   body = response.read()
 

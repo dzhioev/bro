@@ -59,9 +59,13 @@ def assert_legacy_parity(
     at = json.loads(record).get(time_field)
     assert entry['ts'] == at
     assert entry['kind'] == row['kind']
-    assert entry.get('usage') == row.get('usage')
-    messages = projector.messages(step, record, entry)
+    assert entry.get('call', {}).get('usage') == row.get('usage')
+    messages = projector.messages(step, record)
     assert {event['type'] for event in messages} <= projector.message_types
-    assert [_without_harness_raw(dict(event)) for event in messages] == [
-      _legacy_message(event, has_time=at is not None) for event in project_messages(legacy, [row])
+    assert [
+      _without_harness_raw(dict(event)) for event in messages if event['type'] != 'llm_call'
+    ] == [
+      _legacy_message(event, has_time=at is not None)
+      for event in project_messages(legacy, [row])
+      if event['type'] != 'llm_call'
     ]

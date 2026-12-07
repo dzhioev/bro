@@ -181,7 +181,7 @@ class TrailMetadata(Record):
 class SegmentBoundary(Record):
   kind: ClassVar[RecordKind] = RecordKind.SEGMENT_BOUNDARY
   trail_id: str
-  edge_kind: str
+  edge_kind: str | None
 
 
 @dataclass(frozen=True, kw_only=True)

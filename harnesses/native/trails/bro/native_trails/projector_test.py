@@ -53,7 +53,7 @@ def test_unreadable_native_record_does_not_enter_the_fold(record):
   folded, entry = BRO_PROJECTOR.fold(index, 0, record)
   assert folded == index == empty_fold()
   assert entry == {'kind': None, 'ts': None}
-  assert BRO_PROJECTOR.messages(0, record, entry) == [
+  assert BRO_PROJECTOR.messages(0, record) == [
     {'type': 'harness_event', 'source': {'step': 0, 'index': 0}, 'ts': None, 'raw': record}
   ]
 
@@ -67,8 +67,14 @@ def test_uninstalled_wire_does_not_affect_the_fold():
   fold, entry = BRO_PROJECTOR.fold(before, 0, unknown)
   assert (fold, entry) == BRO_PROJECTOR.fold(before, 0, known)
   assert fold['usage']['fixture-model']['input_tokens_details'] == {'cached_tokens': 5}
-  assert BRO_PROJECTOR.messages(0, unknown, entry) == [
-    {'type': 'harness_event', 'source': {'step': 0, 'index': 0}, 'ts': entry['ts'], 'raw': unknown}
+  assert BRO_PROJECTOR.messages(0, unknown) == [
+    {
+      'type': 'harness_event',
+      'source': {'step': 0, 'index': 0},
+      'ts': entry['ts'],
+      'raw': unknown,
+      'missing_wire': 'absent-wire',
+    }
   ]
 
 
@@ -100,7 +106,7 @@ def test_unserializable_decoded_arguments_fall_back_to_the_entire_raw_call(argum
   )
   folded, entry = BRO_PROJECTOR.fold(empty_fold(), 0, record)
   assert folded['usage'] == {'fixture-model': {'requests': 0.5}}
-  [event] = BRO_PROJECTOR.messages(0, record, entry)
+  [event] = BRO_PROJECTOR.messages(0, record)
   assert event['type'] == 'harness_event'
   assert event.get('raw') == record
   canonical_json_bytes((folded, entry, event))
@@ -118,10 +124,9 @@ def test_reasoning_summaries_keep_the_wire_position_without_dropping_either():
       }
     ]
   )
-  _, entry = BRO_PROJECTOR.fold(empty_fold(), 0, record)
   assert [
     (event['source']['index'], event.get('content'))
-    for event in BRO_PROJECTOR.messages(0, record, entry)
+    for event in BRO_PROJECTOR.messages(0, record)
     if event['type'] == 'reasoning'
   ] == [(1, 'First'), (1, 'Second')]
 
@@ -133,3 +138,19 @@ def test_native_usage_overflow_does_not_poison_the_index():
   assert after == before
   assert entry == {'kind': None, 'ts': None}
   canonical_json_bytes(after)
+
+
+def test_native_credits_a_stopped_call_even_without_usage():
+  line = json.loads(_call_record([]))
+  response = line['body']['response']
+  response.pop('usage')
+  response['id'] = 'recorded-response'
+  line['stopped'] = 'capacity'
+  record = json.dumps(line)
+  [event] = BRO_PROJECTOR.messages(4, record)
+  assert event['type'] == 'llm_call' and event.get('response_id') == response['id']
+  assert event.get('stop') == line['stopped']
+  assert 'usage' not in event
+  fold, entry = BRO_PROJECTOR.fold(empty_fold(), 4, record)
+  assert entry.get('call') == {'model': response['model'], 'usage': {}}
+  assert fold['usage'] == {}

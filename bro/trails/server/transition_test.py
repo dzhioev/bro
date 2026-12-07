@@ -190,7 +190,7 @@ def test_wire_dispatch_by_state_and_write_kind(provisioned, tmp_path):
     assert _response(url, 'POST', '/v1/trails', payload=_legacy_start(legacy_id))[0] == 201
     assert _response(url, 'POST', f'/v1/trails/{legacy_id}/keepalive')[0] == 204
     assert _response(url, 'POST', '/v2/trails', payload=start)[0] == 503
-    assert _response(url, 'GET', '/v2/trails')[1]['trails'] == []
+    assert _response(url, 'POST', '/v2/list', payload={})[1]['trails'] == []
     operator.freeze()
     imported = _import(url, tmp_path / 'source')
     assert _response(url, 'GET', f'/v2/trails/{imported}')[1]['id'] == imported
@@ -488,7 +488,7 @@ def test_dual_server_opens_both_stores_from_credentials(provisioned, tmp_path, m
   def listen(app, **kwargs):
     with serve(app) as url:
       assert _response(url, 'POST', '/v1/trails', payload=_legacy_start(lulid()))[0] == 201
-      assert _response(url, 'GET', '/v2/trails')[1]['trails'] == []
+      assert _response(url, 'POST', '/v2/list', payload={})[1]['trails'] == []
       with NetworkStore(url, 'admin') as operator:
         assert operator.freeze()['frozen']
       assert _response(url, 'POST', '/v1/trails', payload=_legacy_start(lulid()))[0] == 503

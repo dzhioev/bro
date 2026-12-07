@@ -478,6 +478,7 @@ def _converted_header(
 
 
 def _comparable_messages(messages: list[dict], *, ts: str | None) -> list[dict]:
+  messages = [message for message in messages if message['type'] != 'llm_call']
   for message in messages:
     source = message['source']
     source['step'] = source.pop('step_id')
@@ -512,9 +513,10 @@ def _convert_rows(
         converted.tools[result.tool_digest] = None
       digest = record_sha256(result.record)
       parsed = trail_format.parse(row)
+      classification = trail_format.classify(parsed)
       contribution = legacy_fold.apply(
         parsed,
-        trail_format.classify(parsed),
+        classification,
         seen_billing_keys,
         step_id=step,
         digest=rows.row_digest(row),
@@ -523,7 +525,11 @@ def _convert_rows(
       legacy_messages = _comparable_messages(
         rows.project_messages(trail_format, [row]), ts=parsed.timestamp
       )
-      messages = [dict(message) for message in projector.messages(step, result.record, entry)]
+      messages = [
+        dict(message)
+        for message in projector.messages(step, result.record)
+        if message['type'] != 'llm_call'
+      ]
       for message in messages:
         if message['type'] == 'harness_event':
           message.pop('raw', None)
@@ -548,7 +554,13 @@ def _convert_rows(
     differences = []
     if not (entry['kind'] == row['kind'] == parsed.kind):
       differences.append('kind')
-    if not (entry.get('usage') == row.get('usage') == contribution):
+    call = entry.get('call')
+    credited_usage = None if call is None else call['usage']
+    if source.harness == 'bro' and classification.usage is None and credited_usage == {}:
+      credited_usage = None
+    if not (credited_usage == row.get('usage') == contribution) or (
+      contribution is not None and (call is None or call['model'] != classification.usage_model)
+    ):
       differences.append('usage')
     if differences:
       report.blocking['index_equality'].append({**finding, 'fields': differences})

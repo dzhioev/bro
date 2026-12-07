@@ -6,8 +6,8 @@ import pytest
 from bro.trails.contract_test_helper import start_request
 from bro.trails.cost import UnpricedCallError, strict_trail_cost, trail_cost
 from bro.trails.local import LocalStore
-from bro.trails.model import NoProjector, TrailPointer
-from bro.trails.store import ROW_PAGE_SIZE
+from bro.trails.model import TrailPointer
+from bro.trails.reading import IncompleteIndexError
 from bro.trails.transfer import import_trail
 
 
@@ -40,14 +40,12 @@ def _call(model: str = 'gpt-5.6-terra', *, service_tier: str = 'default') -> str
   )
 
 
-def test_trail_cost_sums_raw_calls_and_service_tiers_with_local_projection(tmp_path):
-  store = LocalStore(tmp_path, projector_for=lambda _: None)
+def test_trail_cost_sums_raw_calls_and_service_tiers_from_the_row_index(tmp_path):
+  store = LocalStore(tmp_path)
   trail = _recording(store)
   store.append_records(trail, 0, [_call(), _call(service_tier='priority')])
   store.end_trail(trail, 'ok')
 
-  with pytest.raises(NoProjector):
-    store.get_messages(trail)
   assert trail_cost(store, trail) == Decimal('0.000042')
   assert strict_trail_cost(store, trail) == Decimal('0.000042')
 
@@ -78,23 +76,14 @@ def test_a_trail_without_llm_calls_costs_zero(tmp_path):
   assert trail_cost(store, _recording(store)) == Decimal(0)
 
 
-def test_a_refusal_on_a_later_page_reprojects_without_double_billing(tmp_path, monkeypatch):
-  store = LocalStore(tmp_path)
+def test_an_absent_index_cannot_be_priced(tmp_path):
+  store = LocalStore(tmp_path, projector_for=lambda _: None)
   trail = _recording(store)
-  store.append_records(
-    trail,
-    0,
-    [_call(), *(['non-call record'] * (ROW_PAGE_SIZE - 1)), _call(service_tier='priority')],
-  )
-  fetch = store.get_messages
+  store.append_records(trail, 0, [_call()])
 
-  def messages(trail_id, *, after, **kwargs):
-    if after is not None:
-      raise NoProjector('bro', 2)
-    return fetch(trail_id, after=after, **kwargs)
-
-  monkeypatch.setattr(store, 'get_messages', messages)
-  assert strict_trail_cost(store, trail) == Decimal('0.000042')
+  assert trail_cost(store, trail) is None
+  with pytest.raises(IncompleteIndexError, match='complete call index'):
+    strict_trail_cost(store, trail)
 
 
 @pytest.mark.parametrize('has_call', [False, True])

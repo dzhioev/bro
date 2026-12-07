@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from bro.trails import reading
+from bro.trails.derivations import Derivation, stamp_state
 from bro.trails.display.core import DisplayDataError
 from bro.trails.display.records import (
   AssistantText,
@@ -28,8 +29,16 @@ from bro.trails.display.records import (
   TrailMetadata,
   UserInput,
 )
-from bro.trails.lineage import fork_chain
-from bro.trails.model import CallPointer, Header, NoProjector, Row, TrailPointer
+from bro.trails.lineage import ForkCycle, fork_ancestors
+from bro.trails.model import (
+  BuildStamp,
+  CallPointer,
+  Header,
+  NoProjector,
+  Row,
+  TrailNotFound,
+  TrailPointer,
+)
 from bro.trails.projectors import MESSAGE_TYPES, Projector, registry
 from bro.trails.store import TrailsStore
 
@@ -126,6 +135,19 @@ def _index_status(header: Header, projector: Projector | None) -> str | None:
   return None
 
 
+def _stamp_status(
+  header: Header, projector: Projector | None, derivation: Derivation, stamp: BuildStamp | None
+) -> str:
+  extent = header['extent']
+  state = stamp_state(derivation, stamp, header['id'], extent, projector)
+  if stamp is None:
+    return state
+  status = f'{state} ({stamp["by"]} through {stamp["through"]}/{extent})'
+  if (failure := stamp.get('failed')) is not None:
+    status += f'; failed at step {failure["step"]}: {failure["error"]}'
+  return status
+
+
 def _model(header: Header) -> str | None:
   model = header['run'].get('recipe', {}).get('model')
   return model if isinstance(model, str) else None
@@ -200,7 +222,7 @@ class MessageAdapter:
       if message_type == 'llm_call':
         return LLMCall(
           model=_require_string(message.get('model'), 'llm_call model', nonempty=True),
-          usage=message.get('usage'),
+          usage=None,
           **common,
         )
       if message_type == 'tool_call':
@@ -274,26 +296,38 @@ class RecordedAdapter(MessageAdapter):
     self._raw_notices: set[str] = set()
     super().__init__()
 
-  def conversation_records(self, header: Header) -> Iterator[DisplayRecord]:
+  def conversation_records(self, header: Header, *, chain: bool = False) -> Iterator[DisplayRecord]:
     with _trail_provenance(header['id']):
       yield self.trail_metadata(header)
-      for segment, bound in fork_chain(header, self.client.get_trail):
-        segment_id = segment['id']
-        if 'forked_from' in segment:
-          yield SegmentBoundary(
-            key=f'recorded:{segment_id}:segment-boundary',
-            origin=Origin.RECORDED,
-            timestamp=segment['started_at'],
-            trail_id=segment_id,
-            edge_kind=segment['forked_from']['kind'],
-          )
-        extent = segment['extent']
-        if bound is not None:
-          if bound >= extent:
-            raise ValueError(
-              f'fork step {bound} lies past the {extent} rows trail {segment_id} holds'
-            )
-          extent = bound + 1
+      if not chain or 'forked_from' not in header:
+        yield from self.segment_records(header, extent=header['extent'])
+        return
+      segments: list[tuple[Header, int]] = []
+      broken: str | None = None
+      try:
+        for segment, bound in fork_ancestors(header, self.client.get_trail):
+          extent = segment['extent']
+          segments.append((segment, extent if bound is None else min(extent, bound + 1)))
+          if bound is not None and bound >= extent:
+            broken = f'fork step {bound} lies past the {extent} rows trail {segment["id"]} holds'
+            break
+      except (TrailNotFound, ForkCycle) as error:
+        broken = str(error)
+      if broken is not None:
+        yield Notice(
+          key=f'recorded:{header["id"]}:broken-chain',
+          origin=Origin.RECORDED,
+          content=f'fork chain breaks: {broken}',
+        )
+      for segment, extent in reversed(segments):
+        edge = segment.get('forked_from')
+        yield SegmentBoundary(
+          key=f'recorded:{segment["id"]}:segment-boundary',
+          origin=Origin.RECORDED,
+          timestamp=segment['started_at'],
+          trail_id=segment['id'],
+          edge_kind=None if edge is None else edge['kind'],
+        )
         yield from self.segment_records(segment, extent=extent)
 
   def segment_records(
@@ -349,11 +383,8 @@ class RecordedAdapter(MessageAdapter):
       fields.append(('forked from', f'{edge["trail_id"]} @ step {edge["step"]} ({edge["kind"]})'))
     if 'summoned_by' in header:
       fields.append(('summoned by', _format_summon(header['summoned_by'])))
-    status = _index_status(header, projector)
-    if status is not None:
-      fields.append(('index', status))
-    elif index is not None:
-      fields.append(('index', f'{index["by"]} through {index["through"]}'))
+    fields.append(('index', _stamp_status(header, projector, 'index', index)))
+    fields.append(('search', _stamp_status(header, projector, 'search', header['search'])))
     if index is not None:
       if 'subject' in index:
         fields.append(('subject', index['subject']))
@@ -403,7 +434,7 @@ class RecordedAdapter(MessageAdapter):
     )
 
   def lineage_records(self, trail_id: str) -> Iterator[LineageNode]:
-    root = fork_chain(self.client.get_trail(trail_id), self.client.get_trail)[0][0]
+    root, _ = list(fork_ancestors(self.client.get_trail(trail_id), self.client.get_trail))[-1]
     seen: set[str] = set()
 
     def collect(

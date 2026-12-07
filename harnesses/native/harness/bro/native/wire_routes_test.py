@@ -109,14 +109,33 @@ async def test_run_record_resume_and_fork(recipe, server, monkeypatch, tmp_path,
       monkeypatch.setattr(rewind, 'default_store', open_reader)
       assert rewind.main(['rewind', 'list', '--forked-from', runner_trail_id]) == 0
       assert resumed_runner_trail_id in capsys.readouterr().out
-      assert rewind.main(['rewind', 'show', resumed_runner_trail_id]) == 0
+      assert rewind.main(['rewind', 'show', '--chain', resumed_runner_trail_id]) == 0
       shown = capsys.readouterr().out
       assert shown.count('  reply\n') == 4
       assert rewind.main(['rewind', 'tree', resumed_runner_trail_id]) == 0
       tree = capsys.readouterr().out
       assert tree.index(runner_trail_id) < tree.index(resumed_runner_trail_id)
-      assert rewind.main(['rewind', 'grep', 'reply', resumed_runner_trail_id]) == 0
-      assert capsys.readouterr().out.count(f'{resumed_runner_trail_id}:') == 4
+      assert (
+        rewind.main(
+          [
+            'rewind',
+            'search',
+            '--chain',
+            '--type',
+            'user_input,assistant',
+            'reply',
+            resumed_runner_trail_id,
+          ]
+        )
+        == 0
+      )
+      hits = capsys.readouterr().out.splitlines()
+      assert [line.partition(':')[0] for line in hits] == [
+        runner_trail_id,
+        runner_trail_id,
+        resumed_runner_trail_id,
+        resumed_runner_trail_id,
+      ]
   if server:
     assert server[-1]['previous_response_id'] == calls[-1]['response_id']
     assert server[-1]['input'] == [{'role': 'user', 'content': 'reply'}]

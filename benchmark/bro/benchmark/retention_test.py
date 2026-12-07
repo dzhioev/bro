@@ -13,7 +13,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.benchmark import retention
 from bro.benchmark.bundle import MANIFEST_FORMAT, Bundle
-from bro.benchmark.trial_store_test_helper import record_trial
+from bro.benchmark.trial_store_test_helper import keep_earlier_index, record_trial
 from bro.trails.local import LocalStore
 
 JOB_ID = UUID('12345678-1234-5678-1234-567812345678')
@@ -390,13 +390,11 @@ def test_a_trail_header_must_agree_with_the_trial_config(monkeypatch, tmp_path):
 def test_retention_projects_without_repairing_the_raw_job(monkeypatch, tmp_path, saved_index):
   job = tmp_path / 'job'
   _, _, trail_id = _write_job(job)
-  index_path = job / 'trial-one' / TRIAL_STORE_DIRECTORY / 'trails' / trail_id / 'index.json'
+  trail_directory = job / 'trial-one' / TRIAL_STORE_DIRECTORY / 'trails' / trail_id
   if saved_index:
-    index = json.loads(index_path.read_bytes())
-    index['by'] = 'bro@1'
-    index_path.write_text(json.dumps(index))
+    keep_earlier_index(trail_directory)
   else:
-    index_path.unlink()
+    (trail_directory / 'fold.json').unlink()
   before = {path: path.read_bytes() for path in job.rglob('*') if path.is_file()}
   storage = FakeS3()
   _configure(monkeypatch, storage)

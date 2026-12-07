@@ -12,7 +12,6 @@ from bro.native.runner import Runner
 from bro.native_trails.projector import BRO_PROJECTOR
 from bro.trails.display import DisplayRecord
 from bro.trails.display.recorded import MessageAdapter
-from bro.trails.projectors import empty_fold
 
 RESUME_LATEST = 'latest'
 
@@ -28,15 +27,13 @@ def conversation_history(log: Snapshot, bound: int) -> list[DisplayRecord]:
   adapter = MessageAdapter()
   records: list[DisplayRecord] = []
   for segment, through in chain(log, bound):
-    fold = empty_fold()
     for entry in segment.entries:
       step = entry.step_number
       if step is None:
         continue
       if step > through:
         break
-      fold, row_entry = BRO_PROJECTOR.fold(fold, step, entry.line)
-      messages = BRO_PROJECTOR.messages(step, entry.line, row_entry)
+      messages = BRO_PROJECTOR.messages(step, entry.line)
       records.extend(adapter.message_records(segment.path.stem, messages))
   return records
 

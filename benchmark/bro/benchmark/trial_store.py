@@ -45,13 +45,11 @@ def token_totals(root: Path) -> Counts | None:
     return None
   totals: Counts | None = None
   with store:
-    for header in store.iter_trails():
+    for listed in store.iter_trails():
       if totals is None:
         totals = usage.zero()
-      wire = providers.declaration(trail_provider(header)).Recipe.WIRE
-      for message in reading.messages(store, header, extent=header['extent'], types={'llm_call'}):
-        raw_usage = message.get('usage')
-        if not isinstance(raw_usage, dict):
-          raise ValueError('llm_call usage must be an object')
-        totals = usage.add(totals, usage.from_wire_counts(wire, raw_usage))
+      with reading.credited_calls(store, listed['id']) as (header, calls):
+        wire = providers.declaration(trail_provider(header)).Recipe.WIRE
+        for _, call in calls:
+          totals = usage.add(totals, usage.from_wire_counts(wire, call['usage']))
   return totals
