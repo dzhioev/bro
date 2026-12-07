@@ -209,6 +209,10 @@ def list_tasks(
     Optional[str],
     Field(description='project id to match'),
   ] = None,
+  tag: Annotated[
+    Optional[str],
+    Field(description='tag to match'),
+  ] = None,
   limit: Annotated[
     int,
     Field(description='max results per page (1-100)', ge=1, le=100),
@@ -218,4 +222,6 @@ def list_tasks(
     Field(description="the previous page's next_cursor; omit for the first page"),
   ] = None,
 ) -> TaskPage:
-  return context.state.list_tasks(status=status, project=project, limit=limit, cursor=cursor)
+  return context.state.list_tasks(
+    status=status, project=project, tag=tag, limit=limit, cursor=cursor
+  )

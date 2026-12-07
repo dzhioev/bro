@@ -87,6 +87,7 @@ class System(ABC):
     *,
     status: Optional[Status] = None,
     project: Optional[str] = None,
+    tag: Optional[str] = None,
     limit: int = 20,
     cursor: Optional[str] = None,
   ) -> TaskPage:

@@ -65,11 +65,11 @@ _LIST_TASKS_QUERY = (
   """
 query(
   $owner: String!, $name: String!, $first: Int!, $after: String,
-  $states: [IssueState!]
+  $states: [IssueState!], $labels: [String!]
 ) {
   repository(owner: $owner, name: $name) {
     issues(
-      first: $first, after: $after, states: $states,
+      first: $first, after: $after, states: $states, labels: $labels,
       orderBy: {field: CREATED_AT, direction: DESC}
     ) {
       pageInfo { hasNextPage endCursor }
@@ -299,6 +299,7 @@ class System(brog_system.System):
     *,
     status: Optional[Status] = None,
     project: Optional[str] = None,
+    tag: Optional[str] = None,
     limit: int = 20,
     cursor: Optional[str] = None,
   ) -> TaskPage:
@@ -307,12 +308,14 @@ class System(brog_system.System):
     if not 1 <= limit <= _PAGE_SIZE:
       raise ValueError(f'limit must be between 1 and {_PAGE_SIZE}, got {limit}')
     states = None if status is None else ['OPEN' if status == 'open' else 'CLOSED']
+    labels = None if tag is None else [tag]
     issues = self._graphql(
       _LIST_TASKS_QUERY,
       'listing issues',
       first=limit,
       after=cursor,
       states=states,
+      labels=labels,
     )['issues']
     page_info = issues['pageInfo']
     return TaskPage(

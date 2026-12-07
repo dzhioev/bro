@@ -244,17 +244,19 @@ class TestListTasks:
       ],
       'next_cursor': 'next',
     }
-    fake_system.list_tasks.assert_called_once_with(status=None, project=None, limit=20, cursor=None)
+    fake_system.list_tasks.assert_called_once_with(
+      status=None, project=None, tag=None, limit=20, cursor=None
+    )
 
   @pytest.mark.asyncio
   async def test_filters_and_cursor_pass_through(self, fake_system):
     fake_system.list_tasks.return_value = TaskPage(items=[], next_cursor=None)
     result = await tool('list_tasks').call(
-      {'status': 'open', 'project': 'pid', 'limit': 5, 'cursor': 'c'}
+      {'status': 'open', 'project': 'pid', 'tag': 'snag', 'limit': 5, 'cursor': 'c'}
     )
     assert result == {'items': [], 'next_cursor': None}
     fake_system.list_tasks.assert_called_once_with(
-      status='open', project='pid', limit=5, cursor='c'
+      status='open', project='pid', tag='snag', limit=5, cursor='c'
     )
 
   @pytest.mark.asyncio
