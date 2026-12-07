@@ -17,7 +17,7 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
-  The local index file preserves the fold's key order in its summary and row entries.
+  Its `fold.json` preserves the fold's key order in its summary and row entries.
 - `transfer.py` exports committed prefixes without their indexes and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
@@ -289,9 +289,9 @@ Structured values render as YAML, using block form with literal scalars when a f
 The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
 Finite reads collect ordered row windows concurrently;
 follow reads only the rows beyond its cursor.
-`reading.py` handles a local projection fallback from the trail prefix.
-`cost.py` prices one trail's projected `llm_call` messages through the provider named by `run.recipe.type`.
-`trail_cost` returns `None` instead of a partial total when any call is unpriced, while `strict_trail_cost` raises naming it;
+`reading.py` handles local message projection when the service has no projector and checks fold coverage before reading credited calls.
+`cost.py` prices credited calls through the provider named by `run.recipe.type`.
+`trail_cost` returns `None` for an incomplete index or an unpriced call, while `strict_trail_cost` raises;
 neither follows lineage or summon edges.
 
 ## Service auth

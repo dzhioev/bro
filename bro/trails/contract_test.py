@@ -18,10 +18,8 @@ from bro.trails.server.loopback_test_helper import NetworkFactory
 
 
 @pytest.fixture
-def local_factory(
-  tmp_path: Path, projection: Projection, clock: Clock, monkeypatch: pytest.MonkeyPatch
-) -> LocalFactory:
-  return LocalFactory(tmp_path, projection, clock, monkeypatch)
+def local_factory(tmp_path: Path, projection: Projection, clock: Clock) -> LocalFactory:
+  return LocalFactory(tmp_path, projection, clock)
 
 
 @pytest.fixture(params=['local', 'network-local'])
@@ -30,7 +28,7 @@ def stores(request: pytest.FixtureRequest, local_factory: LocalFactory) -> Itera
     if request.param == 'local':
       yield local_factory
     else:
-      yield NetworkFactory(local_factory, local_factory.after_index_refresh, cleanup)
+      yield NetworkFactory(local_factory, cleanup)
 
 
 class TestContract(StoreContract):
@@ -42,7 +40,7 @@ def test_transfer_between_local_and_network(
   local_factory: LocalFactory, tmp_path: Path, source: bool, destination: bool
 ) -> None:
   with ExitStack() as cleanup:
-    network = NetworkFactory(local_factory, local_factory.after_index_refresh, cleanup)
+    network = NetworkFactory(local_factory, cleanup)
     transfer_between(
       network if source else local_factory, network if destination else local_factory, tmp_path
     )

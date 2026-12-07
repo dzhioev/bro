@@ -21,9 +21,9 @@ The header separates three kinds of information:
   An open trail stores `end: null`.
   An `end` with `inference: unreported` is a read-time inference from stale liveness, not a verdict from the writer.
 - **Computed from the records:** `index` is null if absent.
-  Otherwise `by` is the projector's `<format>@<revision>` stamp and `through` is the number of rows covered.
+  Otherwise `by` is the projector's `<format>@<fold revision>` stamp and `through` is the number of rows covered.
   The index summarizes row kinds, user turns and provider-raw usage by model, with a subject if the records name one.
-  A row entry carries its timestamp and kind when known and may carry the usage billed to that row.
+  A row entry carries its timestamp `ts` and `kind` when known, and may carry a credited `call` with `model`, provider-raw `usage`, and optional `service_tier`.
 
 | Record format | Version | What becomes a row |
 |---|---|---|
@@ -35,13 +35,19 @@ It folds the records into a rebuildable index and computes conversation messages
 A message's `source.step` names its row; `source.index` can be shared by several messages from the same wire part, so it is not a unique message key.
 Compare `index.through` with `extent` to see how much of the trail is indexed, and check `index.by` to see which revision produced it.
 A list reads the stored index without refreshing it.
-A read of one trail can catch up or rebuild the index; if that work cannot finish in time, headers and rows can still be served with the stored index while projected messages are temporarily unavailable.
+An index with the installed fold revision is current when it covers the extent and behind when it does not.
+A lower revision is older, and a higher revision or an index for which no projector is installed is newer.
+Reading one trail's header or rows can catch up a behind index or rebuild an absent or older one, but never overwrites a newer index.
+Messages are projected directly from records and do not need an index.
+Each record holding a decoded model response yields an `llm_call` message, with `response_id` when recorded, but without usage.
+`service_tier` on a message or credited call names a response-level tier;
+provider-specific fields nested in usage stay in the raw `usage` of the credited call.
+Count and price calls using credited row entries from a fold covering the whole trail,
+not the `llm_call` messages, which can share a response id.
 
-On PostgreSQL, a server leaves a stored index untouched if its projector revision is newer or no matching projector is installed.
-It serves the stored header and rows but answers message reads with a retryable HTTP 503.
-`trails reindex` refuses to rebuild such an index, and `trails reindex --stale` skips it.
-
-When a store reports that it has no matching projector, a reader with one can project locally; if neither has one, `rewind show` displays the records as raw text.
+`trails reindex` refuses to rebuild a newer index, and `trails reindex --stale` skips it.
+Without a matching projector, the service answers message reads with HTTP 501.
+A reader with the projector can then project locally; if neither has one, `rewind show` displays the records as raw text.
 
 ### Example
 
@@ -57,7 +63,7 @@ The header declares the run log once and the index covers all three rows (worksp
   "extent": 3,
   "id": "01m8v65adv-mzh8hsfr-byhbx9qv",
   "index": {
-    "by": "bro@2",
+    "by": "bro@3",
     "kinds": {
       "llm_call": 1,
       "system_prompt": 1,
@@ -117,7 +123,8 @@ The `trails` credential selects the store for recording and for `rewind`.
   On the host that root is `<runtime-root>/trails`; a boxed session with the local backend normally sees it at `/var/ride/trails`.
   A boxed member joining an existing party instead uses its [member-specific trails root](ride.md#workspaces).
   Inside `store/`, `layout.json` identifies the layout;
-  each `trails/<id>/` has a header, `rows.jsonl`, and an index when one has been computed.
+  each `trails/<id>/` has a header, `rows.jsonl`, and `fold.json` when an index has been computed.
+  Read-only stores can fold the rows in memory for a trail whose index is absent, behind or older.
   An atomic header commits the row file's byte prefix, so ordinary reads do not wait on an append.
   Shared tool lists live under `tools/`, keyed by digest.
 - **Service.** The client credential is `{"base_url":"https://trails.example.net","token":"<client-token>"}`.
@@ -148,7 +155,7 @@ A recorder can use a write-only token; an operator who exports as well as admini
 The store supports PostgreSQL 14 through 18 and does not require AWS.
 Install the framework with its `trails-server` extra, and install the trail-projector distributions for the formats you want the server to project.
 For native conversations, also install the [decode-side distribution](llm_providers.md#choosing-or-adding-a-wire) for every recorded wire you want rendered; the `client` extras are not needed.
-Without a call's decoder, the native projector can still index the trail but returns that call as a raw harness event.
+Without a call's decoder, the native projector can still index the trail but returns that record as a raw harness event with `missing_wire` naming the decoder.
 
 As a database administrator, run this in `psql` to create a database and login role with access to its `public` schema:
 

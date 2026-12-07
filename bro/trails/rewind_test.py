@@ -191,9 +191,7 @@ def test_empty_unknown_format_still_reports_that_it_cannot_project(open_reader, 
   assert 'showing raw records' in capsys.readouterr().out
 
 
-def test_locally_projects_from_step_zero_without_trusting_the_stores_index(
-  open_reader, tmp_path, monkeypatch, capsys
-):
+def test_local_projection_fallback_does_not_fold_rows(open_reader, tmp_path, monkeypatch, capsys):
   installed = True
   local = LocalStore(
     tmp_path / 'backing', projector_for=lambda record: registry.get(record) if installed else None
@@ -225,7 +223,7 @@ def test_locally_projects_from_step_zero_without_trusting_the_stores_index(
   assert 'behind' in output
   assert 'already indexed' in output and 'appended while the store had no projector' in output
   assert 'showing raw records' not in output
-  assert folded == [0, 1]
+  assert not folded
 
 
 def test_displays_absent_earlier_declarations_launch_context_and_summon_call(

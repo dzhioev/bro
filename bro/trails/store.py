@@ -5,7 +5,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import TracebackType
 from typing import Any, NotRequired, Self, TypedDict
@@ -18,6 +18,7 @@ from bro.trails.model import (
   NoProjector as NoProjector,
   PermissionDenied as PermissionDenied,
   Row,
+  RowEntry,
   StartRequest,
   StoredHeader,
   StoredRow,
@@ -98,6 +99,7 @@ class MessagePage(RowWindow):
 
 
 ExportSnapshot = tuple[StoredHeader, Iterator[StoredRow]]
+IndexSnapshot = tuple[Header, Iterator[tuple[int, RowEntry | None]]]
 
 
 class TrailsStore(ABC):
@@ -187,6 +189,31 @@ class TrailsStore(ABC):
   @abstractmethod
   def export_snapshot(self, trail_id: str) -> AbstractContextManager[ExportSnapshot]:
     """Read a stored header and its counted row prefix for export."""
+
+  @contextmanager
+  def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
+    """Read a header and iterate entries up to its index's covered extent."""
+    header = self.get_trail(trail_id)
+    index = header['index']
+    through = 0 if index is None else index['through']
+    yield header, self._paged_index_entries(trail_id, through)
+
+  def _paged_index_entries(
+    self, trail_id: str, through: int
+  ) -> Iterator[tuple[int, RowEntry | None]]:
+    after = None
+    remaining = through
+    while remaining:
+      limit = min(ROW_PAGE_SIZE, remaining)
+      rows = self.get_rows(trail_id, after=after, limit=limit)['rows']
+      if len(rows) > limit:
+        raise ValueError(f'trail {trail_id} returned more than {limit} rows')
+      if not rows:
+        return
+      for row in rows:
+        yield row['step'], row['index']
+      remaining -= len(rows)
+      after = rows[-1]['step']
 
   def collect_rows(self, trail_id: str, *, extent: int, tail_from: int | None = None) -> list[Row]:
     def fetch(after: int | None, limit: int) -> tuple[list[Row], int | None]:

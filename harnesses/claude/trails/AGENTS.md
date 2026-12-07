@@ -6,7 +6,8 @@ It depends on core and `bro-wire-messages`; reading trails needs no harness or p
 The package `__init__.py` stays empty.
 
 `bro/claude_trails/projector.py` folds and projects the transcript lines through the `bro.trail_projectors` entry for `claude`.
-Its row entry marks whether the row billed a response, even if the same response spans several lines.
+The fold credits calls by the last billed response id, which allows one credit across successive records of the same response.
+Message projection identifies each response record by its response id whether or not the fold credits that record.
 
 Formatting, linting, typing and the test gate belong to the repository root.
 Build with `uv build --package bro-claude-trails`.

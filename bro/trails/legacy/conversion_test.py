@@ -478,10 +478,8 @@ def test_conversion_detects_a_change_to_bytes_and_messages_independently(tmp_pat
   )
   projector = projectors.registry.require('bro')
 
-  def changed_messages(step, record, entry):
-    return [
-      {**message, 'content': 'different'} for message in projector.messages(step, record, entry)
-    ]
+  def changed_messages(step, record):
+    return [{**message, 'content': 'different'} for message in projector.messages(step, record)]
 
   monkeypatch.setattr(
     projectors.registry, 'require', lambda _: replace(projector, messages=changed_messages)

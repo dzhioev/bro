@@ -7,12 +7,13 @@ from harbor.models.job.result import JobResult, JobStats
 from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_validator import TrajectoryValidator
 
+from bro.base.lulid import lulid
 from bro.benchmark.trajectory import (
   convert_job_trajectories,
   convert_trial_trajectory,
   trajectory_from_store,
 )
-from bro.benchmark.trial_store_test_helper import record_trial
+from bro.benchmark.trial_store_test_helper import keep_earlier_index, record_trial
 from bro.llm import providers
 from bro.trails.local import LocalStore
 from bro.trails.store import local_root
@@ -89,6 +90,78 @@ def _trial_store(agent_directory, monkeypatch) -> LocalStore:
   agent_directory.mkdir(parents=True, exist_ok=True)
   monkeypatch.setenv('XDG_DATA_HOME', str(agent_directory))
   return LocalStore(local_root())
+
+
+def test_kept_claude_trial_bills_one_response_across_several_agent_steps(tmp_path, monkeypatch):
+  agent_directory = tmp_path / 'agent'
+  store = _trial_store(agent_directory, monkeypatch)
+  trail_id = lulid()
+  model = 'claude-haiku-4-5-20251001'
+  store.start_trail(
+    {
+      'id': trail_id,
+      'record': {'format': 'claude', 'version': 1, 'id': trail_id},
+      'run': {
+        'harness': 'claude',
+        'bro': 'dev',
+        'version': 'test',
+        'hold': 'unattended',
+        'recipe': {'type': 'anthropic', 'model': model},
+        'interactive': False,
+        'surface': 'ride',
+      },
+    }
+  )
+  counts = {'input_tokens': 10, 'output_tokens': 3, 'service_tier': 'standard'}
+  store.append_records(
+    trail_id,
+    0,
+    [
+      json.dumps({'type': 'user', 'message': {'content': 'Explain.'}}),
+      *[
+        json.dumps(
+          {
+            'type': 'assistant',
+            'message': {
+              'id': 'shared-response',
+              'model': model,
+              'content': [block],
+              'usage': counts,
+            },
+          }
+        )
+        for block in [
+          {'type': 'thinking', 'thinking': 'Reason.'},
+          {'type': 'text', 'text': 'Explanation.'},
+        ]
+      ],
+    ],
+  )
+  store.end_trail(trail_id, 'ok')
+  trail_directory = local_root() / 'trails' / trail_id
+  keep_earlier_index(trail_directory)
+  index_file = trail_directory / 'index.json'
+  previous = index_file.read_bytes()
+  rates = providers.price_table('anthropic')
+
+  path = convert_trial_trajectory(
+    agent_directory, agent_version=IDENTITY, price_tables={'anthropic': rates}
+  )
+
+  converted = Trajectory.model_validate_json(path.read_text())
+  user, first, last = converted.steps
+  assert user.source == 'user'
+  assert first.source == last.source == 'agent'
+  assert first.metrics is not None and first.metrics.completion_tokens == counts['output_tokens']
+  assert first.llm_call_count == 1
+  assert first.metrics.extra is not None and first.metrics.extra['pricing']['usage'] == counts
+  assert last.message == 'Explanation.'
+  assert last.metrics is None and last.llm_call_count is None
+  price = providers.price('anthropic', model, counts, None, rates)
+  assert price is not None and converted.final_metrics is not None
+  assert converted.final_metrics.total_cost_usd == pytest.approx(float(price))
+  assert index_file.read_bytes() == previous
+  assert not (trail_directory / 'fold.json').exists()
 
 
 def test_a_recorded_trail_round_trips_through_harbors_validator(tmp_path, monkeypatch):
