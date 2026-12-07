@@ -15,6 +15,7 @@ dependencies = [
   "pydantic==2.14.1",
   "python-dateutil==2.9.0.post0",
   "python-ulid==4.0.1",
+  "regex==2026.9.29",
 ]
 
 [project.optional-dependencies]
