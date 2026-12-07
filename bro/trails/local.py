@@ -48,6 +48,7 @@ from bro.trails.projectors import (
   registry,
   stamp_index,
 )
+from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.store import (
   LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
@@ -73,6 +74,7 @@ from bro.trails.store import (
   page_size,
   prepare_append,
   require_ordinal,
+  require_trail_id,
   row_bounds,
   row_window,
 )
@@ -465,34 +467,38 @@ class LocalStore(TrailsStore):
     *,
     harness: str | None = None,
     bro: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
     forked_from: str | None = None,
-    since: str | None = None,
-    until: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage:
     size = page_size(limit, default=LIST_PAGE_SIZE, maximum=MAX_LIST_PAGE_SIZE)
+    selectors = TrailSelectors.parse(harness=harness, bro=bro, provider=provider, model=model)
+    time_range = TimeRange.parse(start, end)
+    if forked_from is not None:
+      require_trail_id(forked_from)
     before = decode_list_cursor(cursor) if cursor is not None else None
+    now = self._clock()
     matches = []
     for header, stamp in self._headers(indexed=True):
-      started_at = header['started_at']
-      key = (started_at, header['id'])
-      if (
-        (harness is None or header['run']['harness'] == harness)
-        and (bro is None or header['run'].get('bro') == bro)
-        and (
-          forked_from is None
-          or ('forked_from' in header and header['forked_from']['trail_id'] == forked_from)
-        )
-        and (since is None or started_at >= since)
-        and (until is None or started_at <= until)
-        and (before is None or key < before)
-      ):
-        matches.append((key, header, stamp))
+      key = (header['started_at'], header['id'])
+      if before is not None and key >= before:
+        continue
+      if forked_from is not None:
+        edge = header.get('forked_from')
+        if edge is None or edge['trail_id'] != forked_from:
+          continue
+      if selectors.matches(header['run']):
+        served = serve_header(header, stamp, now=now)
+        effective_end = served['end']
+        if time_range.overlaps(key[0], None if effective_end is None else effective_end['at']):
+          matches.append((key, served))
     matches.sort(key=lambda match: match[0], reverse=True)
-    now = self._clock()
     return {
-      'trails': [serve_header(header, stamp, now=now) for _, header, stamp in matches[:size]],
+      'trails': [header for _, header in matches[:size]],
       'next': list_cursor(matches[size - 1][0]) if len(matches) > size else None,
     }
 

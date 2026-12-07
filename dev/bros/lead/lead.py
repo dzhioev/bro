@@ -65,7 +65,9 @@ class Lead(Bro):
     mount(brog_mcp.toolset),
     cli('bro list'),
     cli('bro show', 'name'),
-    cli('rewind list', 'harness', 'bro', 'since', 'until', 'forked_from', 'limit'),
+    cli(
+      'rewind list', 'harness', 'bro', 'provider', 'model', 'forked_from', 'start', 'end', 'limit'
+    ),
     cli('rewind show', 'trail_id'),
     cli('rewind steps', 'trail_id'),
     cli(

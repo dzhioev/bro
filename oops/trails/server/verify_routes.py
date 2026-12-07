@@ -74,7 +74,8 @@ def verify_current(base_url: str, token: str, fixtures: Path) -> None:
     run = {
       key: start[key] for key in ('harness', 'version', 'bro', 'hold', 'interactive', 'surface')
     }
-    run['recipe'] = {'provider': 'fixture', 'model': 'fixture-model'}
+    recipe = {'type': 'fixture', 'model': f'fixture-{harness}'}
+    run['recipe'] = recipe
     request = {
       'id': trail_id,
       'run': run,
@@ -103,7 +104,11 @@ def verify_current(base_url: str, token: str, fixtures: Path) -> None:
     assert [message['type'] for message in messages] == case['expected_types'], messages
     replies = [message['content'] for message in messages if message['type'] == 'assistant']
     assert replies == [case['reply']], messages
-    log.info('%s: v2 recording and projection checks passed', case['name'])
+    listed = _request(
+      base_url, token, '/v2/list', {'provider': recipe['type'], 'model': recipe['model']}, 200
+    )
+    assert trail_id in {header['id'] for header in listed['trails']}, listed
+    log.info('%s: v2 recording, projection and listing checks passed', case['name'])
 
 
 def cutover(base_url: str, token: str) -> None:

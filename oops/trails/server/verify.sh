@@ -13,6 +13,7 @@ read_token="$(
     --with-decryption --query 'Parameter.Value' --output text |
     jq -er '.tokens | first(.[] | select(.permissions | index("read"))) | .token'
 )"
-curl --silent --show-error --fail -H @- "$TRAILS_URL/v2/trails?limit=1" >/dev/null \
+curl --silent --show-error --fail -H @- -H 'Content-Type: application/json' \
+  --data '{"limit":1}' "$TRAILS_URL/v2/list" >/dev/null \
   <<<"Authorization: Bearer $read_token"
-log INFO 'v2 trails route is ready'
+log INFO 'v2 list route is ready'

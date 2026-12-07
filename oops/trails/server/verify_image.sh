@@ -61,7 +61,8 @@ smoke_assert_status /health 200
 smoke_assert_status /v1/trails 401
 smoke_assert_status /v1/trails/anything 401 -H 'Authorization: Bearer wrong'
 smoke_assert_status /v1/trails 200 -H 'Authorization: Bearer test-token'
-smoke_assert_status /v2/trails 200 -H 'Authorization: Bearer test-token'
+smoke_assert_status /v2/list 200 -H 'Authorization: Bearer test-token' \
+  -H 'Content-Type: application/json' --data '{"limit":1}'
 docker exec "$_SMOKE_CID" python /app/verify_routes.py \
   http://127.0.0.1:8004 test-token /app/image_cases.json
 

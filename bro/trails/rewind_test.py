@@ -15,6 +15,7 @@ from bro.trails.local import LocalStore
 from bro.trails.model import Edge, Record, TransientUnavailable
 from bro.trails.network import NetworkStore
 from bro.trails.projectors import registry
+from bro.trails.selectors import TimeRange
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, serve_store
 from bro.trails.store import ROW_PAGE_SIZE, TrailsStore
 from bro.trails.transfer import exported_header, import_trail
@@ -40,6 +41,44 @@ def open_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest
       return client
 
     yield open_store
+
+
+@pytest.mark.parametrize(
+  'options',
+  [
+    ['--start', '2026-11', '--end', '2026-11-01'],
+    ['--start', '2026-12', '--end', '2026-11'],
+    ['--start', '2026-02-29'],
+    ['--end', '2026-11-30T12:00Z'],
+    ['--bro', 'dev,,lead'],
+  ],
+)
+def test_list_rejects_invalid_selection_even_when_limit_is_zero(open_reader, capsys, options):
+  open_reader()
+  assert run_cli('bro.trails.rewind', ['rewind', 'list', '--limit', '0', *options]) == 1
+  assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize('option', ['--harness', '--bro', '--provider', '--model'])
+def test_list_rejects_a_repeated_name_selector(capsys, option):
+  with pytest.raises(SystemExit) as error:
+    rewind.main(['rewind', 'list', option, 'first,', f'{option}=second'])
+  assert error.value.code == 2
+  assert f'argument {option}: may only be specified once' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+  ('prefix', 'instant'),
+  [
+    ('0001', '0001-01-01T00:00:00.000000Z'),
+    ('2024-02', '2024-02-01T00:00:00.000000Z'),
+    ('2024-02-29', '2024-02-29T00:00:00.000000Z'),
+    ('2024-02-29T23:59:58Z', '2024-02-29T23:59:58.000000Z'),
+    ('2024-02-29T23:59:58.123Z', '2024-02-29T23:59:58.123000Z'),
+  ],
+)
+def test_range_prefix_expands_to_first_instant(prefix: str, instant: str) -> None:
+  assert TimeRange.parse(prefix, None).start == instant
 
 
 def _write(

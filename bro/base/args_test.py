@@ -19,6 +19,17 @@ from bro.base.args import (
 )
 
 
+def test_store_once_rejects_repetition_across_aliases_without_retaining_state(capsys):
+  parser = Parser()
+  parser.add_argument('--value', '-v', action='store_once', default='default')
+  assert parser.parse(['command', '--value', 'default']) == {'value': 'default'}
+  with pytest.raises(SystemExit) as error:
+    parser.parse(['command', '-v', 'default', '--value', 'other'])
+  assert error.value.code == 2
+  assert 'may only be specified once' in capsys.readouterr().err
+  assert parser.parse(['command', '--value', 'other']) == {'value': 'other'}
+
+
 class TestExclusiveGroups:
   def test_exclusive_groups_allows_first_group(self):
     parser = Parser()
