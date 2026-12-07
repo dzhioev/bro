@@ -43,7 +43,7 @@ Pull requests share issue numbering, so every operation rejects a ref resolving 
 Comment author and timestamp come from GitHub;
 the topic is stored as the body's leading `### <topic>` heading, while a headingless comment has no topic.
 `get_task` and `list_tasks` read through GraphQL, one query fragment building their `Task`s with labels and open blockers.
-`list_tasks` makes one request per page, paging by GraphQL cursors, and splitting done from dropped client-side on `stateReason`.
+`list_tasks` makes one request per page, paging by GraphQL cursors, filtering a tag through the listing's labels, and splitting done from dropped client-side on `stateReason`.
 
 ## Components
 

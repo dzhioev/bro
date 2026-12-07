@@ -396,6 +396,7 @@ def _listed_variables(**overrides: Any) -> dict[str, Any]:
     'first': 20,
     'after': None,
     'states': None,
+    'labels': None,
   }
   variables.update(overrides)
   return variables
@@ -421,6 +422,12 @@ class TestListTasks:
     api.listings[None] = _listing()
     _system().list_tasks(status=status)
     assert api.calls[0][2]['states'] == states
+
+  def test_tag_filters_by_label(self, api):
+    api.listings[None] = _listing(_node(number=3, labels=('snag',)))
+    page = _system().list_tasks(tag='snag')
+    assert [task.tags for task in page.items] == [['snag']]
+    assert api.calls[0][2]['labels'] == ['snag']
 
   def test_done_excludes_not_planned_closures(self, api):
     api.listings[None] = _listing(
