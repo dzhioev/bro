@@ -3,13 +3,12 @@
 import json
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
-from itertools import batched
 from threading import BoundedSemaphore, Thread
 from time import monotonic
-from typing import Any, Literal, Self, cast
+from typing import Any, Literal, LiteralString, Self, cast
 
 import psycopg
 from psycopg import Connection, sql
@@ -22,6 +21,8 @@ from bro.base import log
 from bro.trails import importing
 from bro.trails.model import (
   SCHEMA,
+  BuildFailure,
+  BuildStamp,
   End,
   Fold,
   Header,
@@ -43,18 +44,29 @@ from bro.trails.model import (
   serve_header,
   timestamp,
   tools_sha256,
+  validate_fold_index,
   validate_index,
   validate_row_entry,
+  validate_search_stamp,
   validate_start,
   validate_stored_header,
 )
 from bro.trails.projectors import (
+  IndexState,
   MessageType,
   Projector,
   empty_fold,
+  fold_summary,
   index_state,
   registry,
   stamp_index,
+)
+from bro.trails.search_text import (
+  MissingSearchWire,
+  derive_entries,
+  failure_active,
+  search_by,
+  search_state,
 )
 from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions, read_revisions
@@ -82,6 +94,7 @@ from bro.trails.store import (
   message_types,
   page_size,
   prepare_append,
+  rebuild_stamp,
   require_ordinal,
   require_trail_id,
   row_bounds,
@@ -89,12 +102,26 @@ from bro.trails.store import (
 )
 
 type WriteKind = Literal['recording', 'administration']
+type Derivation = Literal['index', 'search']
+type DerivedParameters = tuple[str, int, *tuple[Any, ...]]
+
+REINDEX_CHANNEL = 'trails_reindex'
+_STAMP_TABLE: dict[Derivation, sql.Identifier] = {
+  'index': sql.Identifier('trail_index'),
+  'search': sql.Identifier('search_stamps'),
+}
 
 DEFAULT_STORE_WORKERS = 8
 _STATEMENT_TIMEOUT_MS = 20_000
 _LOCK_TIMEOUT_MS = 10_000
 _INDEX_TIMEOUT_SECONDS = 15
 _BATCH_SIZE = 256
+_BUILD_MAX_BYTES = 4 * 1024 * 1024
+_DERIVED_DATA_ERRORS = (
+  psycopg.DataError,
+  psycopg.IntegrityError,
+  psycopg.errors.ProgramLimitExceeded,
+)
 _TRANSIENT_STATES = frozenset(
   {
     '57P01',
@@ -105,20 +132,25 @@ _TRANSIENT_STATES = frozenset(
     '40P01',
     '55P03',
     '57014',
-    '53300',
   }
 )
 
 _HEADER_SELECT = sql.SQL("""
   SELECT t.id, t.record_format, t.record_version, t.record_id, t.forked_from, t.summoned_by,
     t.run, t.started_at, t.last_alive_at, t."end", t.extent, t.importing, i.by, i.through, i.summary,
+    i.build::text AS build, i.failed, s.by AS search_by, s.through AS search_through,
+    s.build::text AS search_build, s.failed AS search_failed,
     ARRAY(SELECT digest FROM trail_tools WHERE trail_id = t.id ORDER BY position) AS tools
   FROM trails AS t LEFT JOIN trail_index AS i ON i.trail_id = t.id
+  LEFT JOIN search_stamps AS s ON s.trail_id = t.id
 """)
 
 
 class _ProjectionError(Exception):
-  pass
+  def __init__(self, step: int, error: Exception) -> None:
+    self.step = step
+    self.error = error
+    super().__init__(f'could not project step {step}: {error}')
 
 
 class _IndexDeadline(TimeoutError):
@@ -142,7 +174,7 @@ def _json(value: object) -> Json | None:
   return None if value is None else Json(value, dumps=_encode_json)
 
 
-def _header_and_index(row: DictRow) -> tuple[StoredHeader, Index | None]:
+def _header_and_stamps(row: DictRow) -> tuple[StoredHeader, Index | None, BuildStamp | None]:
   header = validate_stored_header(
     {
       'id': row['id'],
@@ -162,14 +194,29 @@ def _header_and_index(row: DictRow) -> tuple[StoredHeader, Index | None]:
       },
     }
   )
-  stamp = None
+  index = search = None
   if row['by'] is not None:
-    stamp = validate_index(
-      {**row['summary'], 'by': row['by'], 'through': row['through']},
+    index = validate_index(
+      {**row['summary'], **_stamp(row, '')},
       extent=header['extent'],
       format=header['record']['format'],
     )
-  return header, stamp
+  if row['search_by'] is not None:
+    search = validate_search_stamp(
+      _stamp(row, 'search_'), extent=header['extent'], format=header['record']['format']
+    )
+  return header, index, search
+
+
+def _stamp(row: DictRow, prefix: str) -> BuildStamp:
+  stamp: BuildStamp = {
+    'by': row[prefix + 'by'],
+    'through': row[prefix + 'through'],
+    'build': row[prefix + 'build'],
+  }
+  if (failure := row[prefix + 'failed']) is not None:
+    stamp['failed'] = failure
+  return stamp
 
 
 def _stored_row(row: DictRow) -> StoredRow:
@@ -187,28 +234,24 @@ def _project_batch(
   rows: Iterable[StoredRow],
 ) -> tuple[Fold, list[tuple[int, str]]]:
   entries = []
-  try:
-    for row in rows:
-      state, entry = projector.fold(state, row['step'], row['record'])
-      entries.append((row['step'], _encode_json(validate_row_entry(entry))))
-  except Exception as error:
-    raise _ProjectionError('could not fold a trail row') from error
+  for row in rows:
+    step = row['step']
+    try:
+      state, entry = projector.fold(state, step, row['record'])
+      entries.append((step, _encode_json(validate_row_entry(entry))))
+    except Exception as error:
+      raise _ProjectionError(step, error) from error
   return state, entries
 
 
-def _project_stamp(
-  header: StoredHeader,
-  projector: Projector,
-  state: Fold,
-  extent: int,
-) -> tuple[Index, str]:
+def _project_summary(projector: Projector, state: Fold, through: int) -> str:
   try:
-    stamp = validate_index(
-      stamp_index(projector, state, extent), extent=extent, format=header['record']['format']
+    fold = validate_fold_index(
+      stamp_index(projector, state, through), extent=through, format=projector.format
     )
-    return stamp, _encode_json(_summary(stamp))
+    return _encode_json(fold_summary(fold))
   except Exception as error:
-    raise _ProjectionError('could not encode the trail index') from error
+    raise _ProjectionError(through - 1, error) from error
 
 
 class _ProjectionWorkers:
@@ -224,7 +267,7 @@ class _ProjectionWorkers:
   ) -> tuple[Fold, list[tuple[int, str]]]:
     _remaining(deadline)
     if not self._available.acquire(blocking=False):
-      raise _ProjectionError('trail index projector workers are busy')
+      raise _IndexDeadline('trail index projector workers are busy')
     result: Future[tuple[Fold, list[tuple[int, str]]]] = Future()
 
     def project() -> None:
@@ -249,15 +292,19 @@ class _ProjectionWorkers:
       raise _IndexDeadline('trail index deadline elapsed') from error
 
 
-def _summary(index: Index) -> Fold:
-  return cast(Fold, {name: value for name, value in index.items() if name not in ('by', 'through')})
-
-
 def _transient(error: psycopg.Error) -> bool:
   state = error.sqlstate
   if state is None:
     return isinstance(error, psycopg.OperationalError)
-  return state.startswith('08') or state in _TRANSIENT_STATES
+  return state.startswith(('08', '53')) or state in _TRANSIENT_STATES
+
+
+@contextmanager
+def _derived_write(step: int) -> Iterator[None]:
+  try:
+    yield
+  except _DERIVED_DATA_ERRORS as error:
+    raise _ProjectionError(step, error) from error
 
 
 def _configure(connection: Connection[DictRow]) -> None:
@@ -439,12 +486,14 @@ class PostgresStore(TrailsStore):
       raise TrailNotFound(trail_id)
 
   @staticmethod
-  def _header(database: Connection[DictRow], trail_id: str) -> tuple[StoredHeader, Index | None]:
+  def _header(
+    database: Connection[DictRow], trail_id: str
+  ) -> tuple[StoredHeader, Index | None, BuildStamp | None]:
     require_trail_id(trail_id)
     row = database.execute(_HEADER_SELECT + sql.SQL('WHERE t.id = %s'), (trail_id,)).fetchone()
     if row is None:
       raise TrailNotFound(trail_id)
-    return _header_and_index(row)
+    return _header_and_stamps(row)
 
   def _insert(self, database: Connection[DictRow], header: StoredHeader) -> bool:
     record = header['record']
@@ -479,12 +528,8 @@ class PostgresStore(TrailsStore):
       return False
     projector = self._projector_for(record)
     if projector is not None:
-      try:
-        index, summary = _project_stamp(header, projector, empty_fold(), 0)
-      except _ProjectionError:
-        log.exception('could not initialize trail index for %s', header['id'])
-      else:
-        self._write_stamp(database, header['id'], index, summary)
+      for derivation in _STAMP_TABLE:
+        self._start_build(database, header['id'], derivation, projector, replace=False)
     return True
 
   def _new_header(self, request: StartRequest) -> StoredHeader:
@@ -506,7 +551,7 @@ class PostgresStore(TrailsStore):
       if self._insert(database, header):
         return self._started(header, created=True)
       try:
-        stored, _ = self._header(database, trail_id)
+        stored, _, _ = self._header(database, trail_id)
       except TrailNotFound as error:
         raise TransientUnavailable('trail was deleted during start') from error
       if 'importing' in stored or not importing.same_declaration(stored, header):
@@ -528,12 +573,8 @@ class PostgresStore(TrailsStore):
     trail_id: str,
     start: int,
     stop: int,
-    *,
-    deadline: float | None = None,
   ) -> Generator[StoredRow, None, None]:
     with database.cursor('trail_rows') as cursor:
-      if deadline is not None:
-        PostgresStore._bound_index(database, deadline)
       cursor.execute(
         """
         SELECT trail_id, step, sha256, record FROM rows
@@ -542,8 +583,6 @@ class PostgresStore(TrailsStore):
         (trail_id, start, stop),
       )
       for offset in range(start, stop, _BATCH_SIZE):
-        if deadline is not None:
-          PostgresStore._bound_index(database, deadline)
         batch = cursor.fetchmany(min(_BATCH_SIZE, stop - offset))
         if len(batch) != min(_BATCH_SIZE, stop - offset):
           raise ValueError(f'row count does not match extent for {trail_id}')
@@ -584,16 +623,17 @@ class PostgresStore(TrailsStore):
     rows, tool_lists = prepare_append(trail_id, offset, records, tools)
     with self._transaction(write='administration' if importing_rows else 'recording') as database:
       self._lock(database, trail_id)
-      header, stamp = self._header(database, trail_id)
+      header, index, search = self._header(database, trail_id)
       return self._append_locked(
-        database, header, stamp, offset, rows, tool_lists, importing_rows=importing_rows
+        database, header, index, search, offset, rows, tool_lists, importing_rows=importing_rows
       )
 
   def _append_locked(
     self,
     database: Connection[DictRow],
     header: StoredHeader,
-    stamp: Index | None,
+    index: Index | None,
+    search: BuildStamp | None,
     offset: int,
     rows: list[StoredRow],
     tool_lists: dict[str, list],
@@ -649,56 +689,200 @@ class PostgresStore(TrailsStore):
         'UPDATE trails SET extent = %s, last_alive_at = %s WHERE id = %s',
         (new_extent, now, trail_id),
       )
-      self._advance_index(database, header, stamp, rows)
+      projector = self._projector_for(header['record'])
+      indexed = self._advance_on_append(database, header, projector, 'index', index, search, rows)
+      searched = self._advance_on_append(database, header, projector, 'search', index, search, rows)
+      if not indexed or not searched:
+        database.execute('SELECT pg_notify(%s, %s)', (REINDEX_CHANNEL, trail_id))
     return appended(new_extent, len(rows))
 
-  def _advance_index(
+  def _advance_on_append(
     self,
     database: Connection[DictRow],
     header: StoredHeader,
-    stamp: Index | None,
+    projector: Projector | None,
+    derivation: Derivation,
+    index: Index | None,
+    search: BuildStamp | None,
     rows: list[StoredRow],
-  ) -> None:
-    projector = self._projector_for(header['record'])
+  ) -> bool:
+    stamp = index if derivation == 'index' else search
     if (
       projector is None
       or stamp is None
-      or index_state(stamp, header['extent'], projector) != 'current'
+      or 'failed' in stamp
+      or self._derivation_state(header, projector, derivation, index, search) != 'current'
     ):
-      return
-    trail_id = header['id']
+      return False
     try:
-      state, entries = _project_batch(projector, _summary(stamp), rows)
-      index, summary = _project_stamp(header, projector, state, header['extent'] + len(rows))
-    except _ProjectionError:
-      log.exception('could not advance trail index for %s', trail_id)
-      return
-    self._write_entries(database, trail_id, entries)
-    self._write_stamp(database, trail_id, index, summary)
+      with database.transaction():
+        self._advance(database, header['id'], projector, derivation, index, rows, rebuilding=False)
+    except (_ProjectionError, psycopg.Error):
+      log.exception('could not advance trail %s for %s', derivation, header['id'])
+      return False
+    return True
 
   @staticmethod
-  def _write_stamp(
-    database: Connection[DictRow], trail_id: str, stamp: Index, summary: str
-  ) -> None:
-    database.execute(
-      """
-      INSERT INTO trail_index (trail_id, by, through, summary) VALUES (%s, %s, %s, %s::json)
-      ON CONFLICT (trail_id) DO UPDATE SET by = EXCLUDED.by, through = EXCLUDED.through, summary = EXCLUDED.summary
-    """,
-      (trail_id, stamp['by'], stamp['through'], summary),
-    )
+  def _derivation_state(
+    header: StoredHeader,
+    projector: Projector | None,
+    derivation: Derivation,
+    index: Index | None,
+    search: BuildStamp | None,
+  ) -> IndexState:
+    if derivation == 'index':
+      return index_state(index, header['extent'], projector)
+    state = search_state(search, header['extent'], projector)
+    if state == 'incomparable':
+      assert search is not None and projector is not None
+      log.error(
+        'incomparable search revisions for %s: %s and %s',
+        header['id'],
+        search['by'],
+        search_by(projector),
+      )
+      return 'newer'
+    return state
 
   @staticmethod
-  def _write_entries(
+  def _start_build(
     database: Connection[DictRow],
     trail_id: str,
-    entries: Iterable[tuple[int, str]],
-  ) -> None:
-    with database.cursor() as cursor:
-      cursor.executemany(
-        'INSERT INTO row_index (trail_id, step, entry) VALUES (%s, %s, %s::json)',
-        ((trail_id, step, entry) for step, entry in entries),
+    derivation: Derivation,
+    projector: Projector,
+    *,
+    replace: bool,
+  ) -> str:
+    if replace:
+      database.execute(
+        sql.SQL('DELETE FROM {} WHERE trail_id = %s').format(_STAMP_TABLE[derivation]),
+        (trail_id,),
       )
+    if derivation == 'index':
+      result = database.execute(
+        'INSERT INTO trail_index (trail_id, by, through, summary) VALUES (%s, %s, 0, %s) RETURNING build::text AS build',
+        (trail_id, projector.by, _json(empty_fold())),
+      )
+    else:
+      result = database.execute(
+        'INSERT INTO search_stamps (trail_id, by, through) VALUES (%s, %s, 0) RETURNING build::text AS build',
+        (trail_id, search_by(projector)),
+      )
+    row = result.fetchone()
+    assert row is not None
+    return row['build']
+
+  def _advance(
+    self,
+    database: Connection[DictRow],
+    trail_id: str,
+    projector: Projector,
+    derivation: Derivation,
+    index: Index | None,
+    rows: Iterable[StoredRow],
+    *,
+    rebuilding: bool,
+    deadline: float | None = None,
+  ) -> None:
+    batch = tuple(rows)
+    start, stop = batch[0]['step'], batch[-1]['step'] + 1
+    if derivation == 'index':
+      assert index is not None
+      previous = fold_summary(index)
+      if deadline is None:
+        state, entries = _project_batch(projector, previous, batch)
+      else:
+        state, entries = self._projection_workers.fold(projector, previous, batch, deadline)
+        self._bound_index(database, deadline)
+      summary = _project_summary(projector, state, stop)
+      self._insert_derived(
+        database,
+        'INSERT INTO row_index (trail_id, step, entry) VALUES (%s, %s, %s::json)',
+        [(trail_id, step, entry) for step, entry in entries],
+        rebuilding=rebuilding,
+        deadline=deadline,
+      )
+      if deadline is not None:
+        self._bound_index(database, deadline)
+      with _derived_write(stop - 1):
+        database.execute(
+          'UPDATE trail_index SET through = %s, summary = %s::json, failed = NULL WHERE trail_id = %s',
+          (stop, summary, trail_id),
+        )
+    else:
+      if rebuilding:
+        database.execute(
+          'DELETE FROM search_entries WHERE trail_id = %s AND step >= %s AND step < %s',
+          (trail_id, start, stop),
+        )
+      self._insert_derived(
+        database,
+        """
+        INSERT INTO search_entries (trail_id, step, position, type, tool_name, call_id, event, ts, text)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        list(self._search_parameters(projector, batch)),
+        rebuilding=rebuilding,
+        deadline=deadline,
+      )
+      with _derived_write(stop - 1):
+        database.execute(
+          """
+          UPDATE search_stamps SET through = %s,
+            failed = CASE WHEN (failed ->> 'step')::integer < %s THEN NULL ELSE failed END
+          WHERE trail_id = %s
+          """,
+          (stop, stop, trail_id),
+        )
+    if deadline is not None:
+      _remaining(deadline)
+
+  @staticmethod
+  def _search_parameters(
+    projector: Projector, rows: Iterable[StoredRow]
+  ) -> Iterator[DerivedParameters]:
+    for row in rows:
+      step = row['step']
+      try:
+        for entry in derive_entries(row['trail_id'], step, projector.messages(step, row['record'])):
+          text = entry['text']
+          text.encode('utf-8')
+          yield (
+            entry['trail_id'],
+            step,
+            entry['position'],
+            entry['type'],
+            *(
+              value.encode('utf-8') if (value := entry.get(key)) is not None else None
+              for key in ('tool_name', 'call_id', 'event')
+            ),
+            entry.get('ts'),
+            text,
+          )
+      except Exception as error:
+        raise _ProjectionError(step, error) from error
+
+  @staticmethod
+  def _insert_derived(
+    database: Connection[DictRow],
+    statement: LiteralString,
+    values: list[DerivedParameters],
+    *,
+    rebuilding: bool,
+    deadline: float | None,
+  ) -> None:
+    try:
+      with database.transaction() if rebuilding else nullcontext(), database.cursor() as cursor:
+        cursor.executemany(statement, values)
+    except _DERIVED_DATA_ERRORS:
+      if rebuilding:
+        # The pipeline error does not identify its parameters. Diagnose inside the chunk savepoint.
+        for parameters in values:
+          if deadline is not None:
+            PostgresStore._bound_index(database, deadline)
+          with _derived_write(parameters[1]):
+            database.execute(statement, parameters)
+      raise
 
   def end_trail(self, trail_id: str, reason: str, detail: str | None = None) -> None:
     with self._transaction(write='recording') as database:
@@ -723,78 +907,158 @@ class PostgresStore(TrailsStore):
         (_json(end), now, trail_id),
       )
 
-  def _rebuild(
-    self,
-    database: Connection[DictRow],
-    header: StoredHeader,
-    projector: Projector,
-    stamp: Index | None,
-    *,
-    deadline: float | None = None,
-  ) -> Index:
-    trail_id, extent = header['id'], header['extent']
-    if stamp is None or stamp['by'] != projector.by:
-      state, start = empty_fold(), 0
-      initial, summary = _project_stamp(header, projector, state, 0)
-      database.execute('DELETE FROM trail_index WHERE trail_id = %s', (trail_id,))
-      self._write_stamp(database, trail_id, initial, summary)
-    else:
-      state, start = _summary(stamp), stamp['through']
-    with closing(self._rows(database, trail_id, start, extent, deadline=deadline)) as rows:
-      for batch in batched(rows, _BATCH_SIZE):
-        if deadline is None:
-          state, entries = _project_batch(projector, state, batch)
-        else:
-          state, entries = self._projection_workers.fold(projector, state, batch, deadline)
-          self._bound_index(database, deadline)
-        self._write_entries(database, trail_id, entries)
-    next_stamp, summary = _project_stamp(header, projector, state, extent)
-    if deadline is not None:
-      self._bound_index(database, deadline)
-    self._write_stamp(database, trail_id, next_stamp, summary)
-    if deadline is not None:
-      _remaining(deadline)
-    return next_stamp
+  @staticmethod
+  def _chunk_rows(
+    database: Connection[DictRow], trail_id: str, start: int, extent: int
+  ) -> list[StoredRow]:
+    stop = min(extent, start + _BATCH_SIZE)
+    batch = database.execute(
+      """
+      WITH sizes AS (
+        SELECT step, sum(octet_length(record)) OVER (ORDER BY step) AS bytes
+        FROM rows WHERE trail_id = %s AND step >= %s AND step < %s
+      )
+      SELECT r.trail_id, r.step, r.sha256, r.record
+      FROM sizes JOIN rows AS r USING (step)
+      WHERE r.trail_id = %s AND (sizes.step = %s OR sizes.bytes <= %s)
+      ORDER BY r.step
+      """,
+      (trail_id, start, stop, trail_id, start, _BUILD_MAX_BYTES),
+    ).fetchall()
+    if not batch:
+      raise ValueError(f'row count does not match extent for {trail_id}')
+    for step, row in enumerate(batch, start):
+      if row['step'] != step:
+        raise ValueError(f'invalid row position for {trail_id}/{step}')
+    return [_stored_row(row) for row in batch]
 
-  def _refresh_index(self, trail_id: str, deadline: float) -> None:
+  def _prepare_build(
+    self, trail_id: str, derivation: Derivation, *, force: bool, deadline: float | None
+  ) -> str | None:
     with self._transaction(write='administration', deadline=deadline) as database:
       self._lock(database, trail_id)
-      self._bound_index(database, deadline)
-      header, stamp = self._header(database, trail_id)
+      if deadline is not None:
+        self._bound_index(database, deadline)
+      header, index, search = self._header(database, trail_id)
+      record = header['record']
+      projector = self._projector_for(record)
+      if projector is None:
+        if force and index is None and search is None:
+          raise NoProjector(record['format'], record['version'])
+        return None
+      state = self._derivation_state(header, projector, derivation, index, search)
+      if state == 'newer':
+        return None
+      stamp = index if derivation == 'index' else search
+      if force or state in ('older', 'absent'):
+        return self._start_build(
+          database, trail_id, derivation, projector, replace=stamp is not None
+        )
+      assert stamp is not None
+      return stamp['build'] if state == 'behind' and not failure_active(stamp) else None
+
+  def _build_chunk(
+    self, trail_id: str, derivation: Derivation, build: str, deadline: float | None
+  ) -> bool:
+    with self._transaction(write='administration', deadline=deadline) as database:
+      self._lock(database, trail_id)
+      if deadline is not None:
+        self._bound_index(database, deadline)
+      header, index, search = self._header(database, trail_id)
+      stamp = index if derivation == 'index' else search
+      if stamp is None or stamp['build'] != build:
+        return False
       projector = self._projector_for(header['record'])
-      if projector is not None and index_state(stamp, header['extent'], projector) in (
-        'absent',
-        'behind',
-        'older',
+      if (
+        projector is None
+        or self._derivation_state(header, projector, derivation, index, search) != 'behind'
+        or failure_active(stamp)
       ):
-        self._rebuild(database, header, projector, stamp, deadline=deadline)
+        return False
+      start = stamp['through']
+      rows = self._chunk_rows(database, trail_id, start, header['extent'])
+      try:
+        with database.transaction():
+          self._advance(
+            database,
+            trail_id,
+            projector,
+            derivation,
+            index,
+            rows,
+            rebuilding=True,
+            deadline=deadline,
+          )
+      except _ProjectionError as error:
+        self._fail_build(database, trail_id, derivation, error.step, error.error)
+        return False
+      return rows[-1]['step'] + 1 < header['extent']
+
+  @staticmethod
+  def _fail_build(
+    database: Connection[DictRow],
+    trail_id: str,
+    derivation: Derivation,
+    step: int,
+    error: Exception,
+  ) -> None:
+    failure: BuildFailure = {
+      'step': step,
+      'error': (str(error).strip() or type(error).__name__)
+      .encode('utf-8', 'backslashreplace')
+      .decode('utf-8'),
+    }
+    if isinstance(error, MissingSearchWire):
+      failure['missing_wire'] = error.wire
+    database.execute(
+      sql.SQL('UPDATE {} SET failed = %s WHERE trail_id = %s').format(_STAMP_TABLE[derivation]),
+      (_json(failure), trail_id),
+    )
+
+  def _build(
+    self,
+    trail_id: str,
+    derivation: Derivation,
+    *,
+    force: bool = False,
+    deadline: float | None = None,
+  ) -> None:
+    build = self._prepare_build(trail_id, derivation, force=force, deadline=deadline)
+    if build is not None:
+      while self._build_chunk(trail_id, derivation, build, deadline):
+        pass
+
+  def _refresh_index(self, trail_id: str, deadline: float) -> None:
+    self._build(trail_id, 'index', deadline=deadline)
 
   @contextmanager
   def _read(
     self, trail_id: str
-  ) -> Iterator[tuple[Connection[DictRow], StoredHeader, Index | None]]:
+  ) -> Iterator[tuple[Connection[DictRow], StoredHeader, Index | None, BuildStamp | None]]:
     deadline = monotonic() + _INDEX_TIMEOUT_SECONDS
     attempted = False
     while True:
       with self._transaction(read=True) as database:
-        header, stamp = self._header(database, trail_id)
+        header, stamp, search = self._header(database, trail_id)
         projector = self._projector_for(header['record'])
+        state = index_state(stamp, header['extent'], projector)
         if (
           projector is None
           or attempted
-          or index_state(stamp, header['extent'], projector) in ('current', 'newer')
+          or state in ('current', 'newer')
+          or (state == 'behind' and stamp is not None and failure_active(stamp))
         ):
-          yield database, header, stamp
+          yield database, header, stamp, search
           return
       try:
         self._refresh_index(trail_id, deadline)
-      except (_ProjectionError, _IndexDeadline, TransientUnavailable):
+      except (_IndexDeadline, TransientUnavailable):
         log.exception('could not bring trail index current for %s', trail_id)
       attempted = True
 
   def get_trail(self, trail_id: str) -> Header:
-    with self._read(trail_id) as (_, header, stamp):
-      return serve_header(header, stamp, now=self._clock())
+    with self._read(trail_id) as (_, header, stamp, search):
+      return serve_header(header, stamp, search, now=self._clock())
 
   @staticmethod
   def _page(database: Connection[DictRow], header: StoredHeader, start: int, stop: int) -> RowPage:
@@ -821,12 +1085,12 @@ class PostgresStore(TrailsStore):
     self, trail_id: str, *, after: int | None = None, limit: int | None = None
   ) -> RowPage:
     start, stop = row_bounds(after, limit)
-    with self._read(trail_id) as (database, header, _):
+    with self._read(trail_id) as (database, header, _, _):
       return self._page(database, header, start, stop)
 
   def get_row(self, trail_id: str, step: int) -> Row:
     require_ordinal(step, 'step')
-    with self._read(trail_id) as (database, header, _):
+    with self._read(trail_id) as (database, header, _, _):
       page = self._page(database, header, step, step + 1)
       if not page['rows']:
         raise TrailNotFound(f'{trail_id}/{step}')
@@ -914,7 +1178,7 @@ class PostgresStore(TrailsStore):
       for row in candidates:
         if not selectors.matches(row['run']):
           continue
-        header = serve_header(*_header_and_index(row), now=now)
+        header = serve_header(*_header_and_stamps(row), now=now)
         effective_end = header['end']
         if time_range.overlaps(
           header['started_at'], None if effective_end is None else effective_end['at']
@@ -938,8 +1202,8 @@ class PostgresStore(TrailsStore):
 
   @contextmanager
   def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
-    with self._read(trail_id) as (database, header, stamp):
-      served = serve_header(header, stamp, now=self._clock())
+    with self._read(trail_id) as (database, header, stamp, search):
+      served = serve_header(header, stamp, search, now=self._clock())
       if stamp is None or stamp['through'] == 0:
         yield served, iter(())
         return
@@ -953,7 +1217,7 @@ class PostgresStore(TrailsStore):
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:
     with self._transaction(read=True) as database:
-      header, _ = self._header(database, trail_id)
+      header, _, _ = self._header(database, trail_id)
       with closing(self._rows(database, trail_id, 0, header['extent'])) as rows:
         yield header, rows
 
@@ -973,7 +1237,7 @@ class PostgresStore(TrailsStore):
         raise InvalidRequest(f'import parent is not stored: {parent}')
       created = self._insert(database, source)
       self._lock(database, trail_id)
-      stored, _ = self._header(database, trail_id)
+      stored, _, _ = self._header(database, trail_id)
       if not created and replace:
         incoming_extent = header['extent']
         if stored['extent'] > incoming_extent:
@@ -992,7 +1256,7 @@ class PostgresStore(TrailsStore):
     importing.require_digest(digest)
     with self._transaction(write='administration', unbounded=True) as database:
       self._lock(database, trail_id)
-      header, _ = self._header(database, trail_id)
+      header, _, _ = self._header(database, trail_id)
       sealed = importing.seal_header(header, digest, self._checked(database, trail_id)[0])
       if sealed is not None:
         database.execute(
@@ -1025,39 +1289,22 @@ class PostgresStore(TrailsStore):
     assert deleted is not None
     return {'trail_id': trail_id, 'extent': deleted['extent']}
 
-  def _reindex(self, trail_id: str, *, stale_only: bool) -> Reindexed | None:
-    with self._transaction(write='administration', unbounded=True) as database:
-      self._lock(database, trail_id)
-      header, stamp = self._header(database, trail_id)
-      record = header['record']
-      projector = self._projector_for(record)
-      state = index_state(stamp, header['extent'], projector)
-      if stale_only and (projector is None or state in ('current', 'newer')):
-        return None
-      if stamp is not None and state == 'newer':
-        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {stamp["by"]}')
-      if projector is None:
-        raise NoProjector(record['format'], record['version'])
-      index = self._rebuild(database, header, projector, None)
-      return {'trail_id': trail_id, 'by': index['by'], 'through': index['through']}
-
   def reindex(self, trail_id: str) -> Reindexed:
-    result = self._reindex(trail_id, stale_only=False)
-    assert result is not None
-    return result
-
-  def reindex_stale(self) -> list[Reindexed]:
-    with self._transaction(write='administration', unbounded=True) as database:
-      ids = [row['id'] for row in database.execute('SELECT id FROM trails ORDER BY id')]
-    rebuilt = []
-    for trail_id in ids:
+    for derivation in _STAMP_TABLE:
       try:
-        result = self._reindex(trail_id, stale_only=True)
-      except TrailNotFound:
-        continue
-      if result is not None:
-        rebuilt.append(result)
-    return rebuilt
+        self._build(trail_id, derivation, force=True)
+      except TransientUnavailable:
+        log.exception('could not rebuild trail %s for %s', derivation, trail_id)
+    with self._transaction(read=True) as database:
+      header, index, search = self._header(database, trail_id)
+      projector = self._projector_for(header['record'])
+      index_status = self._derivation_state(header, projector, 'index', index, search)
+      search_status = self._derivation_state(header, projector, 'search', index, search)
+      return {
+        'trail_id': trail_id,
+        'index': rebuild_stamp(index, state=index_status),
+        'search': rebuild_stamp(search, state=search_status),
+      }
 
   @staticmethod
   def _checked(database: Connection[DictRow], trail_id: str | None) -> list[Checked]:

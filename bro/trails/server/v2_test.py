@@ -58,8 +58,7 @@ from bro.trails.wire import APPEND_MAX_BYTES
     ('POST', '/v2/admin/trails/{id}/import/rows', 'admin'),
     ('POST', '/v2/admin/trails/{id}/import/seal', 'admin'),
     ('DELETE', '/v2/admin/trails/{id}', 'admin'),
-    ('POST', '/v2/admin/trails/{id}/reindex', 'admin'),
-    ('POST', '/v2/admin/reindex', 'admin'),
+    ('POST', '/v2/admin/trails/{id}/rebuild', 'admin'),
     ('POST', '/v2/admin/check', 'admin'),
   ],
 )
@@ -303,7 +302,18 @@ def test_long_route_preserves_result_key_order(tmp_path) -> None:
   trail_id = store.start_trail(start_request())['id']
   expected = store.reindex(trail_id)
   with serve_store(store) as url, NetworkStore(url, 'admin') as client:
-    assert list(client.reindex(trail_id).items()) == list(expected.items())
+    actual = client.reindex(trail_id)
+    assert list(actual) == list(expected)
+    assert actual['search'] is None
+    assert actual['index'] is not None and actual['index']['current']
+
+
+def test_old_reindex_routes_are_absent(tmp_path) -> None:
+  with serve_store(LocalStore(tmp_path)) as url, _connection(url) as connection:
+    for path in ('/v2/admin/reindex', f'/v2/admin/trails/{start_request()["id"]}/reindex'):
+      with _request(connection, 'POST', path, token='admin', payload={}) as response:
+        assert response.status == 404
+        response.read()
 
 
 def test_client_reads_refusal_after_first_heartbeat(tmp_path, monkeypatch) -> None:

@@ -2,20 +2,25 @@ import json
 import sys
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
-from dataclasses import dataclass
+from contextlib import ExitStack, closing
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 from shutil import copytree
 from threading import Barrier, Event
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import DictRow
+from psycopg.types.json import Json
 
+from bro.base import credentials
+from bro.llm import wires
+from bro.trails.admin import main as trails_main
 from bro.trails.contract_test_helper import (
   Clock,
   LocalFactory,
@@ -28,11 +33,13 @@ from bro.trails.contract_test_helper import (
   transfer_between,
 )
 from bro.trails.local import LocalStore
-from bro.trails.model import Fold, RowEntry, StoredHeader, trail_sha256
+from bro.trails.model import Fold, Record, RowEntry, StoredHeader, trail_sha256
 from bro.trails.network import NetworkStore
+from bro.trails.projectors import Message, Projector, empty_fold, message
 from bro.trails.server import postgres
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, NetworkFactory, serve_store
 from bro.trails.server.postgres import PostgresStore
+from bro.trails.server.postgres_schema import apply_revisions, read_revisions
 from bro.trails.server.postgres_test_helper import (
   PostgresCluster,
   postgres_cluster as postgres_cluster,
@@ -46,7 +53,7 @@ from bro.trails.store import (
   TransientUnavailable,
   build_store,
 )
-from bro.trails.transfer import export_trails, import_layout
+from bro.trails.transfer import export_trails, exported_header, import_layout
 
 
 @dataclass
@@ -169,10 +176,10 @@ def test_two_stores_migrate_the_same_empty_database(
   monkeypatch.setattr(postgres, 'apply_revisions', together)
   with postgres_cluster.database(empty=True) as config, ThreadPoolExecutor(2) as workers:
     list(workers.map(open_store, [config, config]))
-    assert _ledger(config) == [(1, 1)]
+    assert _ledger(config) == [(1, 1), (2, 1)]
 
 
-@pytest.mark.parametrize('floor', [1, 2])
+@pytest.mark.parametrize('floor', [2, 3])
 def test_schema_revision_and_compatibility_floor(
   postgres_database: dict[str, str],
   tmp_path: Path,
@@ -183,19 +190,19 @@ def test_schema_revision_and_compatibility_floor(
   newer = tmp_path / 'schema'
   copytree(original, newer)
   statement = (
-    'CREATE TABLE added (a integer)' if floor == 1 else 'ALTER TABLE trails DROP record_id'
+    'CREATE TABLE added (a integer)' if floor == 2 else 'ALTER TABLE trails DROP record_id'
   )
-  (newer / '0002_change.sql').write_text(f'-- floor: {floor}\n{statement};\n')
+  (newer / '0003_change.sql').write_text(f'-- floor: {floor}\n{statement};\n')
   with monkeypatch.context() as patch:
     patch.setattr(postgres, 'SCHEMA_DIRECTORY', newer)
     for _ in range(2):
       with PostgresStore(postgres_database, workers=1):
-        assert _ledger(postgres_database) == [(1, 1), (2, floor)]
-  if floor == 1:
+        assert _ledger(postgres_database) == [(1, 1), (2, 1), (3, floor)]
+  if floor == 2:
     with PostgresStore(postgres_database, workers=1) as older:
       assert older.start_trail(start_request())['created']
   else:
-    with pytest.raises(ValueError, match='server schema revision 1.*database revision 2.*floor 2'):
+    with pytest.raises(ValueError, match='server schema revision 2.*database revision 3.*floor 3'):
       PostgresStore(postgres_database, workers=1)
 
 
@@ -208,7 +215,7 @@ def test_existing_empty_schema_ledger_is_revision_zero(postgres_cluster: Postgre
       """)
     with PostgresStore(config, workers=1) as store:
       assert store.start_trail(start_request())['created']
-    assert _ledger(config) == [(1, 1)]
+    assert _ledger(config) == [(1, 1), (2, 1)]
 
 
 def test_bytewise_listing_and_exact_json(postgres_database: dict[str, str], clock: Clock) -> None:
@@ -416,9 +423,10 @@ def test_newer_index_survives_older_store_operations(postgres_database: dict[str
     assert first_read == first
     assert second['record'] == 'second'
     assert second['index'] is None
-    with pytest.raises(InvalidRequest, match=stamp['by']):
-      store.reindex(trail_id)
-    assert store.reindex_stale() == []
+    rebuilt = store.reindex(trail_id)
+    assert rebuilt['index'] is not None and rebuilt['index'].get('refused')
+    assert rebuilt['index']['build'] == stamp['build']
+    assert rebuilt['search'] is not None and rebuilt['search']['current']
 
     with serve_store(store) as url, NetworkStore(url, ALL_PERMISSIONS) as client:
       assert client.get_messages(trail_id, limit=1)['messages'][0].get('content') == 'first'
@@ -478,17 +486,22 @@ def test_stalled_projector_does_not_hold_read_or_trail_lock(
       patch.setattr(projection, 'fold', stall)
 
       def read() -> None:
-        assert store.get_trail(trail_id)['index'] == stamp
+        rebuilding = store.get_trail(trail_id)['index']
+        assert rebuilding is not None and stamp is not None
+        assert rebuilding['build'] != stamp['build']
+        assert rebuilding['through'] == 0 and 'failed' not in rebuilding
 
       pending = executor.submit(read)
       assert entered.wait(5), 'projector did not start'
       pending.result(timeout=5)
       assert not finished.is_set()
-      assert store.list_trails()['trails'][0]['index'] == stamp
+      rebuilding = store.list_trails()['trails'][0]['index']
+      assert rebuilding is not None and rebuilding['through'] == 0
       store.keepalive(trail_id)
       release.set()
       assert finished.wait(5), 'projector did not finish after release'
-    assert store.reindex(trail_id)['through'] == 1
+    rebuilt = store.reindex(trail_id)['index']
+    assert rebuilt is not None and rebuilt['through'] == 1
 
 
 @pytest.mark.parametrize('fault', ['entry', 'stamp-shape', 'stamp-json'])
@@ -515,17 +528,67 @@ def test_unpersistable_projection_does_not_lose_records(
     with monkeypatch.context() as patch:
       patch.setattr(projection, 'fold', broken)
       assert store.append_records(trail_id, 1, ['second'])['extent'] == 2
-      assert store.get_trail(trail_id)['index'] == initial
+      assert store.list_trails()['trails'][0]['index'] == initial
+      failed = store.get_trail(trail_id)['index']
+      assert failed is not None and initial is not None
+      assert failed['through'] == initial['through'] and failed['build'] == initial['build']
+      assert 'failed' in failed and failed['failed']['step'] == 1
       assert store.get_row(trail_id, 1)['record'] == 'second'
       assert [event.get('content') for event in store.get_messages(trail_id)['messages']] == [
         'first',
         'second',
       ]
-      assert store.list_trails()['trails'][0]['index'] == initial
+      assert store.list_trails()['trails'][0]['index'] == failed
     assert [event.get('content') for event in store.get_messages(trail_id)['messages']] == [
       'first',
       'second',
     ]
+
+
+def test_release_a_queries_survive_the_search_revision(postgres_cluster: PostgresCluster) -> None:
+  revisions = read_revisions(postgres.SCHEMA_DIRECTORY)
+  select = 'SELECT by, through, summary FROM trail_index WHERE trail_id = %s'
+  insert = """
+      INSERT INTO trail_index (trail_id, by, through, summary) VALUES (%s, %s, 0, %s)
+      ON CONFLICT (trail_id) DO UPDATE SET by = EXCLUDED.by, through = EXCLUDED.through,
+        summary = EXCLUDED.summary
+    """
+  trail_id = start_request()['id']
+  with postgres_cluster.database(empty=True) as config:
+    with psycopg.connect(make_conninfo(**config), autocommit=True) as release_a:
+      with release_a.transaction():
+        apply_revisions(release_a, revisions[:1])
+      release_a.execute(
+        """
+        INSERT INTO trails (id, record_format, record_version, record_id, harness, run,
+          started_at, last_alive_at, extent) VALUES (%s, 'fixture', 1, %s, %s, %s, %s, %s, 0)
+        """,
+        (
+          trail_id,
+          b'record',
+          b'fixture',
+          Json(start_request()['run']),
+          '2026-12-01T00:00:00.000000Z',
+          '2026-12-01T00:00:00.000000Z',
+        ),
+      )
+      args = (trail_id, 'fixture@1', Json(empty_fold()))
+      release_a.execute(insert, args, prepare=True)
+      initial = release_a.execute(select, (trail_id,), prepare=True).fetchone()
+      with PostgresStore(config, workers=1, projector_for=Projection().get) as store:
+        with release_a.transaction():
+          apply_revisions(release_a, revisions[:1])
+        first = store.get_trail(trail_id)['index']
+        assert first is not None
+        release_a.execute(insert, args, prepare=True)
+        assert release_a.execute(select, (trail_id,), prepare=True).fetchone() == initial
+        assert store.get_trail(trail_id)['index'] == first
+        with release_a.transaction():
+          release_a.execute('DELETE FROM trail_index WHERE trail_id = %s', (trail_id,))
+          release_a.execute(insert, args, prepare=True)
+        rebuilt = store.get_trail(trail_id)['index']
+        assert rebuilt is not None and rebuilt['build'] != first['build']
+        assert release_a.execute(select, (trail_id,), prepare=True).fetchone() == initial
 
 
 def test_live_prepared_queries_survive_an_additive_revision(
@@ -535,7 +598,7 @@ def test_live_prepared_queries_survive_an_additive_revision(
 ) -> None:
   newer = tmp_path / 'schema'
   copytree(postgres.SCHEMA_DIRECTORY, newer)
-  (newer / '0002_added.sql').write_text("""-- floor: 1
+  (newer / '0003_added.sql').write_text("""-- floor: 2
   ALTER TABLE trails ADD COLUMN spare text;
   ALTER TABLE rows ADD COLUMN spare text;
   """)
@@ -559,6 +622,388 @@ def test_live_prepared_queries_survive_an_additive_revision(
     assert older.list_trails()['trails'][0]['id'] == trail_id
     older.append_records(trail_id, 1, ['next'])
     assert older.get_row(trail_id, 1)['record'] == 'next'
+
+
+def _entries(config: dict[str, str]) -> list[tuple]:
+  with psycopg.connect(make_conninfo(**config)) as reader:
+    return reader.execute("""
+      SELECT step, position, type, tool_name, call_id, event, text
+      FROM search_entries ORDER BY trail_id, step, position
+    """).fetchall()
+
+
+def test_append_writes_entries_and_both_stamps(postgres_database: dict[str, str]) -> None:
+  fixture = Projection()
+  call_id = 'long\0' * 3000
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+    return replace(
+      projector,
+      messages=lambda step, text: [
+        message(step, None, 'harness_event'),
+        message(step, None, 'tool_call', tool_name='tool\0name', call_id=call_id, arguments=text),
+        message(step, None, 'notification', event='event\0name', content=text),
+      ],
+    )
+
+  with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
+    trail_id = store.start_trail(start_request())['id']
+    before = store.get_trail(trail_id)
+    assert before['index'] is not None and before['search'] is not None
+    assert before['index']['through'] == before['search']['through'] == 0
+    assert before['index']['build'] != before['search']['build']
+    store.append_records(trail_id, 0, ['payload\0'])
+    # Listing reads the committed stamps without healing them.
+    after = store.list_trails()['trails'][0]
+    assert after['index'] is not None and after['search'] is not None
+    assert after['index']['through'] == after['search']['through'] == after['extent'] == 1
+    assert after['index']['build'] == before['index']['build']
+    assert after['search']['build'] == before['search']['build']
+    assert _entries(postgres_database) == [
+      (0, 1, 'tool_call', b'tool\0name', call_id.encode(), None, 'payload\ufffd'),
+      (0, 2, 'notification', None, None, b'event\0name', 'payload\ufffd'),
+    ]
+
+
+def test_export_strips_both_stamps_and_import_builds_its_own(
+  postgres_database: dict[str, str], tmp_path: Path
+) -> None:
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=Projection().get) as source,
+    LocalStore(tmp_path / 'imported', projector_for=Projection().get) as destination,
+  ):
+    trail_id = source.start_trail(start_request())['id']
+    source.append_records(trail_id, 0, ['input'])
+    served = source.get_trail(trail_id)
+    assert served['index'] is not None and served['search'] is not None
+    assert {'index', 'search'}.isdisjoint(exported_header(served))
+    layout = tmp_path / 'export'
+    export_trails(source, [trail_id], layout)
+    stored = json.loads((layout / 'trails' / trail_id / 'header.json').read_text())
+    assert {'index', 'search'}.isdisjoint(stored)
+    import_layout(layout, destination)
+    assert destination.check(trail_id) == source.check(trail_id)
+    index = destination.get_trail(trail_id)['index']
+    assert index is not None and index['build'] != served['index']['build']
+
+
+@pytest.mark.parametrize('table', ['row_index', 'search_entries'])
+def test_database_refusal_rolls_back_only_the_affected_append_derivation(
+  postgres_database: dict[str, str], table: str
+) -> None:
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=Projection().get) as store,
+    psycopg.connect(make_conninfo(**postgres_database), autocommit=True) as observer,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    observer.execute(sql.SQL('ALTER TABLE {} ADD CHECK (step = 0)').format(sql.Identifier(table)))
+    observer.execute(sql.SQL('LISTEN {}').format(sql.Identifier(postgres.REINDEX_CHANNEL)))
+    assert store.append_records(trail_id, 0, ['first', 'second'])['extent'] == 2
+    with closing(observer.notifies(timeout=2, stop_after=1)) as notifications:
+      assert next(notifications).payload == trail_id
+    header = store.list_trails()['trails'][0]
+    assert header['index'] is not None and header['search'] is not None
+    assert (header['index']['through'], header['search']['through']) == (
+      (0, 2) if table == 'row_index' else (2, 0)
+    )
+    assert 'failed' not in header['index'] and 'failed' not in header['search']
+    assert observer.execute(
+      sql.SQL('SELECT count(*) FROM {}').format(sql.Identifier(table))
+    ).fetchone() == (0,)
+    assert [event.get('content') for event in store.get_messages(trail_id)['messages']] == [
+      'first',
+      'second',
+    ]
+
+
+def test_build_chunks_replace_only_committed_search_steps(
+  postgres_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+  fixture = Projection()
+  building = False
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+
+    def messages(step: int, text: str) -> list[Message]:
+      if not building:
+        return [message(step, None, 'user_input', content=text)]
+      if step == 0:
+        return []
+      raise ValueError('broken message')
+
+    return replace(projector, messages=messages)
+
+  monkeypatch.setattr(postgres, '_BUILD_MAX_BYTES', 5)
+  with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['multibyte é', 'next'])
+    original = store.get_trail(trail_id)['search']
+    building = True
+    rebuilt = store.reindex(trail_id)
+    search = rebuilt['search']
+    assert original is not None and search is not None
+    assert search['build'] != original['build'] and search['through'] == 1
+    assert search.get('failed') == {'step': 1, 'error': 'broken message'}
+    assert [entry[-1] for entry in _entries(postgres_database)] == ['next']
+    building = False
+    store.append_records(trail_id, 2, ['tail'])
+    assert [entry[-1] for entry in _entries(postgres_database)] == ['next']
+    repaired = store.reindex(trail_id)['search']
+    assert repaired is not None and repaired['current'] and 'failed' not in repaired
+    assert repaired['build'] != search['build']
+    assert [entry[-1] for entry in _entries(postgres_database)] == ['multibyte é', 'next', 'tail']
+
+
+def test_unencodable_search_text_does_not_lose_records(postgres_database: dict[str, str]) -> None:
+  fixture = Projection()
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+    return replace(
+      projector,
+      messages=lambda step, text: [
+        message(step, None, 'user_input', content='\ud800' if step == 1 else text),
+      ],
+    )
+
+  with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
+    trail_id = store.start_trail(start_request())['id']
+    assert store.append_records(trail_id, 0, ['first', 'second'])['extent'] == 2
+    assert [row['record'] for row in store.get_rows(trail_id)['rows']] == ['first', 'second']
+    assert not _entries(postgres_database)
+    search = store.reindex(trail_id)['search']
+    assert search is not None and search['through'] == 0
+    assert 'failed' in search and search['failed']['step'] == 1
+    assert not _entries(postgres_database)
+
+
+def test_database_refusal_names_the_rejected_step(postgres_database: dict[str, str]) -> None:
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=Projection().get) as store,
+    psycopg.connect(make_conninfo(**postgres_database), autocommit=True) as controls,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['first', 'second'])
+    preceding = _entries(postgres_database)
+    controls.execute(
+      'ALTER TABLE search_entries ADD CONSTRAINT reject_second CHECK (step <> 1) NOT VALID'
+    )
+    rebuilt = store.reindex(trail_id)
+    search = rebuilt['search']
+    assert search is not None and search['through'] == 0
+    assert (failed := search.get('failed')) is not None and failed['step'] == 1
+    assert 'reject_second' in failed['error']
+    assert _entries(postgres_database) == preceding
+
+
+@pytest.mark.parametrize('failure', ['projector', 'database', 'query_canceled', 'out_of_memory'])
+def test_first_failed_chunk_keeps_new_build(
+  postgres_database: dict[str, str],
+  projection: Projection,
+  failure: Literal['projector', 'database', 'query_canceled', 'out_of_memory'],
+) -> None:
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=projection.get) as store,
+    psycopg.connect(make_conninfo(**postgres_database)) as sql_client,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['first'])
+    prior = store.get_trail(trail_id)['index']
+    assert prior is not None
+    if failure == 'projector':
+      projection.failing = True
+    elif failure == 'database':
+      sql_client.execute('ALTER TABLE row_index ADD CHECK (step <> 0) NOT VALID')
+      sql_client.commit()
+    else:
+      sql_client.execute(
+        sql.SQL("""
+        CREATE FUNCTION test_unavailable() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE {}; END; $$;
+        CREATE TRIGGER test_unavailable BEFORE INSERT ON row_index
+        FOR EACH ROW EXECUTE FUNCTION test_unavailable();
+      """).format(sql.SQL(failure))
+      )
+      sql_client.commit()
+
+    rebuilt = store.reindex(trail_id)
+    index, search = rebuilt['index'], rebuilt['search']
+    assert index is not None and search is not None
+    assert not index['current'] and search['current']
+    assert index['build'] != prior['build'] and index['through'] == 0
+    assert ('failed' in index) == (failure in ('projector', 'database'))
+    assert sql_client.execute('SELECT count(*) FROM row_index').fetchone() == (0,)
+    if failure == 'projector':
+      assert index.get('failed') == {'step': 0, 'error': 'broken projector'}
+      projection.failing = False
+      # An identical release skips the failure; a newer one can try it again.
+      active = store.get_trail(trail_id)['index']
+      assert active is not None and active.get('failed') == index.get('failed')
+      projection.fold_revision += 1
+      repaired = store.get_trail(trail_id)['index']
+      assert repaired is not None and repaired['build'] != index['build']
+      assert repaired['through'] == 1 and 'failed' not in repaired
+    elif failure in ('query_canceled', 'out_of_memory'):
+      sql_client.execute('DROP TRIGGER test_unavailable ON row_index')
+      sql_client.commit()
+      repaired = store.get_trail(trail_id)['index']
+      assert repaired is not None and repaired['build'] == index['build']
+      assert repaired['through'] == 1 and 'failed' not in repaired
+
+
+@pytest.mark.parametrize('wire', [123, '\ud800'])
+def test_invalid_wire_marker_is_an_ordinary_projection_failure(
+  postgres_database: dict[str, str], wire: object
+) -> None:
+  fixture = Projection()
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+    return replace(
+      projector,
+      messages=lambda step, text: [
+        message(step, None, 'harness_event', missing_wire=wire),
+      ],
+    )
+
+  with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
+    trail_id = store.start_trail(start_request())['id']
+    assert store.append_records(trail_id, 0, ['record'])['extent'] == 1
+    rebuilt = store.reindex(trail_id)
+    index, search = rebuilt['index'], rebuilt['search']
+    assert index is not None and index['current']
+    assert search is not None and search['through'] == 0
+    assert (failed := search.get('failed')) is not None
+    assert failed['step'] == 0 and 'missing_wire' not in failed
+    assert store.get_trail(trail_id)['search'] == {
+      'by': search['by'],
+      'build': search['build'],
+      'through': 0,
+      'failed': failed,
+    }
+
+
+def test_decoder_availability_unblocks_the_same_search_build(
+  postgres_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+  fixture = Projection()
+  wire = 'fixture-wire'
+  decoder_present = False
+  attempts = []
+
+  def decoder(name: str) -> wires.DecodeSide:
+    assert name == wire
+    if not decoder_present:
+      raise wires.WireUnavailable(name)
+    return cast(wires.DecodeSide, object())
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+
+    def messages(step: int, text: str) -> list[Message]:
+      attempts.append(step)
+      if step == 1 and not decoder_present:
+        return [message(step, None, 'harness_event', missing_wire=wire)]
+      return [message(step, None, 'user_input', content=text)]
+
+    return replace(projector, messages=messages)
+
+  monkeypatch.setattr(wires.registry, 'get', decoder)
+  with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['first', 'second'])
+    failed = store.reindex(trail_id)['search']
+    assert failed is not None and (failure := failed.get('failed')) is not None
+    assert failure.get('missing_wire') == wire
+    assert failure['step'] == 1 and wire in failure['error']
+    attempts.clear()
+    store._build(trail_id, 'search')
+    assert not attempts
+    monkeypatch.setattr(postgres, '_BATCH_SIZE', 1)
+    decoder_present = True
+    assert store._build_chunk(trail_id, 'search', failed['build'], None)
+    intermediate = store.get_trail(trail_id)['search']
+    assert intermediate == {
+      'by': failed['by'],
+      'build': failed['build'],
+      'through': 1,
+      'failed': failure,
+    }
+    decoder_present = False
+    store._build(trail_id, 'search')
+    assert attempts == [0]
+    decoder_present = True
+    store._build(trail_id, 'search')
+    repaired = store.get_trail(trail_id)['search']
+    assert repaired is not None and repaired['build'] == failed['build']
+    assert repaired['through'] == 2 and 'failed' not in repaired
+    assert [entry[-1] for entry in _entries(postgres_database)] == ['first', 'second']
+
+
+def test_newer_search_survives_an_older_server_and_a_server_without_projector(
+  postgres_database: dict[str, str],
+) -> None:
+  fixture = Projection()
+
+  def projector_for(record: Record) -> Projector | None:
+    projector = fixture.get(record)
+    assert projector is not None
+    return replace(projector, messages_revision=projector.messages_revision + 1)
+
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=projector_for) as writer,
+    PostgresStore(postgres_database, workers=1, projector_for=fixture.get) as older,
+    PostgresStore(postgres_database, workers=1, projector_for=lambda _: None) as no_projector,
+  ):
+    trail_id = writer.start_trail(start_request())['id']
+    writer.append_records(trail_id, 0, ['first'])
+    original = writer.get_trail(trail_id)['search']
+    assert original is not None
+    for offset, store in enumerate((older, no_projector), 1):
+      store.append_records(trail_id, offset, ['not covered'])
+      assert store.get_trail(trail_id)['search'] == original
+      with serve_store(store) as url, NetworkStore(url, 'admin') as client:
+        rebuilt = client.reindex(trail_id)
+      assert rebuilt['search'] == {**original, 'current': False, 'refused': True}
+      index = rebuilt['index']
+      assert index is not None
+      assert index['current'] == (store is older)
+    assert [entry[-1] for entry in _entries(postgres_database)] == ['first']
+
+
+def test_reindex_cli_reports_both_outcomes_with_an_admin_only_token(
+  postgres_database: dict[str, str],
+  projection: Projection,
+  tmp_path: Path,
+  capsys: pytest.CaptureFixture[str],
+) -> None:
+  with PostgresStore(postgres_database, workers=1, projector_for=projection.get) as store:
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['first'])
+    with serve_store(store) as url:
+      secrets = tmp_path / 'creds'
+      secrets.mkdir()
+      (secrets / 'trails.cred').write_text(json.dumps({'base_url': url, 'token': 'admin'}))
+      with credentials.as_default_store(
+        credentials.Store(credentials.default_registry(), tmp_path, {})
+      ):
+        assert trails_main(['trails', 'reindex']) == 0
+        rebuilt = json.loads(capsys.readouterr().out)
+        assert rebuilt['trail_id'] == trail_id
+        assert rebuilt['index']['current'] and rebuilt['search']['current']
+
+        projection.failing = True
+        assert trails_main(['trails', 'reindex', trail_id]) == 1
+        failed = json.loads(capsys.readouterr().out)
+        assert not failed['index']['current'] and failed['search']['current']
+        assert failed['index']['failed']['step'] == 0
 
 
 def test_duplicate_admission_reads_only_the_possible_tail(

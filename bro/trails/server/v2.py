@@ -54,8 +54,7 @@ def mount(
   app.router.add_post('/v2/admin/trails/{trail_id}/import/rows', _import_rows)
   app.router.add_post('/v2/admin/trails/{trail_id}/import/seal', _seal_import)
   app.router.add_delete('/v2/admin/trails/{trail_id}', _delete)
-  app.router.add_post('/v2/admin/trails/{trail_id}/reindex', _reindex)
-  app.router.add_post('/v2/admin/reindex', _reindex_stale)
+  app.router.add_post('/v2/admin/trails/{trail_id}/rebuild', _reindex)
   app.router.add_post('/v2/admin/check', _check)
 
   if transition is not None:
@@ -400,12 +399,6 @@ async def _delete(request: web.Request) -> web.StreamResponse:
 async def _reindex(request: web.Request) -> web.StreamResponse:
   await _payload(request, allow_empty=True)
   return await _long_answer(request, partial(request.app[_STORE].reindex, _trail_id(request)))
-
-
-@requires(Permission.ADMIN)
-async def _reindex_stale(request: web.Request) -> web.StreamResponse:
-  await _payload(request, allow_empty=True)
-  return await _long_answer(request, request.app[_STORE].reindex_stale)
 
 
 @requires(Permission.ADMIN)

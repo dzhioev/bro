@@ -430,16 +430,18 @@ def test_store_parameters_and_database_login_reach_the_service(trails_stack):
   assert connect['Resource']['Fn::Join'][1][-1] == f'/{connection["user"]}'
   assert not any('secretsmanager' in str(policy['Action']) for policy in policies)
   _, service = _only_resource(template, 'AWS::ECS::Service')
-  assert {legacy_id, store_id, 'PostgresRole', 'TransitionTables'} <= set(service['DependsOn'])
+  assert {legacy_id, store_id, 'PostgresRole', 'TransitionTables', 'PostgresTrigram'} <= set(
+    service['DependsOn']
+  )
 
 
 def test_stack_runs_provisioning_with_the_master_and_drops_only_on_removal(
   trails_stack, monkeypatch
 ):
   template = assertions.Template.from_stack(trails_stack)
-  bootstrap, transition = (
+  bootstrap, transition, trigram = (
     template.find_resources('Custom::DatabaseStatements')[name]
-    for name in ('PostgresRole', 'TransitionTables')
+    for name in ('PostgresRole', 'TransitionTables', 'PostgresTrigram')
   )
   assert 'PostgresRole' in transition['DependsOn']
   assert set(template.find_resources('AWS::RDS::DBInstance')) <= set(bootstrap['DependsOn'])
@@ -449,7 +451,7 @@ def test_stack_runs_provisioning_with_the_master_and_drops_only_on_removal(
     template, 'AWS::SecretsManager::SecretTargetAttachment'
   )
   assert attachment['Properties']['SecretId'] == {'Ref': secret_id}
-  for resource in (bootstrap, transition):
+  for resource in (bootstrap, transition, trigram):
     assert resource['Properties']['SecretArn'] == {'Ref': attachment_id}
   template.has_resource_properties(
     'AWS::Lambda::Function',
@@ -463,6 +465,8 @@ def test_stack_runs_provisioning_with_the_master_and_drops_only_on_removal(
   apply = bootstrap['Properties']['Apply']
   assert tuple(apply[:-1]) == bootstrap_statements('trails_server')
   assert apply[-1] == 'SELECT 1'
+  assert trigram['Properties']['Apply'] == ['CREATE EXTENSION IF NOT EXISTS pg_trgm']
+  assert not trigram['Properties']['Remove']
   assert tuple(transition['Properties']['Apply'][:-1]) == CREATE_TRANSITION
   assert transition['Properties']['Apply'][-1] == (
     'GRANT SELECT, INSERT, UPDATE, DELETE ON public.transition, public.transition_starts, '

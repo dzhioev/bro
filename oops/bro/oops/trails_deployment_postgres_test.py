@@ -8,6 +8,7 @@ from psycopg.conninfo import make_conninfo
 from bro.oops.postgres_bootstrap import bootstrap_statements
 from bro.trails.legacy.local import LocalStore
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, TOKENS, serve
+from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_test_helper import (
   cluster,
   postgres_cluster as postgres_cluster,
@@ -69,3 +70,18 @@ def test_bootstrap_leaves_the_master_password_login_available():
           ).fetchone() == (True,)
         with pytest.raises(psycopg.OperationalError, match='pg_hba.conf rejects connection'):
           psycopg.connect(make_conninfo(**{**connection, 'user': server_role})).close()
+
+
+def test_bootstrapped_server_opens_the_store_after_the_master_installs_trigram():
+  server_role = 'trails_server'
+  with cluster() as running, running.database(empty=True) as connection:
+    with psycopg.connect(make_conninfo(**connection)) as master:
+      master.execute('CREATE ROLE rds_iam')
+      for statement in bootstrap_statements(server_role):
+        master.execute(statement.encode())
+      master.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm')
+      assert master.execute(
+        "SELECT has_database_privilege(%s, current_database(), 'CREATE')", (server_role,)
+      ).fetchone() == (False,)
+    with PostgresStore({**connection, 'user': server_role}, workers=1) as store:
+      assert store.check() == []

@@ -8,9 +8,9 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
 ## Record scheme
 
 - `model.py` owns the start, stored and served documents, and record and tool digests.
-  `validate_exported_header` reads an import's input without accepting a served inference or index.
+  `validate_exported_header` reads an import's input without accepting served inferences or derivations.
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
-  An index has one stamp for the whole trail.
+  `search_text.py` owns the search revision and entry derivation.
 
 - `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
@@ -18,7 +18,7 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
   Its `fold.json` preserves the fold's key order in its summary and row entries.
-- `transfer.py` exports committed prefixes without their indexes and streams store directories in fork order.
+- `transfer.py` exports committed prefixes without their derivations and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
   their own test modules cover file and database mechanics.

@@ -8,11 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import TracebackType
-from typing import Any, NotRequired, Self, TypedDict
+from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from bro.base import credentials
 from bro.trails.model import (
   AppendConflict as AppendConflict,
+  BuildStamp,
   Header,
   InvalidRequest as InvalidRequest,
   NoProjector as NoProjector,
@@ -33,7 +34,7 @@ from bro.trails.model import (
   tools_sha256,
   trail_sha256,
 )
-from bro.trails.projectors import MESSAGE_TYPES, Message, MessageType
+from bro.trails.projectors import MESSAGE_TYPES, IndexState, Message, MessageType
 from bro.workspace import paths
 
 LIST_PAGE_SIZE = 100
@@ -69,10 +70,31 @@ class ImportSealed(TrailExtent):
   duplicate: NotRequired[bool]
 
 
+class RebuildStamp(BuildStamp):
+  current: bool
+  refused: NotRequired[Literal[True]]
+
+
 class Reindexed(TypedDict):
   trail_id: str
-  by: str
-  through: int
+  index: RebuildStamp | None
+  search: RebuildStamp | None
+
+
+def rebuild_stamp(stamp: BuildStamp | None, *, state: IndexState) -> RebuildStamp | None:
+  if stamp is None:
+    return None
+  outcome: RebuildStamp = {
+    'by': stamp['by'],
+    'through': stamp['through'],
+    'build': stamp['build'],
+    'current': state == 'current',
+  }
+  if 'failed' in stamp:
+    outcome['failed'] = stamp['failed']
+  if state == 'newer':
+    outcome['refused'] = True
+  return outcome
 
 
 class Checked(TrailExtent):
@@ -172,9 +194,6 @@ class TrailsStore(ABC):
 
   @abstractmethod
   def reindex(self, trail_id: str) -> Reindexed: ...
-
-  @abstractmethod
-  def reindex_stale(self) -> list[Reindexed]: ...
 
   @abstractmethod
   def check(self, trail_id: str | None = None) -> list[Checked]: ...

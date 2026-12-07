@@ -190,22 +190,37 @@ def test_header_refuses_newer_schema_before_interpreting_its_fields(validate):
 
 def test_header_accepts_an_index_from_an_earlier_revision_with_less_coverage(stored):
   stored['extent'] = 2
-  index = {'by': 'future-harness@1', 'through': 1, 'usage': {}, 'kinds': {}, 'turns': 0}
-  assert model.validate_header({**stored, 'index': index})['index'] == index
+  index = {
+    'by': 'future-harness@1',
+    'build': 'b',
+    'through': 1,
+    'usage': {},
+    'kinds': {},
+    'turns': 0,
+  }
+  assert model.validate_header({**stored, 'index': index, 'search': None})['index'] == index
 
 
 @pytest.mark.parametrize(
   ('override', 'reason'),
   [
-    ({'through': 3}, 'index through exceeds trail extent'),
+    ({'through': 3}, 'stamp through exceeds trail extent'),
     ({'by': 'other@1'}, 'index projector format does not match record format'),
   ],
 )
 def test_header_refuses_impossible_stamps(stored, override, reason):
   stored['extent'] = 2
-  index = {'by': 'future-harness@1', 'through': 1, 'usage': {}, 'kinds': {}, 'turns': 0, **override}
+  index = {
+    'by': 'future-harness@1',
+    'build': 'b',
+    'through': 1,
+    'usage': {},
+    'kinds': {},
+    'turns': 0,
+    **override,
+  }
   with pytest.raises(model.InvalidRequest, match=reason):
-    model.validate_header({**stored, 'index': index})
+    model.validate_header({**stored, 'index': index, 'search': None})
 
 
 def test_digests_cover_utf8_records_canonical_tools_and_ordered_binary_digests():

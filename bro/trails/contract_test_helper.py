@@ -514,7 +514,6 @@ class StoreContract:
         'turns': 1,
         'kinds': {'input': 1},
       }
-      assert store.get_row(trail, 1)['index'] is None
       assert [event.get('content') for event in store.get_messages(trail)['messages']] == ['a', 'b']
       projection.failing = False
       projection.folded.clear()
@@ -528,13 +527,12 @@ class StoreContract:
       assert not projection.folded
       assert store.get_rows(trail)['rows'][-1]['index'] is not None
       assert projection.folded == list(range(4))
-      projection.fold_revision += 1
+      previous = store.get_trail(trail)['index']
+      assert previous is not None
       projection.folded.clear()
-      assert [item['trail_id'] for item in store.reindex_stale()] == [trail]
-      assert projection.folded == list(range(4))
-      assert store.reindex_stale() == []
-      projection.folded.clear()
-      assert store.reindex(trail)['through'] == 4
+      rebuilt = store.reindex(trail)['index']
+      assert rebuilt is not None and rebuilt['current'] and rebuilt['through'] == 4
+      assert rebuilt['build'] != previous['build']
       assert projection.folded == list(range(4))
 
   @pytest.mark.parametrize('has_stamp', [False, True])
@@ -594,9 +592,9 @@ class StoreContract:
       with pytest.raises(NoProjector):
         store.get_messages(trail)
       assert stamp is not None
-      with pytest.raises(InvalidRequest, match=stamp['by']):
-        store.reindex(trail)
-      assert store.reindex_stale() == []
+      outcome = store.reindex(trail)['index']
+      assert outcome is not None and outcome.get('refused') and not outcome['current']
+      assert outcome['build'] == stamp['build']
       absent = store.start_trail(start_request())['id']
       assert store.get_trail(absent)['index'] is None
       with pytest.raises(NoProjector) as error:

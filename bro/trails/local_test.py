@@ -160,9 +160,9 @@ def test_newer_fold_is_served_but_not_advanced_or_rebuilt(tmp_path: Path) -> Non
     'first',
     'second',
   ]
-  assert store.reindex_stale() == []
-  with pytest.raises(InvalidRequest, match=stamp['by']):
-    store.reindex(trail)
+  outcome = store.reindex(trail)['index']
+  assert outcome is not None and outcome.get('refused')
+  assert outcome['build'] == stamp['build']
   assert store.list_trails()['trails'][0]['index'] == stamp
 
 
