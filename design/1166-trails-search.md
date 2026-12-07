@@ -1,4 +1,4 @@
-# Trails search: `rewind grep` over a maintained search index
+# Trails search: `rewind search` over a maintained search index
 
 Specification of [#1166](https://github.com/dzhioev/bro/issues/1166).
 Every decision in it was settled with the owner;
@@ -11,13 +11,15 @@ Across the hosted store that takes over twenty minutes,
 and a single trail that would not render used to abort the whole search.
 This design has the store keep per-message search text current,
 so a search runs where the data lives.
+The command becomes `rewind search`:
+it differs from grep in its pattern language, its bounds and its reports, and does not keep the name.
 
 Outcomes:
 
 - A search over the whole hosted store returns its first hits within seconds and streams the rest.
 - A malformed or not yet indexed trail never aborts a search and never changes its exit status;
-  grep reports such gaps instead.
-- `rewind grep`, `rewind list` and `rewind show` name locations the same way and select trails with the same syntax.
+  the search reports such gaps instead.
+- `rewind search`, `rewind list` and `rewind show` name locations the same way and select trails with the same syntax.
 
 In scope:
 the projector contract;
@@ -25,7 +27,7 @@ search text and its storage in the PostgreSQL and local stores;
 the pattern language;
 keeping derived data current, meaning the append path, forward-only stamps, the reindexer and reporting;
 the store contract and the `/v2` wire;
-the `rewind grep`, `rewind list`, `rewind show`, `trails reindex` and `trails index` commands;
+the `rewind search`, `rewind list`, `rewind show`, `trails reindex` and `trails index` commands;
 rollout.
 
 Out of scope:
@@ -339,7 +341,7 @@ one set of patterns and texts runs through Python and through the PostgreSQL tes
 ### 6.1 Selector values
 
 `--harness`, `--bro`, `--provider` and `--model` each take at most one value,
-and so do grep's `--type` and `--tool` (§7.1).
+and so do `--type` and `--tool` of `rewind search` (§7.1).
 A value is a comma-separated list of alternatives.
 In an alternative, `*` matches any run of characters, including none, and `?` matches one character;
 an alternative must match the whole name, case-sensitively.
@@ -379,7 +381,7 @@ The range is half-open, `[start, end)`:
 `--start 2026-12-01 --end 2026-12-02` is exactly 2026-12-01 in UTC,
 and `--start 2026-12-01T10` starts at 10:00 UTC.
 `--start` has to lie before `--end`:
-an empty or inverted range is a usage error, for list and for grep alike.
+an empty or inverted range is a usage error, for list and for search alike.
 
 ### 6.3 What the range applies to
 
@@ -389,14 +391,16 @@ its `last_alive_at` if it is open and has been silent for at least one hour, the
 otherwise unbounded, since the trail is live.
 A trail matches when it started before `end` and its effective end is at or after `start`.
 
-For `rewind grep`, a hit matches when its entry's `ts` lies in the range.
+For `rewind search`, a hit matches when its entry's `ts` lies in the range.
 An entry without a `ts` matches no range;
 with neither bound given it is searched like any other.
 
-## 7. `rewind grep`
+## 7. `rewind search`
+
+`rewind search` takes the place of `rewind grep`, which is removed.
 
 ```
-rewind grep [options] PATTERN [TRAIL…]
+rewind search [options] PATTERN [TRAIL…]
   -i, --ignore-case
   -A N, -B N, -C N        context lines within the message, at most 20 (-A and -B take precedence over -C)
   -m N, --max-count N     stop after N matching lines in total
@@ -410,7 +414,7 @@ rewind grep [options] PATTERN [TRAIL…]
 
 ### 7.1 What is searched
 
-Without trail ids, grep searches every trail matching the selectors, each over its own rows.
+Without trail ids, the command searches every trail matching the selectors, each over its own rows.
 With trail ids, it searches the named trails that also match the selectors;
 a named trail that does not exist is an error.
 `--chain` adds each named trail's ancestors through their fork steps, whatever the selectors say;
@@ -421,7 +425,7 @@ the parent a trail names does not exist,
 the fork step lies past the rows the parent holds,
 or a trail comes up a second time.
 A break ends the chain there and nothing else.
-grep searches the named trail and the ancestors reached before the break,
+The search covers the named trail and the ancestors reached before the break,
 a parent short of its fork step over the rows it has,
 and coverage counts the named trail as failed, whatever the state of its entries.
 
@@ -441,7 +445,7 @@ on a terminal they stream through the pager, and quitting the pager stops the se
 Every valid pattern is searched, including one the store's index cannot narrow, such as `[0-9]{5}` or `=>`:
 the search then reads every selected message, a page at a time (§9.2).
 When a page ends on its time budget and the output is not going through the pager,
-grep logs how far the search has come to stderr, as in `searched 2,048 trails, back to 2026-11-03`:
+the command logs how far the search has come to stderr, as in `searched 2,048 trails, back to 2026-11-03`:
 the trails it has got through and the start date of the last of them.
 
 ### 7.3 Hits
@@ -483,16 +487,16 @@ The label is the message type, followed after a space by the tool name for tool 
 When context is requested, `--` separates one hit from the next.
 
 Search text keeps the control characters of its message, and labels come from recorded names.
-On the way out, grep replaces every control character other than a tab with U+FFFD, in the text and in the label, one for one,
+On the way out, the command replaces every control character other than a tab with U+FFFD, in the text and in the label, one for one,
 as the display does for `rewind show`.
-Spans keep their positions through that, and grep adds its colours last.
+Spans keep their positions through that, and the colours are added last.
 
 `-m N` ends the output with the Nth matching line and the context lines that follow it in its hit,
 short of the next matching line.
-grep applies `-m` itself, reading pages until it has N matching lines.
+The command applies `-m` itself, reading pages until it has N matching lines.
 
 ```
-$ rewind grep -C 1 'sed -n' 01m91f09hb-zjr2fwkz-zgpkt3mt
+$ rewind search -C 1 'sed -n' 01m91f09hb-zjr2fwkz-zgpkt3mt
 01m91f09hb-zjr2fwkz-zgpkt3mt-143-tool_call Bash-  grep -n "def fork_chain" -A 3 bro/trails/lineage.py
 01m91f09hb-zjr2fwkz-zgpkt3mt:143:tool_call Bash:  sed -n 1,20p bro/trails/reading.py
 01m91f09hb-zjr2fwkz-zgpkt3mt-143-tool_call Bash-description: Read the fork chain walk
@@ -500,8 +504,8 @@ $ rewind grep -C 1 'sed -n' 01m91f09hb-zjr2fwkz-zgpkt3mt
 
 ### 7.5 Coverage report and exit status
 
-grep adds up the coverage of the pages it reads (§9.3).
-When that sum has gaps, grep writes one line to stderr after its hits, naming the nonzero counts:
+The command adds up the coverage of the pages it reads (§9.3).
+When that sum has gaps, it writes one line to stderr after its hits, naming the nonzero counts:
 
 ```
 searched 7,603 trails; 412 with text from an older revision; 3 trails (1,208 rows) not yet indexed; 1 trail failed
@@ -512,12 +516,12 @@ A search that stops early, at `-m` or when the pager quits, reports the trails i
 The same line counts the messages that were cut at 50 matching lines (§7.3).
 A trail or a message that a page skipped as too slow to search (§10.7) gets a line of its own, naming its location.
 
-grep exits 0 when it printed at least one matching line,
+The command exits 0 when it printed at least one matching line,
 1 when it printed none,
 and 2 on an error:
 a usage error, an unreachable store, a server that stays too busy to take the search (§10.7), a refused permission, a missing named trail.
 Coverage gaps, failed trails and skipped trails do not change the status.
-`run_cli` turns every `CLIError` into status 1, so grep needs an error path of its own that returns 2.
+`run_cli` turns every `CLIError` into status 1, so the command needs an error path of its own that returns 2.
 
 ## 8. `rewind show` and `rewind list`
 
@@ -543,7 +547,7 @@ lists the trails matching the selectors whose lifetime overlaps the range (§6.3
 `TrailsStore` changes as follows.
 
 - `list_trails` takes `harness`, `bro`, `provider`, `model`, `forked_from`, `start` and `end`, with the semantics of §6.
-- `grep(query, cursor=None, limit=None) -> GrepPage` searches as §7 describes and answers one page (§9.2),
+- `search(query, cursor=None, limit=None) -> SearchPage` searches as §7 describes and answers one page (§9.2),
   with the coverage of the trails that page got through (§9.3).
 - `index_report() -> IndexReport` returns the report of §12.
 - `reindex(trail_id) -> Reindexed` forces a rebuild of both derivations and answers with the outcome of each,
@@ -642,7 +646,7 @@ Whatever its state, a trail is searched through the entries it has.
 |---|---|---|
 | `POST /v2/list` | read | New; the body is `{harness?, bro?, provider?, model?, forked_from?, start?, end?, cursor?, limit?}` and the response one page of headers |
 | `GET /v2/trails` | — | Removed. Its `harness` and `bro` meant exact names: under the same parameters an older server would read a selector as a name, and a newer one a name as a selector |
-| `POST /v2/grep` | read | New; the body is `{query, cursor?, limit?}` and the response one page, or a retryable 503 from a server whose search workers are all busy (§10.7) |
+| `POST /v2/search` | read | New; the body is `{query, cursor?, limit?}` and the response one page, or a retryable 503 from a server whose search workers are all busy (§10.7) |
 | `GET /v2/index` | read | New; the index report |
 | `POST /v2/admin/trails/{id}/rebuild` | administer | New; rebuilds both derivations and answers with both outcomes |
 | `POST /v2/admin/trails/{id}/reindex`, `POST /v2/admin/reindex` | — | Removed; the first rebuilt the index alone |
@@ -783,7 +787,7 @@ the current trail, the trails rebuilt, the rows processed and the rate.
 
 `get_trail` and `get_rows` keep catching a single trail's index up within 15 seconds, under the forward-only rule,
 unless its stamp carries an active failure.
-Message reads and grep never wait on the index,
+Message reads and searches never wait on the index,
 and search entries are never rebuilt during a read.
 
 ### 10.7 Search
@@ -873,10 +877,10 @@ A store opened read-only that holds only an earlier release's `index.json` is re
 which is how the benchmark reads the trial stores it has kept.
 A reader that counts or prices calls refuses a trail whose served index does not cover its extent.
 
-grep compiles the pattern to Python and visits the selected trails in order.
+A search compiles the pattern to Python and visits the selected trails in order.
 The local store reads every header to put its trails in order before a walk begins;
 that scan lies outside the page budget.
-A trail whose search stamp is behind, older or absent is rebuilt when grep reaches it,
+A trail whose search stamp is behind, older or absent is rebuilt when the search reaches it,
 if the store is writable and the stamp carries no active failure (§10.4);
 otherwise it is searched as it stands.
 A rebuild that outlasts the page's budget commits what it has built, and the page ends before that trail;
@@ -939,7 +943,7 @@ Two things about the hosted database are settled before release B deploys.
    A trail whose last rows arrive through an A server in that window stays behind until the reindexer's next scan.
    Once B runs on both tasks, the reindexer rebuilds the indexes and fills the search entries,
    roughly 40 minutes of projection on one worker plus writes,
-   and grep reports coverage gaps until it finishes.
+   and searches report coverage gaps until it finishes.
 3. **Readers.**
    Recorders need nothing:
    the write routes do not change, and a recorder of any release keeps working through A, through B and through a rollback.
@@ -948,7 +952,7 @@ Two things about the hosted database are settled before release B deploys.
    A B reader therefore fails on them against an A server, and a reader older than B fails on its list and reindex routes against B,
    in the overlap and after a rollback alike; neither gets a wrong answer.
    Readers older than B keep working against B where a trail is named, for `rewind show` and `steps`.
-   They lose everything that lists, `rewind list`, `tree` and the old `grep` among it, and cost, export and `trails reindex`;
+   They lose everything that lists, `rewind list`, `tree` and `grep` among it, and cost, export and `trails reindex`;
    updating to release B brings those back.
    A projector distribution and core upgrade together:
    one built for the earlier contract does not load under release B, and the registry names the distribution to upgrade.
@@ -963,9 +967,9 @@ Two things about the hosted database are settled before release B deploys.
    The search tables stay in place, unused, and release B's readers go out of use again.
 5. **Verification.**
    `trails index` reports every trail current;
-   grep is timed with a pattern holding a literal and with one the index cannot narrow;
+   a search is timed with a pattern holding a literal and with one the index cannot narrow;
    the trigram index's size is read off the database;
-   grep's hits are sampled against `rewind show` at their steps.
+   hits are sampled against `rewind show` at their steps.
 
 ## 14. Implementation map
 
@@ -974,18 +978,19 @@ Two things about the hosted database are settled before release B deploys.
 | `bro/trails/projectors.py`, `harnesses/*/trails/…/projector.py` | `messages(step, record)`; `call` in row entries; `response_id` on `llm_call`; `missing_wire`; `fold_revision` and `messages_revision`; a registry that names a projector built for the earlier contract |
 | `bro/trails/pattern.py` (new), `pyproject.toml` | The pattern parser, validation and the two compilers; `regex` as a dependency of core |
 | `bro/trails/search_text.py` (new) | The search text rules, the text revision, the YAML renderer moved out of `display/_yaml.py`, the matcher, hits and clipping |
-| `bro/trails/store.py`, `local.py`, `network.py` | The contract of §9; the selectors and time bounds; the local derivation files and grep |
+| `bro/trails/store.py`, `local.py`, `network.py` | The contract of §9; the selectors and time bounds; the local derivation files and search |
 | `bro/trails/model.py`, `transfer.py` | The header's `search` stamp, and `build` and `failed` on both stamps; `call` in the row entry; exports without either derivation |
-| `bro/trails/server/postgres.py`, `schema/0002_*.sql`, `v2.py` | Storage, creation and the append path, the forward-only rule, builds and their failures, the reindexer, grep, the report and the routes of §9.4 |
-| `bro/trails/rewind.py`, `display/` | grep, list and show options; step labels; a streaming pager, since `bro/base/pager.py` takes only a complete text |
+| `bro/trails/server/postgres.py`, `schema/0002_*.sql`, `v2.py` | Storage, creation and the append path, the forward-only rule, builds and their failures, the reindexer, search, the report and the routes of §9.4 |
+| `bro/trails/rewind.py`, `display/` | `search` in place of `grep`, list and show options; step labels; a streaming pager, since `bro/base/pager.py` takes only a complete text; the `rewind-grep` preset goes |
+| `dev/bros/lead/lead.py`, `bro/llm/cli_tool_test.py` | The lead bro's `rewind list` and `rewind search` tools with their arguments; the tests that take `rewind grep` as their example command |
 | `bro/trails/admin.py`, `cost.py`, `reading.py` | `trails index` and `trails reindex`; cost from row entries; the local projection fallback without a fold |
 | `harnesses/native/harness/bro/launch/resume.py`, `harnesses/claude/harness/bro/claude/trail_recorder.py`, `bro/trails/legacy/pointers.py` | `messages(step, record)` without a fold |
 | `bro/trails/legacy/conversion.py` | The comparison of a converted row with its legacy form (§3.4) |
 | `benchmark/bro/benchmark/trajectory.py`, `retention.py`, `trial_store.py` | Token counts, cost and the number of calls from the credited row entries of a fold that covers the trail; an agent step of a record that is not credited carries no metrics |
 | `oops/cdk/bro/oops/cdk/trails.py` | The database statement that creates `pg_trgm` as the master user, which the service depends on |
-| `oops/trails/server/verify_routes.py`, `image_cases.json`, `verify.sh`, `verify_image.sh` | The image's route cases for `/v2/grep`, `/v2/index` and `/v2/list`; the readiness probes move from `GET /v2/trails` to `/v2/list` |
+| `oops/trails/server/verify_routes.py`, `image_cases.json`, `verify.sh`, `verify_image.sh` | The image's route cases for `/v2/search`, `/v2/index` and `/v2/list`; the readiness probes move from `GET /v2/trails` to `/v2/list` |
 | `bro/reference/trails.md`, `bro/reference/extending.md`, `bro/trails/AGENTS.md` | The record scheme's stamps and messages, the projector contract, the commands, search, and `pg_trgm` in the self-managed setup |
-| `dev/bro/dev/spells/reflect.md` | `rewind list --start` where it names `--since` |
+| `dev/bro/dev/spells/reflect.md` | `rewind list --start` where it names `--since`, and `rewind search` where it names `rewind grep` |
 
 ## 15. Assumptions
 
