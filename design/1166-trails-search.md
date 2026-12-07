@@ -105,7 +105,8 @@ The hosted store on 2026-12-05:
   and takes the trail's stamps as newer.
 - **Build.**
   One derivation of a trail from step 0 under one set of revisions.
-  A stamp carries its build's number, which goes up by one each time a rebuild from step 0 begins.
+  A stamp carries its build's identifier, which no other build of any trail has had;
+  a rebuild from step 0 begins a new build under a new one, and so does a trail created again under the id of a deleted one.
 - **Failure.**
   A stamp's note that its build cannot go past `through`:
   the step and the error, and for a missing decoder the wire (§10.4).
@@ -397,7 +398,7 @@ with neither bound given it is searched like any other.
 ```
 rewind grep [options] PATTERN [TRAIL…]
   -i, --ignore-case
-  -A N, -B N, -C N        context lines within the message (-A and -B take precedence over -C)
+  -A N, -B N, -C N        context lines within the message, at most 20 (-A and -B take precedence over -C)
   -m N, --max-count N     stop after N matching lines in total
   --chain                 include each named trail's fork ancestors
   --harness SEL --bro SEL --provider SEL --model SEL
@@ -459,8 +460,11 @@ Take the text of three lines `ab`, an empty line, and `cd`.
 
 A **hit** is one contiguous group of matching and context lines from one entry,
 so an entry with distant matches yields several hits.
-An entry yields at most 200 lines in all.
-One that holds more is cut after the 200th, and its last hit says so with `truncated`.
+An entry shows at most 50 matching lines.
+Its hits end with the 50th and the context lines that follow it, short of the next matching line,
+and the last of them then says so with `truncated`.
+Context is asked for in at most 20 lines either way; more is a usage error.
+A hit therefore always holds the matching lines it was made for, and no entry returns more than 2,050 lines.
 
 A line longer than 400 characters is shown through a window of 400.
 For a matching line the window opens 200 characters before its first match,
@@ -505,7 +509,7 @@ searched 7,603 trails; 412 with text from an older revision; 3 trails (1,208 row
 
 "Not yet indexed" counts the behind and absent trails, and the rows their search entries do not cover.
 A search that stops early, at `-m` or when the pager quits, reports the trails it got through and the gaps among those.
-The same line counts the messages that were cut at 200 lines (§7.3).
+The same line counts the messages that were cut at 50 matching lines (§7.3).
 A trail or a message that a page skipped as too slow to search (§10.7) gets a line of its own, naming its location.
 
 grep exits 0 when it printed at least one matching line,
@@ -545,7 +549,9 @@ lists the trails matching the selectors whose lifetime overlaps the range (§6.3
 - `reindex(trail_id) -> Reindexed` forces a rebuild of both derivations and answers with the outcome of each,
   `{trail_id, index, search}`:
   each member is the derivation's stamp after the attempt, which is current when the rebuild went through and carries `failed` when it did not.
-  A derivation under a newer stamp is left alone, and its outcome is that stamp with `refused: true`.
+  A derivation under a newer stamp is left alone, and its outcome is that stamp with `refused: true`;
+  that includes a trail whose format the process has no projector for but which carries stamps.
+  With neither a projector nor a stamp, `reindex` raises `NoProjector`, as it does today.
   `reindex_stale` is gone.
 - The served header gains `search`, the search stamp or null.
   Either stamp carries `by`, `through` and `build`,
@@ -572,27 +578,30 @@ A query and a page:
 ```
 
 A line shown through a window (§7.3) also carries `clipped_start` and `clipped_end`,
-and the last hit of an entry cut at 200 lines carries `truncated`.
+and the last hit of an entry cut at 50 matching lines carries `truncated`.
 
 ### 9.2 Pages
 
-A search is a walk over the selected entries in the order of §7.2, and a page is one stretch of that walk.
-A page ends after the first entry at which one of these holds:
+A search is a walk over the trails in the order of §7.2 and, within each trail the selectors pass, over its entries.
+A page is one stretch of that walk.
+It ends after the first entry at which one of these holds:
 it has returned the hits of `limit` entries, 100 by default and 500 at most;
-its lines add up to 1 M characters;
+its lines have passed 1 M characters;
 or it has spent its time budget of 5 seconds, which covers its statements, the matching and the building of the reply.
-It also ends where the walk does.
-A page never ends inside an entry, and only the search of a single trail can overrun the budget (§10.7).
-So a page can be empty and still carry a `next` cursor, meaning the search continues;
+It also ends where the walk does, and on its budget between trails.
+A page never ends inside an entry, so the character threshold can be exceeded by the lines of one entry,
+and only the search of a single trail can overrun the budget (§10.7).
+A page can be empty and still carry a `next` cursor, meaning the search continues;
 `next` is null only at the end of the walk.
 
 The cursor is opaque to the client.
-It names the entry after which the walk goes on,
-and carries what the walk needs to go on from there on any server:
-the size its batches have reached, and the build of the trail it stopped inside (§9.3).
+It names the place the walk goes on from:
+a trail, whether the selectors passed it or not, and within a selected trail the entry after which to go on.
+It also carries what the walk needs to go on from there on any server:
+the size its batches have reached, and for the trail it stopped inside, the build and the state it had when the walk entered it (§9.3).
 A walk resumed from it returns no entry twice.
 
-Every page carries `reached`, the start time of the last trail it got through, or null if it got through none,
+Every page carries `reached`, the start time of the last trail the walk has passed, selected or not, or null before it has passed one,
 and `skipped`, the locations this stretch gave up on as too slow to search (§10.7):
 a trail, or one message of a trail.
 No page says how many trails lie ahead:
@@ -605,19 +614,20 @@ A page's coverage counts the trails whose search that page completed,
 each once, by the state of its search derivation against the answering store's revisions.
 The pages of a search add up to the coverage of everything it searched.
 
-The state is that of the build the walk read.
-The walk notes a trail's build number when it enters the trail and compares it when it leaves.
-If a rebuild from step 0 began in between, what the walk returned before the switch came from the earlier build,
-and the trail counts as older, whatever the new build has reached.
-Rows indexed while the walk was inside the trail lie ahead of it and are searched like the rest,
-so there the state at leaving holds.
+A trail counts by what the walk actually read.
+When it enters a trail, the walk notes the trail's build and whether the trail is older at that moment:
+an older stamp, or a rebuild with entries of the earlier build still beyond its prefix.
+It counts the trail as older if it was older at entering, or if its build is another one at leaving,
+since in both cases some of what the walk read came from an earlier build, whatever the stamp says by then.
+Otherwise the state at leaving holds:
+rows indexed while the walk was inside the trail lie ahead of it and are searched like the rest.
 A trail the local store rebuilt before searching it (§11) counts as what the rebuild made of it.
 
 | Count | Trails |
 |---|---|
 | `failed` | The build has failed and the failure is active (§10.4); or named with `--chain` and its chain broken (§7.1) |
 | `current` | Stamp current; or stamp newer and covering the trail's extent |
-| `older` | Stamp older; under rebuild with entries of an earlier build left beyond the rebuilt prefix (§10.4); or rebuilt from step 0 while the walk was inside |
+| `older` | Stamp older; or under rebuild with entries of an earlier build left beyond the rebuilt prefix (§10.4) |
 | `behind` | Stamp of the store's revisions or of newer ones, short of the extent, with no entries of an earlier build left |
 | `absent` | No stamp |
 
@@ -640,9 +650,10 @@ Whatever its state, a trail is searched through the entries it has.
 `NetworkStore` implements the contract over these routes.
 It retries a search page refused with that 503, at growing delays, and fails after 30 seconds of refusals.
 
-Every operation whose meaning changes has a route of its own.
-A reader and a server of different releases therefore meet on a route one of them lacks and fail there,
+Listing, searching and the forced rebuild each have a route of their own.
+On these, a reader and a server of different releases meet on a route one of them lacks and fail there,
 instead of answering each other wrongly.
+The header, row and message routes keep their paths; §13 says what an older reader finds on them.
 
 ## 10. Keeping derived data current in the PostgreSQL store
 
@@ -660,6 +671,11 @@ A new schema revision with floor 1, so that servers on revision 1 keep running a
 - the columns `build` and `failed` on `trail_index`, for the index stamp;
 - one row of reindexer progress.
 
+`build` takes its default from a sequence the revision creates, and `failed` defaults to null.
+Each existing index stamp therefore gets a build of its own when the revision applies,
+and so does every stamp a release A server writes afterwards, which does not name the new columns:
+A inserts a fresh row for each rebuild, so its rebuilds are new builds here too.
+
 `tool_name`, `call_id` and `event` are stored as the bytes of their UTF-8 text, as the header's `harness` and `bro` are.
 A recorded name can hold U+0000, which a `text` column refuses,
 and a call id can be longer than an index key may be, which is why the index is on its digest.
@@ -670,8 +686,8 @@ and rebuilding a trail's index leaves its search entries alone.
 
 ### 10.2 Creation and append
 
-Creating a trail, by a start or by the begin of an import, writes both stamps at `through` 0 and build 1
-under the creating process's revisions, where the process has the projector.
+Creating a trail, by a start or by the begin of an import, writes both stamps at `through` 0, each under a new build,
+with the creating process's revisions, where the process has the projector.
 A replacing import deletes the trail first, so it begins the same way.
 A trail that a release A server creates has an index stamp of A's revision and no search stamp;
 the reindexer builds both (§10.5).
@@ -702,7 +718,7 @@ The rule belongs to the derivations rather than to PostgreSQL, and the local sto
 
 A rebuild from step 0 begins a new build.
 Its first transaction, under the trail's lock, replaces the stamp:
-the store's revisions, `through` 0, the next build number, and no failure.
+the store's revisions, `through` 0, a new build identifier, and no failure.
 For the index it also drops the trail's row entries,
 while the search entries of the earlier build stay searchable until replaced.
 Coverage counts such a trail as older rather than behind while entries of the earlier build remain.
@@ -733,8 +749,9 @@ a stamp of newer revisions is the newer release's to handle, failure included.
 
 A record marked `missing_wire` (§3.1) fails the search build at its step, and the failure names the wire.
 That failure is active only for a process that lacks the wire's decoder.
-One that has it takes the stamp as behind, continues the build from `through`,
-and clears the failure with the chunk that gets past the record.
+One that has it and whose revisions equal the stamp's takes the stamp as behind, continues the build from `through`,
+and clears the failure with the chunk that gets past the record;
+under other revisions the forward-only rule decides, as for any stamp.
 
 ### 10.5 Reindexer
 
@@ -771,15 +788,16 @@ and search entries are never rebuilt during a read.
 
 ### 10.7 Search
 
-A page (§9.2) is built by walking the selected trails a batch at a time.
-The trails of a batch are the next ones in order whose headers pass the selectors (§6.1).
+A page (§9.2) is built by walking the trails a batch at a time.
+Headers are read in order, a bounded number at a time, and the trails of a batch are the next ones that pass the selectors (§6.1).
+A page whose budget ends before it has found one stops with a cursor past the headers it rejected.
 Each batch is one statement restricted to the batch's trails.
 It returns, in order and a bounded number at a time, the keys of the next entries whose text matches,
 with their types, names and call ids.
 The page resolves tool names (§4.3) and applies `--tool` in the same Python code as the selectors,
 then reads the texts of the entries it keeps, a few at a time,
 and the Python matcher turns each into hits (§7.3).
-A page therefore holds little more text than it returns.
+A page therefore holds the text of the entries it is matching and little more than it returns.
 One statement over the whole store would not do.
 A statement that runs out of time is cancelled without returning what it had found,
 and a pattern the trigram index cannot narrow makes it read every selected text.
@@ -793,7 +811,7 @@ A trail whose statement is cancelled even then is skipped and named in the page'
 A page that has keys in hand works through at least the first of those entries, whatever is left of its budget.
 The cursor carries the batch size the walk has reached,
 so a page that follows a slow or cancelled batch retries it with half the trails, on whichever server it lands.
-Every page therefore gets past an entry, gets through a trail, or halves the batch,
+Every page therefore gets past an entry, gets through a trail, passes headers the selectors reject, or halves the batch,
 and the walk cannot stand still.
 
 Matching is bounded like the statements.
@@ -818,7 +836,7 @@ The local store keeps both derivations in files of their own in the trail's dire
 - `fold.json`, the index: its stamp, the trail index and the row entries, replaced whole as `index.json` was;
 - `search.json`, the commit point of the search derivation:
   its stamp, and the name and committed byte length of the entries file;
-- the entries file, `search-<build>.jsonl`, one search entry per line.
+- the entries file, `search-<build>.jsonl`, one search entry per line, named for its build's identifier.
 
 A release older than B rewrites `index.json` at its own revision whenever it reads a trail,
 and nothing can stop it in a directory it shares.
@@ -838,21 +856,26 @@ Its first commit switches `search.json` to that file, and the previous file is r
 The local store keeps no entries of an earlier build searchable:
 a trail under rebuild is searched through its rebuilt prefix and counts as behind.
 
-A reader takes `search.json` before the header, as it takes the index,
-so the extent it then reads is never short of the stamp's `through`.
-It opens the entries file that `search.json` names and keeps it open for as long as it reads.
-If the file is gone, a new build has switched in between.
-The reader then takes `search.json` again and opens the file it names now,
-which exists, because a file is removed only once the `search.json` in place no longer names it.
-A concurrent rebuild costs a reader a second look and never the search.
+A reader pins one snapshot of a trail in a loop.
+It takes `search.json`, opens the entries file that names, and only then takes the header,
+so the extent it reads is never short of the stamp's `through`,
+and it keeps the entries file open for as long as it reads.
+If the open finds no such file, the reader takes `search.json` again.
+When that names another file, a new build has switched in, and the reader starts over from it, header included,
+as often as builds keep switching.
+When it still names the missing file, the store is damaged and the read fails.
+A concurrent rebuild thus costs a reader another look and never the search.
 
 A read of one trail in a store the process cannot write folds the rows in memory
-when the stored index is absent, older or behind, and serves the entries of that fold.
+when the stored index is absent, older or behind and carries no active failure,
+and serves the entries of that fold.
 A store opened read-only that holds only an earlier release's `index.json` is read that way,
 which is how the benchmark reads the trial stores it has kept.
 A reader that counts or prices calls refuses a trail whose served index does not cover its extent.
 
 grep compiles the pattern to Python and visits the selected trails in order.
+The local store reads every header to put its trails in order before a walk begins;
+that scan lies outside the page budget.
 A trail whose search stamp is behind, older or absent is rebuilt when grep reaches it,
 if the store is writable and the stamp carries no active failure (§10.4);
 otherwise it is searched as it stands.
