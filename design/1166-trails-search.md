@@ -953,7 +953,7 @@ Two things about the hosted database are settled before release B deploys.
    in the overlap and after a rollback alike; neither gets a wrong answer.
    Readers older than B keep working against B where a trail is named, for `rewind show` and `steps`.
    They lose everything that lists, `rewind list`, `tree` and `grep` among it, and cost, export and `trails reindex`;
-   updating to release B brings those back.
+   updating to release B brings those back, with `rewind search` where `rewind grep` was.
    A projector distribution and core upgrade together:
    one built for the earlier contract does not load under release B, and the registry names the distribution to upgrade.
 4. **Rollback.**
@@ -982,7 +982,7 @@ Two things about the hosted database are settled before release B deploys.
 | `bro/trails/model.py`, `transfer.py` | The header's `search` stamp, and `build` and `failed` on both stamps; `call` in the row entry; exports without either derivation |
 | `bro/trails/server/postgres.py`, `schema/0002_*.sql`, `v2.py` | Storage, creation and the append path, the forward-only rule, builds and their failures, the reindexer, search, the report and the routes of §9.4 |
 | `bro/trails/rewind.py`, `display/` | `search` in place of `grep`, list and show options; step labels; a streaming pager, since `bro/base/pager.py` takes only a complete text; the `rewind-grep` preset goes |
-| `dev/bros/lead/lead.py`, `bro/llm/cli_tool_test.py` | The lead bro's `rewind list` and `rewind search` tools with their arguments; the tests that take `rewind grep` as their example command |
+| `dev/bros/lead/lead.py`, `bro/roster_test.py`, `bro/llm/cli_tool_test.py` | The lead bro's `rewind list` and `rewind search` tools with their arguments, and the roster test that expects them; the tests that take `rewind grep` as their example command |
 | `bro/trails/admin.py`, `cost.py`, `reading.py` | `trails index` and `trails reindex`; cost from row entries; the local projection fallback without a fold |
 | `harnesses/native/harness/bro/launch/resume.py`, `harnesses/claude/harness/bro/claude/trail_recorder.py`, `bro/trails/legacy/pointers.py` | `messages(step, record)` without a fold |
 | `bro/trails/legacy/conversion.py` | The comparison of a converted row with its legacy form (§3.4) |
