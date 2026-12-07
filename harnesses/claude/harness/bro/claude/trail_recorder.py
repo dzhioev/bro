@@ -66,7 +66,7 @@ from bro.launch.hold import HOLD_VARIABLE
 from bro.monitor import SESSION_DIR_ENV, health, session_dir, trail_pointer
 from bro.summon import summoned_by_from_env
 from bro.trails.model import Declared, Edge
-from bro.trails.projectors import Message, empty_fold, parse_record
+from bro.trails.projectors import Message, parse_record
 from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
 from bro.trails.record.session import ManagedSession, managed_session
 from bro.trails.record.settling import (
@@ -432,7 +432,6 @@ class _StretchRecorder:
     self._pending = pending
     self._position = position
     self._raised: Optional[str] = None
-    self._fold = empty_fold()
     self._batches: deque[AppendBatch] = deque()
 
   @property
@@ -484,8 +483,7 @@ class _StretchRecorder:
 
   def _messages(self, records: list[str], offset: int) -> Iterator[Message]:
     for step, record in enumerate(records, offset):
-      self._fold, entry = CLAUDE_PROJECTOR.fold(self._fold, step, record)
-      yield from CLAUDE_PROJECTOR.messages(step, record, entry)
+      yield from CLAUDE_PROJECTOR.messages(step, record)
 
   def is_quiet(self) -> bool:
     """True when the transcript has not been written since the last read."""

@@ -200,7 +200,7 @@ class MessageAdapter:
       if message_type == 'llm_call':
         return LLMCall(
           model=_require_string(message.get('model'), 'llm_call model', nonempty=True),
-          usage=message.get('usage'),
+          usage=None,
           **common,
         )
       if message_type == 'tool_call':

@@ -72,7 +72,7 @@ def test_unreadable_claude_record_does_not_enter_the_fold(record):
   folded, entry = CLAUDE_PROJECTOR.fold(index, 0, record)
   assert folded == index == empty_fold()
   assert entry == {'ts': None, 'kind': None}
-  assert CLAUDE_PROJECTOR.messages(0, record, entry) == [
+  assert CLAUDE_PROJECTOR.messages(0, record) == [
     {'type': 'harness_event', 'source': {'step': 0, 'index': 0}, 'ts': None, 'raw': record}
   ]
 
@@ -111,21 +111,44 @@ def test_claude_bills_only_against_last_billed_id_even_across_other_lines():
     before = json.dumps(previous)
     index, entry = CLAUDE_PROJECTOR.fold(previous, step, record)
     assert json.dumps(previous) == before
-    messages = CLAUDE_PROJECTOR.messages(step, record, entry)
-    seen.append(('usage' in entry, [event['type'] for event in messages]))
+    messages = CLAUDE_PROJECTOR.messages(step, record)
+    seen.append(('call' in entry, [event['type'] for event in messages]))
   assert seen == [
     (True, ['llm_call', 'reasoning']),
     (False, ['harness_event']),
-    (False, ['tool_call']),
+    (False, ['llm_call', 'tool_call']),
     (False, ['harness_event']),
     (False, ['error']),
     (True, ['llm_call', 'assistant']),
-    (False, ['assistant']),
+    (False, ['llm_call', 'assistant']),
     (True, ['llm_call', 'assistant']),
     (True, ['llm_call', 'assistant']),
   ]
   assert index['usage'] == {'recorded-model': {'input_tokens': 44, 'cache': {'hit': 28}}}
   assert index.get('state') == {'last_billed': 'first'}
+
+
+def test_each_response_record_projects_a_call_but_only_the_first_is_credited():
+  records = [
+    _assistant('same-response', content=[{'type': 'thinking', 'thinking': 'Think.'}]),
+    _assistant('same-response'),
+  ]
+  fold = empty_fold()
+  credits = []
+  for step, record in enumerate(records):
+    calls = [
+      event for event in CLAUDE_PROJECTOR.messages(step, record) if event['type'] == 'llm_call'
+    ]
+    [call] = calls
+    assert call.get('response_id') == 'same-response'
+    assert call['source']['step'] == step
+    assert 'usage' not in call
+    fold, entry = CLAUDE_PROJECTOR.fold(fold, step, record)
+    if 'call' in entry:
+      credits.append((step, entry['call']))
+  assert credits == [
+    (0, {'model': 'recorded-model', 'usage': json.loads(records[0])['message']['usage']})
+  ]
 
 
 def test_claude_owner_is_the_declared_workspace_not_the_persona():
@@ -148,7 +171,7 @@ def test_utf8_record_with_an_escaped_lone_surrogate_remains_raw():
   folded, entry = CLAUDE_PROJECTOR.fold(index, 0, record)
   assert folded == index
   assert entry == {'ts': None, 'kind': None}
-  [event] = CLAUDE_PROJECTOR.messages(0, record, entry)
+  [event] = CLAUDE_PROJECTOR.messages(0, record)
   assert event['type'] == 'harness_event'
   assert event.get('raw') == record
   canonical_json_bytes((folded, entry, event))

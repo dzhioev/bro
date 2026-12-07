@@ -7,12 +7,12 @@ from bro.trails.projectors import (
   Message,
   Projector,
   add_usage,
+  call_from_response,
   count_kind,
-  decode_response,
-  llm_messages,
   message,
   parse_record,
   raw_message,
+  response_messages,
   serializable_messages,
 )
 
@@ -64,11 +64,12 @@ def _fold(index: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
     if isinstance(usage, dict) and model != '<synthetic>':
       last_billed = index.get('state', {}).get('last_billed')
       if not isinstance(message_id, str) or message_id != last_billed:
-        updated = add_usage(index, model if isinstance(model, str) else 'unknown', usage)
+        call = call_from_response(response)
+        updated = add_usage(index, call['model'], call['usage'])
         if updated is None:
           return index, {'ts': None, 'kind': None}
         index = updated
-        entry['usage'] = usage
+        entry['call'] = call
         if isinstance(message_id, str):
           index = {**index, 'state': {'last_billed': message_id}}
   if kind == 'ai-title' and 'subject' not in index and line.get('aiTitle'):
@@ -76,16 +77,13 @@ def _fold(index: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
   return count_kind(index, kind, turn=turn), entry
 
 
-def _assistant_messages(step: int, entry: RowEntry, record: str, line: dict) -> list[Message]:
+def _assistant_messages(step: int, timestamp: str | None, record: str, line: dict) -> list[Message]:
   response = line['message']
   if line.get('isApiErrorMessage') is True:
-    return [message(step, entry, 'error', content=response.get('content'))]
+    return [message(step, timestamp, 'error', content=response.get('content'))]
   if not isinstance(response.get('usage'), dict) or response.get('model') == '<synthetic>':
-    return raw_message(step, record, entry)
-  decoded = decode_response('messages', response)
-  if decoded is None:
-    return raw_message(step, record, entry)
-  return llm_messages(step, entry, decoded, usage=entry.get('usage'))
+    return raw_message(step, record, timestamp)
+  return response_messages(step, record, timestamp, 'messages', response)
 
 
 def _origin_kind(value: Any) -> str | None:
@@ -93,13 +91,13 @@ def _origin_kind(value: Any) -> str | None:
   return kind if isinstance(kind, str) else None
 
 
-def _user_messages(step: int, entry: RowEntry, line: dict) -> list[Message]:
+def _user_messages(step: int, timestamp: str | None, line: dict) -> list[Message]:
   content = line['message'].get('content')
   if _tool_results_only(content):
     return [
       message(
         step,
-        entry,
+        timestamp,
         'tool_result',
         index,
         call_id=block.get('tool_use_id'),
@@ -109,11 +107,11 @@ def _user_messages(step: int, entry: RowEntry, line: dict) -> list[Message]:
       for index, block in enumerate(content)
     ]
   if _origin_kind(line.get('origin')) == _TASK_NOTIFICATION:
-    return [message(step, entry, 'notification', content=content, event=_TASK_NOTIFICATION)]
+    return [message(step, timestamp, 'notification', content=content, event=_TASK_NOTIFICATION)]
   return [
     message(
       step,
-      entry,
+      timestamp,
       'user_input',
       content=content,
       isMeta=line.get('isMeta', False),
@@ -123,22 +121,22 @@ def _user_messages(step: int, entry: RowEntry, line: dict) -> list[Message]:
   ]
 
 
-def _attachment_message(step: int, entry: RowEntry, line: dict) -> Message:
+def _attachment_message(step: int, timestamp: str | None, line: dict) -> Message:
   attachment = line['attachment']
   kind = attachment['type']
   if kind != 'queued_command':
     payload = {key: value for key, value in attachment.items() if key != 'type'}
-    return message(step, entry, 'notification', content=payload, event=kind)
+    return message(step, timestamp, 'notification', content=payload, event=kind)
   origin = _origin_kind(attachment.get('origin'))
   if origin == _TASK_NOTIFICATION or (
     origin is None and attachment.get('commandMode') == _TASK_NOTIFICATION
   ):
     return message(
-      step, entry, 'notification', content=attachment.get('prompt'), event=_TASK_NOTIFICATION
+      step, timestamp, 'notification', content=attachment.get('prompt'), event=_TASK_NOTIFICATION
     )
   return message(
     step,
-    entry,
+    timestamp,
     'user_input',
     content=attachment.get('prompt'),
     isMeta=attachment.get('isMeta') is True,
@@ -148,17 +146,18 @@ def _attachment_message(step: int, entry: RowEntry, line: dict) -> Message:
 
 
 @serializable_messages
-def _messages(step: int, record: str, entry: RowEntry) -> list[Message]:
+def _messages(step: int, record: str) -> list[Message]:
   line = _parse(record)
-  if line is not None and entry['kind'] is not None:
-    kind = line['type']
-    if kind == 'assistant':
-      return _assistant_messages(step, entry, record, line)
-    if kind == 'user':
-      return _user_messages(step, entry, line)
-    if kind == 'attachment':
-      return [_attachment_message(step, entry, line)]
-  return raw_message(step, record, entry)
+  if line is None:
+    return raw_message(step, record)
+  kind, timestamp = line['type'], line.get('timestamp')
+  if kind == 'assistant':
+    return _assistant_messages(step, timestamp, record, line)
+  if kind == 'user':
+    return _user_messages(step, timestamp, line)
+  if kind == 'attachment':
+    return [_attachment_message(step, timestamp, line)]
+  return raw_message(step, record, timestamp)
 
 
 def _owner(header: Declared) -> str | None:
@@ -168,7 +167,8 @@ def _owner(header: Declared) -> str | None:
 
 CLAUDE_PROJECTOR = Projector(
   format='claude',
-  revision=1,
+  fold_revision=2,
+  messages_revision=1,
   versions=frozenset({1}),
   fold=_fold,
   messages=_messages,

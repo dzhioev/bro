@@ -32,7 +32,7 @@ from bro.benchmark.harbor_agent import (
   run_timeout,
   scoped_store,
 )
-from bro.benchmark.trial_store_test_helper import record_trial
+from bro.benchmark.trial_store_test_helper import keep_earlier_index, record_trial
 from bro.trails.local import LocalStore
 from ride.workspace.spawn import PROCESS_TERM_GRACE
 
@@ -429,6 +429,21 @@ def test_the_whole_prompt_is_reported_as_input(tmp_path):
   assert context.cost_usd is None
 
 
+def test_trial_token_totals_refold_an_earlier_store_without_writing(tmp_path):
+  _record_trail(tmp_path, [{'input_tokens': 5, 'output_tokens': 1}])
+  [rows] = (tmp_path / AGENT_STORE_DIRECTORY).rglob('rows.jsonl')
+  keep_earlier_index(rows.parent)
+  old_index = rows.with_name('index.json').read_bytes()
+  context = AgentContext()
+
+  agent(tmp_path, bro='terminal').populate_context_post_run(context)
+
+  assert context.n_input_tokens == 5
+  assert context.n_output_tokens == 1
+  assert rows.with_name('index.json').read_bytes() == old_index
+  assert not rows.with_name('fold.json').exists()
+
+
 def test_a_run_that_recorded_no_trail_reports_nothing(tmp_path):
   context = AgentContext()
 
@@ -438,17 +453,21 @@ def test_a_run_that_recorded_no_trail_reports_nothing(tmp_path):
 
 
 @pytest.mark.parametrize('saved_index', [False, True])
-def test_an_unreadable_store_does_not_cost_the_trial_its_grade(tmp_path, saved_index):
+def test_unreadable_records_supply_tokens_only_with_a_saved_fold(tmp_path, saved_index):
   _record_trail(tmp_path, [{'input_tokens': 5, 'output_tokens': 1}])
   [rows] = (tmp_path / AGENT_STORE_DIRECTORY).rglob('rows.jsonl')
   if not saved_index:
-    rows.with_name('index.json').unlink()
+    rows.with_name('fold.json').unlink()
   rows.write_text('{ truncated')
   context = AgentContext()
 
   agent(tmp_path, bro='terminal').populate_context_post_run(context)
 
-  assert context.is_empty()
+  if saved_index:
+    assert context.n_input_tokens == 5
+    assert context.n_output_tokens == 1
+  else:
+    assert context.is_empty()
 
 
 async def test_the_install_uploads_both_trees_and_proves_the_bro(monkeypatch, tmp_path, store):

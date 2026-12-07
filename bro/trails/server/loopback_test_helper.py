@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -110,16 +110,9 @@ def serve_store(store: TrailsStore, *, legacy: LegacyLocalStore | None = None) -
 @dataclass
 class NetworkFactory:
   backing: Callable[[str], TrailsStore]
-  after_refresh: Callable[[TrailsStore, Callable[[], None]], None]
   cleanup: ExitStack
-  _stores: dict[TrailsStore, TrailsStore] = field(default_factory=dict, init=False)
 
   def __call__(self, name: str) -> TrailsStore:
     store = self.backing(name)
     url = self.cleanup.enter_context(serve_store(store))
-    client = NetworkStore(url, ALL_PERMISSIONS)
-    self._stores[client] = store
-    return client
-
-  def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None:
-    self.after_refresh(self._stores[store], callback)
+    return NetworkStore(url, ALL_PERMISSIONS)

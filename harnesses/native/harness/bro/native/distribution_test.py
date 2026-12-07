@@ -403,7 +403,7 @@ def test_native_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
 import importlib.metadata
 import json
 import sys
-from bro.trails.projectors import empty_fold, registry
+from bro.trails.projectors import registry
 entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_projectors') if entry.name == 'bro')
 assert entry.dist.name == 'bro-native-trails'
 record = json.dumps({
@@ -413,8 +413,7 @@ record = json.dumps({
   ]}},
 })
 projector = registry.require('bro')
-_, row = projector.fold(empty_fold(), 3, record)
-events = projector.messages(3, record, row)
+events = projector.messages(3, record)
 assert [event['type'] for event in events] == ['llm_call', 'assistant']
 assert events[1]['content'] == 'recorded reply'
 assert events[1]['terminal'] is True
@@ -509,7 +508,7 @@ def test_claude_trail_format_wheel_projects_without_a_harness_or_sdk(wheels, tmp
 import importlib.metadata
 import json
 import sys
-from bro.trails.projectors import empty_fold, registry
+from bro.trails.projectors import registry
 entry = next(entry for entry in importlib.metadata.entry_points(group='bro.trail_projectors') if entry.name == 'claude')
 assert entry.dist.name == 'bro-claude-trails'
 record = {'type': 'assistant', 'message': {'model': 'model', 'content': [
@@ -517,8 +516,7 @@ record = {'type': 'assistant', 'message': {'model': 'model', 'content': [
 ], 'usage': {'input_tokens': 5, 'output_tokens': 2}}}
 record = json.dumps(record)
 projector = registry.require('claude')
-_, row = projector.fold(empty_fold(), 3, record)
-events = projector.messages(3, record, row)
+events = projector.messages(3, record)
 assert [event['type'] for event in events] == ['llm_call', 'assistant']
 assert events[1]['content'] == 'recorded reply'
 assert events[1]['terminal'] is True

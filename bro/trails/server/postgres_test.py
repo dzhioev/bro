@@ -54,22 +54,11 @@ class PostgresFactory:
   cluster: PostgresCluster
   projection: Projection
   clock: Clock
-  patch: pytest.MonkeyPatch
   cleanup: ExitStack
 
   def __call__(self, name: str) -> TrailsStore:
     connection = self.cleanup.enter_context(self.cluster.database())
     return PostgresStore(connection, workers=2, projector_for=self.projection.get, clock=self.clock)
-
-  def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None:
-    assert isinstance(store, PostgresStore)
-    refresh = store._refresh_index
-
-    def after(trail_id: str, deadline: float) -> None:
-      refresh(trail_id, deadline)
-      callback()
-
-    self.patch.setattr(store, '_refresh_index', after)
 
 
 @pytest.fixture
@@ -77,10 +66,9 @@ def postgres_factory(
   postgres_cluster: PostgresCluster,
   projection: Projection,
   clock: Clock,
-  monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[StoreFactory]:
   with ExitStack() as cleanup:
-    yield PostgresFactory(postgres_cluster, projection, clock, monkeypatch, cleanup)
+    yield PostgresFactory(postgres_cluster, projection, clock, cleanup)
 
 
 @pytest.fixture(params=['postgres', 'network-postgres'])
@@ -91,11 +79,11 @@ def stores(
     if request.param == 'postgres':
       yield postgres_factory
     else:
-      yield NetworkFactory(postgres_factory, postgres_factory.after_index_refresh, cleanup)
+      yield NetworkFactory(postgres_factory, cleanup)
 
 
 class TestPostgresContract(StoreContract):
-  stamped_without_projector_errors = (TransientUnavailable, InvalidRequest)
+  pass
 
 
 _LOCAL_KINDS = ('local', 'network-local')
@@ -115,19 +103,16 @@ def test_transfer_between_stores(
   tmp_path: Path,
   projection: Projection,
   clock: Clock,
-  monkeypatch: pytest.MonkeyPatch,
   source: str,
   destination: str,
 ) -> None:
-  local = LocalFactory(tmp_path, projection, clock, monkeypatch)
+  local = LocalFactory(tmp_path, projection, clock)
   with ExitStack() as cleanup:
     factories: dict[str, StoreFactory] = {
       'local': local,
-      'network-local': NetworkFactory(local, local.after_index_refresh, cleanup),
+      'network-local': NetworkFactory(local, cleanup),
       'postgres': postgres_factory,
-      'network-postgres': NetworkFactory(
-        postgres_factory, postgres_factory.after_index_refresh, cleanup
-      ),
+      'network-postgres': NetworkFactory(postgres_factory, cleanup),
     }
     transfer_between(factories[source], factories[destination], tmp_path)
 
@@ -409,8 +394,8 @@ def test_export_snapshot_survives_replacement(postgres_database: dict[str, str])
 
 
 def test_newer_index_survives_older_store_operations(postgres_database: dict[str, str]) -> None:
-  older = Projection(revision=9)
-  newer = Projection(revision=10)
+  older = Projection(fold_revision=9)
+  newer = Projection(fold_revision=10)
   with (
     PostgresStore(postgres_database, workers=1, projector_for=newer.get) as writer,
     PostgresStore(postgres_database, workers=1, projector_for=older.get) as store,
@@ -436,8 +421,7 @@ def test_newer_index_survives_older_store_operations(postgres_database: dict[str
     assert store.reindex_stale() == []
 
     with serve_store(store) as url, NetworkStore(url, ALL_PERMISSIONS) as client:
-      with pytest.raises(TransientUnavailable, match=f'503.*{stamp["by"]}'):
-        client.get_messages(trail_id, limit=1)
+      assert client.get_messages(trail_id, limit=1)['messages'][0].get('content') == 'first'
       assert store.list_trails()['trails'][0]['index'] == stamp
       assert store.get_rows(trail_id)['rows'] == [first, second]
 
@@ -445,8 +429,8 @@ def test_newer_index_survives_older_store_operations(postgres_database: dict[str
 def test_lazy_refresh_rechecks_stamp_after_another_server_reindexes(
   postgres_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  older = Projection(revision=1)
-  newer = Projection(revision=2)
+  older = Projection(fold_revision=1)
+  newer = Projection(fold_revision=2)
   with (
     PostgresStore(postgres_database, workers=1, projector_for=older.get) as store,
     PostgresStore(postgres_database, workers=1, projector_for=newer.get) as writer,
@@ -466,12 +450,10 @@ def test_lazy_refresh_rechecks_stamp_after_another_server_reindexes(
     assert rebuilt_stamps == [stamp]
 
 
-@pytest.mark.parametrize('messages', [False, True])
 def test_stalled_projector_does_not_hold_read_or_trail_lock(
   postgres_database: dict[str, str],
   projection: Projection,
   monkeypatch: pytest.MonkeyPatch,
-  messages: bool,
 ) -> None:
   entered = Event()
   release = Event()
@@ -489,20 +471,14 @@ def test_stalled_projector_does_not_hold_read_or_trail_lock(
     trail_id = store.start_trail(start_request())['id']
     store.append_records(trail_id, 0, ['first'])
     stamp = store.get_trail(trail_id)['index']
-    projection.revision += 1
+    projection.fold_revision += 1
     with ThreadPoolExecutor(1) as executor, ExitStack() as signals, monkeypatch.context() as patch:
       signals.callback(release.set)
       patch.setattr(postgres, '_INDEX_TIMEOUT_SECONDS', 1.0)
       patch.setattr(projection, 'fold', stall)
-      if messages:
 
-        def read() -> None:
-          with pytest.raises(TransientUnavailable, match='trails reindex'):
-            store.get_messages(trail_id)
-      else:
-
-        def read() -> None:
-          assert store.get_trail(trail_id)['index'] == stamp
+      def read() -> None:
+        assert store.get_trail(trail_id)['index'] == stamp
 
       pending = executor.submit(read)
       assert entered.wait(5), 'projector did not start'
@@ -541,8 +517,10 @@ def test_unpersistable_projection_does_not_lose_records(
       assert store.append_records(trail_id, 1, ['second'])['extent'] == 2
       assert store.get_trail(trail_id)['index'] == initial
       assert store.get_row(trail_id, 1)['record'] == 'second'
-      with pytest.raises(TransientUnavailable, match='trails reindex'):
-        store.get_messages(trail_id)
+      assert [event.get('content') for event in store.get_messages(trail_id)['messages']] == [
+        'first',
+        'second',
+      ]
       assert store.list_trails()['trails'][0]['index'] == initial
     assert [event.get('content') for event in store.get_messages(trail_id)['messages']] == [
       'first',

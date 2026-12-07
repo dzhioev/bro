@@ -174,10 +174,16 @@ class StoredRow(TypedDict):
   record: str
 
 
+class CreditedCall(TypedDict):
+  model: str
+  usage: dict[str, Any]
+  service_tier: NotRequired[str]
+
+
 class RowEntry(TypedDict):
   ts: str | None
   kind: str | None
-  usage: NotRequired[dict[str, Any]]
+  call: NotRequired[CreditedCall]
 
 
 class Row(StoredRow):
@@ -334,8 +340,12 @@ def validate_row_entry(value: object) -> RowEntry:
     _require(
       entry[key] is None or isinstance(entry[key], str), f'row index {key} must be text or null'
     )
-  if 'usage' in entry:
-    _require(isinstance(entry['usage'], dict), 'row index usage must be an object')
+  if 'call' in entry:
+    call = _object(entry['call'], 'credited call', CreditedCall.__required_keys__)
+    _require(_nonempty(call['model']), 'credited call model must be non-empty text')
+    _require(isinstance(call['usage'], dict), 'credited call usage must be an object')
+    if 'service_tier' in call:
+      _require(isinstance(call['service_tier'], str), 'credited call service_tier must be text')
   return cast(RowEntry, entry)
 
 

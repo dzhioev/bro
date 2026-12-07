@@ -3,7 +3,7 @@
 from typing import Any
 
 from bro.trails.model import InvalidRequest
-from bro.trails.projectors import Projector, empty_fold
+from bro.trails.projectors import Projector
 from bro.trails.transition_file import PendingPointer
 
 
@@ -22,8 +22,7 @@ def pending_pointer(pointer: dict[str, Any]) -> PendingPointer | None:
 
 def summon_call(projector: Projector, record: str, pointer: PendingPointer) -> str | None:
   step = pointer['step']
-  _, entry = projector.fold(empty_fold(), step, record)
-  for message in projector.messages(step, record, entry):
+  for message in projector.messages(step, record):
     if message['type'] == 'tool_call' and message['source']['index'] == pointer['index']:
       return message.get('call_id') or None
   return None

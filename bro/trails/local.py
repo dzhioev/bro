@@ -33,7 +33,6 @@ from bro.trails.model import (
   TrailCollision,
   TrailHasForks,
   TrailNotFound,
-  TransientUnavailable,
   json_bytes,
   make_end,
   serve_header,
@@ -42,7 +41,6 @@ from bro.trails.model import (
   validate_start,
 )
 from bro.trails.projectors import (
-  Message,
   MessageType,
   Projector,
   empty_fold,
@@ -58,6 +56,7 @@ from bro.trails.store import (
   ExportSnapshot,
   ImportSealed,
   ImportStarted,
+  IndexSnapshot,
   MessagePage,
   Reindexed,
   RowPage,
@@ -87,12 +86,12 @@ class _Index:
   entries: list[RowEntry]
 
   def write(self, path: Path) -> None:
-    directory.replace_bytes(path / 'index.json', json_bytes({**self.stamp, 'rows': self.entries}))
+    directory.replace_bytes(path / 'fold.json', json_bytes({**self.stamp, 'rows': self.entries}))
 
 
 def _read_index(descriptor: int) -> tuple[dict, list] | None:
   try:
-    with directory.open_file(descriptor, 'index.json') as stream:
+    with directory.open_file(descriptor, 'fold.json') as stream:
       document = json.load(stream)
   except FileNotFoundError:
     return None
@@ -353,10 +352,13 @@ class LocalStore(TrailsStore):
     start = 0 if previous is None else previous.stamp['through']
     return _fold(projector, snapshot.rows(start), previous, snapshot.header['extent'])
 
-  def _refresh_index(self, trail_id: str, projector: Projector) -> bool:
+  def _refresh_index(self, trail_id: str) -> bool:
     try:
       with self._write_lock(trail_id, blocking=False) as path, self._snapshot(trail_id) as snapshot:
-        if index_state(snapshot.stamp, snapshot.header['extent'], projector) != 'current':
+        projector = self._projector_for(snapshot.header['record'])
+        if projector is not None and index_state(
+          snapshot.stamp, snapshot.header['extent'], projector
+        ) in ('absent', 'behind', 'older'):
           self._rebuild(snapshot, projector, whole=False).write(path)
     except OSError as error:
       if isinstance(error, BlockingIOError) or error.errno in _READ_ONLY:
@@ -365,35 +367,28 @@ class LocalStore(TrailsStore):
     return True
 
   @contextmanager
-  def _read(self, trail_id: str, *, messages: bool = False) -> Iterator[_Snapshot]:
+  def _read(self, trail_id: str) -> Iterator[_Snapshot]:
     attempted = False
     while True:
       with self._snapshot(trail_id) as snapshot:
-        record = snapshot.header['record']
-        projector = self._projector_for(record)
-        if projector is None:
-          if messages:
-            raise NoProjector(record['format'], record['version'])
-          yield snapshot
-          return
-        if index_state(snapshot.stamp, snapshot.header['extent'], projector) == 'current' or (
-          attempted and not messages
+        projector = self._projector_for(snapshot.header['record'])
+        if (
+          projector is None
+          or attempted
+          or index_state(snapshot.stamp, snapshot.header['extent'], projector)
+          in ('current', 'newer')
         ):
           yield snapshot
           return
         try:
-          if not self._read_only and self._refresh_index(trail_id, projector):
+          if not self._read_only and self._refresh_index(trail_id):
             attempted = True
             continue
           index = self._rebuild(snapshot, projector, whole=False)
         except TrailNotFound:
           raise
-        except Exception as error:
+        except Exception:
           log.exception('could not bring trail index current for %s', trail_id)
-          if messages:
-            raise TransientUnavailable(
-              f'could not bring trail index current for {trail_id}; run trails reindex'
-            ) from error
           yield snapshot
           return
         yield _Snapshot(snapshot.boundary, snapshot.stream, index)
@@ -409,6 +404,13 @@ class LocalStore(TrailsStore):
     start, stop = row_bounds(after, limit)
     with self._read(trail_id) as snapshot:
       return snapshot.page(start, stop)
+
+  @contextmanager
+  def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
+    with self._read(trail_id) as snapshot:
+      header = serve_header(snapshot.header, snapshot.stamp, now=self._clock())
+      entries = () if snapshot.index is None else snapshot.index.entries
+      yield header, enumerate(entries)
 
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:
@@ -433,22 +435,18 @@ class LocalStore(TrailsStore):
   ) -> MessagePage:
     start, stop = row_bounds(after, limit)
     selected = message_types(types)
-    with self._read(trail_id, messages=True) as snapshot:
-      projector = self._projector_for(snapshot.header['record'])
-      assert projector is not None
+    with self._snapshot(trail_id, indexed=False) as snapshot:
+      record = snapshot.header['record']
+      projector = self._projector_for(record)
+      if projector is None:
+        raise NoProjector(record['format'], record['version'])
       page = snapshot.page(start, stop)
-      messages: list[Message] = []
-      for row in page['rows']:
-        entry = row['index']
-        assert entry is not None
-        try:
-          events = projector.messages(row['step'], row['record'], entry)
-        except Exception as error:
-          log.exception('could not project trail messages for %s', trail_id)
-          raise TransientUnavailable(
-            f'could not project trail messages for {trail_id}; run trails reindex'
-          ) from error
-        messages.extend(event for event in events if selected is None or event['type'] in selected)
+      messages = [
+        event
+        for row in page['rows']
+        for event in projector.messages(row['step'], row['record'])
+        if selected is None or event['type'] in selected
+      ]
       return {'messages': messages, 'last': page['last'], 'next': page['next']}
 
   def _headers(self, *, indexed: bool) -> Iterator[tuple[StoredHeader, Index | None]]:
@@ -550,19 +548,18 @@ class LocalStore(TrailsStore):
   def _reindex(self, trail_id: str, *, stale_only: bool) -> Reindexed | None:
     with (
       self._write_lock(trail_id) as path,
-      self._snapshot(trail_id, indexed=stale_only) as snapshot,
+      self._snapshot(trail_id) as snapshot,
     ):
       record = snapshot.header['record']
       projector = self._projector_for(record)
-      if projector is None:
-        if stale_only:
-          return None
-        raise NoProjector(record['format'], record['version'])
-      if (
-        stale_only
-        and index_state(snapshot.stamp, snapshot.header['extent'], projector) == 'current'
-      ):
+      stamp = snapshot.stamp
+      state = index_state(stamp, snapshot.header['extent'], projector)
+      if stale_only and (projector is None or state in ('current', 'newer')):
         return None
+      if stamp is not None and state == 'newer':
+        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {stamp["by"]}')
+      if projector is None:
+        raise NoProjector(record['format'], record['version'])
       index = self._rebuild(snapshot, projector, whole=True)
       index.write(path)
       return {'trail_id': trail_id, 'by': index.stamp['by'], 'through': index.stamp['through']}

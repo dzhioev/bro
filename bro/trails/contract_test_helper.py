@@ -1,16 +1,14 @@
 import json
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
-from threading import Event
 from typing import Protocol, cast
 
 import pytest
 
 from bro.base.lulid import lulid
+from bro.trails.cost import strict_trail_cost, trail_cost
 from bro.trails.local import LocalStore
 from bro.trails.model import (
   AppendConflict,
@@ -26,20 +24,20 @@ from bro.trails.model import (
   TrailCollision,
   TrailHasForks,
   TrailNotFound,
-  TransientUnavailable,
   record_sha256,
   timestamp,
   tools_sha256,
   trail_sha256,
 )
 from bro.trails.projectors import Projector, count_kind, message, registry
+from bro.trails.reading import IncompleteIndexError
 from bro.trails.store import TrailsStore
 from bro.trails.transfer import export_trails, exported_header, import_layout
 
 
 @dataclass
 class Projection:
-  revision: int = 1
+  fold_revision: int = 1
   failing: bool = False
   installed: bool = True
   folded: list[int] | None = None
@@ -49,17 +47,21 @@ class Projection:
       self.folded.append(step)
     if self.failing:
       raise RuntimeError('broken projector')
-    return count_kind(state, 'input', turn=True), {'kind': 'input', 'ts': None}
+    entry: RowEntry = {'kind': 'input', 'ts': None}
+    if record == 'credited call':
+      entry['call'] = {'model': 'gpt-5.6-terra', 'usage': {'input_tokens': 1, 'output_tokens': 1}}
+    return count_kind(state, 'input', turn=True), entry
 
   def get(self, record: Record) -> Projector | None:
     if not self.installed or (record['format'], record['version']) != ('fixture', 1):
       return None
     return Projector(
       format='fixture',
-      revision=self.revision,
+      fold_revision=self.fold_revision,
+      messages_revision=1,
       versions=frozenset({1}),
       fold=self.fold,
-      messages=lambda step, record, entry: [message(step, entry, 'user_input', content=record)],
+      messages=lambda step, record: [message(step, None, 'user_input', content=record)],
       message_types=frozenset({'user_input'}),
       owner=lambda _: None,
     )
@@ -76,29 +78,15 @@ class Clock:
 class StoreFactory(Protocol):
   def __call__(self, name: str) -> TrailsStore: ...
 
-  def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None: ...
-
 
 @dataclass
 class LocalFactory:
   root: Path
   projection: Projection
   clock: Clock
-  patch: pytest.MonkeyPatch
 
   def __call__(self, name: str) -> TrailsStore:
     return LocalStore(self.root / name, projector_for=self.projection.get, clock=self.clock)
-
-  def after_index_refresh(self, store: TrailsStore, callback: Callable[[], None]) -> None:
-    assert isinstance(store, LocalStore)
-    refresh = store._refresh_index
-
-    def after(trail_id: str, projector: Projector) -> bool:
-      result = refresh(trail_id, projector)
-      callback()
-      return result
-
-    self.patch.setattr(store, '_refresh_index', after)
 
 
 @pytest.fixture
@@ -131,11 +119,6 @@ def start_request(*, edge: Edge | None = None) -> StartRequest:
 
 
 class StoreContract:
-  stamped_without_projector_errors: tuple[type[Exception], type[Exception]] = (
-    NoProjector,
-    NoProjector,
-  )
-
   def test_start_is_decided_by_stored_declarations(self, stores: StoreFactory) -> None:
     request = start_request()
     with stores('store') as store:
@@ -295,8 +278,10 @@ class StoreContract:
     with stores('order-destination') as destination:
       assert import_layout(exported, destination) == [{'trail_id': trail, 'extent': len(records)}]
       call_usage, call, result = destination.get_messages(trail)['messages']
-      assert call_usage['type'] == 'llm_call' and 'usage' in call_usage
-      assert list(call_usage['usage'].items()) == list(usage.items())
+      assert call_usage['type'] == 'llm_call' and 'usage' not in call_usage
+      entry = destination.get_row(trail, 0)['index']
+      assert entry is not None and 'call' in entry
+      assert list(entry['call']['usage'].items()) == list(usage.items())
       assert call['type'] == 'tool_call' and 'arguments' in call
       assert list(call['arguments'].items()) == list(arguments.items())
       assert result['type'] == 'tool_result' and 'content' in result
@@ -428,21 +413,20 @@ class StoreContract:
         'kinds': {'input': 1},
       }
       assert store.get_row(trail, 1)['index'] is None
-      with pytest.raises(TransientUnavailable, match='trails reindex'):
-        store.get_messages(trail)
+      assert [event.get('content') for event in store.get_messages(trail)['messages']] == ['a', 'b']
       projection.failing = False
       projection.folded.clear()
       store.append_records(trail, 2, ['c'])
       assert not projection.folded
       assert store.get_trail(trail)['extent'] == 3
       assert projection.folded == [1, 2]
-      projection.revision += 1
+      projection.fold_revision += 1
       projection.folded.clear()
       store.append_records(trail, 3, ['d'])
       assert not projection.folded
       assert store.get_rows(trail)['rows'][-1]['index'] is not None
       assert projection.folded == list(range(4))
-      projection.revision += 1
+      projection.fold_revision += 1
       projection.folded.clear()
       assert [item['trail_id'] for item in store.reindex_stale()] == [trail]
       assert projection.folded == list(range(4))
@@ -451,36 +435,45 @@ class StoreContract:
       assert store.reindex(trail)['through'] == 4
       assert projection.folded == list(range(4))
 
-  def test_messages_retry_if_an_append_leaves_refreshed_index_behind(
+  @pytest.mark.parametrize('has_stamp', [False, True])
+  def test_messages_never_refresh_an_absent_or_behind_index(
+    self, stores: StoreFactory, projection: Projection, has_stamp: bool
+  ) -> None:
+    projection.installed = has_stamp
+    with stores('messages-without-index') as store:
+      trail = store.start_trail(start_request())['id']
+      projection.failing = True
+      store.append_records(trail, 0, ['first', 'second'])
+      [header] = store.list_trails()['trails']
+      stamp = header['index']
+      if has_stamp:
+        assert stamp is not None and stamp['through'] == 0
+      else:
+        assert stamp is None
+      projection.installed = True
+      assert projection.folded is not None
+      projection.folded.clear()
+      page = store.get_messages(trail, after=0)
+      assert [event.get('content') for event in page['messages']] == ['second']
+      assert projection.folded == []
+      assert store.list_trails()['trails'][0]['index'] == stamp
+
+  def test_cost_uses_credited_entries_and_requires_full_coverage(
     self, stores: StoreFactory, projection: Projection
   ) -> None:
     request = start_request()
-    trail = request['id']
-    refreshed = Event()
-    appended = Event()
+    request['run']['recipe'] = {'type': 'openai', 'model': 'gpt-5.6-terra'}
+    with stores('cost') as store:
+      trail = store.start_trail(request)['id']
+      store.append_records(trail, 0, ['credited call'])
+      assert trail_cost(store, trail) == Decimal('0.000014')
+      assert strict_trail_cost(store, trail) == Decimal('0.000014')
 
-    def pause_after_refresh() -> None:
-      if not refreshed.is_set():
-        refreshed.set()
-        assert appended.wait(10), 'writer did not commit a row without its index'
-
-    with stores('store') as store, ThreadPoolExecutor(max_workers=1) as executor:
-      store.start_trail(request)
-      store.append_records(trail, 0, ['first'])
-      projection.revision += 1
-      stores.after_index_refresh(store, pause_after_refresh)
-      future = executor.submit(store.get_messages, trail)
-      with ExitStack() as signals:
-        signals.callback(appended.set)
-        assert refreshed.wait(10), 'reader did not refresh the index'
-        projection.failing = True
-        store.append_records(trail, 1, ['second'])
-        projection.failing = False
-      assert [event.get('content') for event in future.result(timeout=10)['messages']] == [
-        'first',
-        'second',
-      ]
-    assert projection.folded == [0, 0, 1, 1]
+      projection.failing = True
+      store.append_records(trail, 1, ['unindexed call'])
+      assert trail_cost(store, trail) is None
+      with pytest.raises(IncompleteIndexError, match='complete call index through extent 2'):
+        strict_trail_cost(store, trail)
 
   def test_no_projector_serves_stored_index(
     self, stores: StoreFactory, projection: Projection
@@ -496,10 +489,10 @@ class StoreContract:
       assert store.get_trail(trail)['index'] == stamp
       assert store.get_row(trail, 0)['index'] is not None
       assert store.get_row(trail, 1)['index'] is None
-      messages_error, reindex_error = self.stamped_without_projector_errors
-      with pytest.raises(messages_error):
+      with pytest.raises(NoProjector):
         store.get_messages(trail)
-      with pytest.raises(reindex_error):
+      assert stamp is not None
+      with pytest.raises(InvalidRequest, match=stamp['by']):
         store.reindex(trail)
       assert store.reindex_stale() == []
       absent = store.start_trail(start_request())['id']
@@ -598,7 +591,7 @@ class StoreContract:
       ]
       exported = output / 'trails' / trail
       assert json.loads((exported / 'header.json').read_bytes())['end'] is None
-      assert not (exported / 'index.json').exists()
+      assert not (exported / 'fold.json').exists()
       assert [item['trail_id'] for item in import_layout(output, destination)] == [
         trail,
         child['id'],

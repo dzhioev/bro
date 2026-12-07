@@ -1,9 +1,10 @@
-"""Read a bounded message snapshot, projecting it locally when needed."""
+"""Read projected messages and credited calls."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
-from bro.trails.model import Header, NoProjector
-from bro.trails.projectors import Message, MessageType, empty_fold, registry
+from bro.trails.model import CreditedCall, Header, NoProjector, RowEntry, validate_row_entry
+from bro.trails.projectors import Message, MessageType, index_state, registry
 from bro.trails.store import TrailsStore, message_types
 
 
@@ -26,16 +27,47 @@ def messages(
     if projector is None:
       raise
 
-  start = 0 if tail_from is None else tail_from
-  fold = empty_fold()
-  result: list[Message] = []
-  for row in store.collect_rows(trail_id, extent=extent):
-    step, record = row['step'], row['record']
-    fold, entry = projector.fold(fold, step, record)
-    if step >= start:
-      result.extend(
-        event
-        for event in projector.messages(step, record, entry)
-        if selected is None or event['type'] in selected
+  return [
+    event
+    for row in store.collect_rows(trail_id, extent=extent, tail_from=tail_from)
+    for event in projector.messages(row['step'], row['record'])
+    if selected is None or event['type'] in selected
+  ]
+
+
+class IncompleteIndexError(ValueError):
+  pass
+
+
+@contextmanager
+def credited_calls(
+  store: TrailsStore, trail_id: str
+) -> Iterator[tuple[Header, Iterator[tuple[int, CreditedCall]]]]:
+  with store.index_snapshot(trail_id) as (header, entries):
+    extent, index = header['extent'], header['index']
+    if (
+      index is None
+      or index['through'] != extent
+      or index_state(index, extent, registry.get(header['record'])) == 'older'
+    ):
+      raise IncompleteIndexError(
+        f'trail {trail_id} has no complete call index through extent {extent}'
       )
-  return result
+    yield header, _credited_calls(trail_id, extent, entries)
+
+
+def _credited_calls(
+  trail_id: str, extent: int, entries: Iterable[tuple[int, RowEntry | None]]
+) -> Iterator[tuple[int, CreditedCall]]:
+  expected = 0
+  for step, entry in entries:
+    if expected != step or entry is None or 'usage' in entry:
+      raise IncompleteIndexError(f'trail {trail_id} has no credited call index at step {expected}')
+    call = validate_row_entry(entry).get('call')
+    if call is not None:
+      yield step, call
+    expected += 1
+  if expected != extent:
+    raise IncompleteIndexError(
+      f'trail {trail_id} has no complete call index through extent {extent}'
+    )

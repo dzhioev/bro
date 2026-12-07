@@ -48,7 +48,6 @@ from bro.trails.model import (
   validate_stored_header,
 )
 from bro.trails.projectors import (
-  Message,
   MessageType,
   Projector,
   empty_fold,
@@ -65,6 +64,7 @@ from bro.trails.store import (
   ExportSnapshot,
   ImportSealed,
   ImportStarted,
+  IndexSnapshot,
   MessagePage,
   Reindexed,
   RowPage,
@@ -249,18 +249,6 @@ class _ProjectionWorkers:
 
 def _summary(index: Index) -> Fold:
   return cast(Fold, {name: value for name, value in index.items() if name not in ('by', 'through')})
-
-
-def _newer_index_stamp(stamp: Index | None, projector: Projector | None) -> str | None:
-  if stamp is None:
-    return None
-  label = stamp['by']
-  if projector is None:
-    return label
-  record_format, _, revision = label.partition('@')
-  if record_format == projector.format and int(revision) > projector.revision:
-    return label
-  return None
 
 
 def _transient(error: psycopg.Error) -> bool:
@@ -772,56 +760,38 @@ class PostgresStore(TrailsStore):
       self._bound_index(database, deadline)
       header, stamp = self._header(database, trail_id)
       projector = self._projector_for(header['record'])
-      if (
-        projector is not None
-        and _newer_index_stamp(stamp, projector) is None
-        and index_state(stamp, header['extent'], projector) != 'current'
+      if projector is not None and index_state(stamp, header['extent'], projector) in (
+        'absent',
+        'behind',
+        'older',
       ):
         self._rebuild(database, header, projector, stamp, deadline=deadline)
 
   @contextmanager
   def _read(
-    self,
-    trail_id: str,
-    *,
-    message_stop: int | None = None,
-  ) -> Iterator[tuple[Connection[DictRow], StoredHeader, Index | None, Projector | None]]:
+    self, trail_id: str
+  ) -> Iterator[tuple[Connection[DictRow], StoredHeader, Index | None]]:
     deadline = monotonic() + _INDEX_TIMEOUT_SECONDS
     attempted = False
     while True:
       with self._transaction(read=True) as database:
         header, stamp = self._header(database, trail_id)
-        record = header['record']
-        projector = self._projector_for(record)
-        newer_stamp = _newer_index_stamp(stamp, projector)
-        if message_stop is not None:
-          if newer_stamp is not None:
-            raise TransientUnavailable(f'trail {trail_id} has a newer index stamp: {newer_stamp}')
-          if projector is None:
-            raise NoProjector(record['format'], record['version'])
-        covered = header['extent']
-        if attempted and message_stop is not None:
-          covered = min(covered, message_stop)
+        projector = self._projector_for(header['record'])
         if (
           projector is None
-          or newer_stamp is not None
-          or (attempted and message_stop is None)
-          or (stamp is not None and stamp['by'] == projector.by and stamp['through'] >= covered)
+          or attempted
+          or index_state(stamp, header['extent'], projector) in ('current', 'newer')
         ):
-          yield database, header, stamp, projector
+          yield database, header, stamp
           return
       try:
         self._refresh_index(trail_id, deadline)
-      except (_ProjectionError, _IndexDeadline, TransientUnavailable) as error:
+      except (_ProjectionError, _IndexDeadline, TransientUnavailable):
         log.exception('could not bring trail index current for %s', trail_id)
-        if message_stop is not None:
-          raise TransientUnavailable(
-            f'could not bring trail index current for {trail_id}; run trails reindex'
-          ) from error
       attempted = True
 
   def get_trail(self, trail_id: str) -> Header:
-    with self._read(trail_id) as (_, header, stamp, _):
+    with self._read(trail_id) as (_, header, stamp):
       return serve_header(header, stamp, now=self._clock())
 
   @staticmethod
@@ -849,12 +819,12 @@ class PostgresStore(TrailsStore):
     self, trail_id: str, *, after: int | None = None, limit: int | None = None
   ) -> RowPage:
     start, stop = row_bounds(after, limit)
-    with self._read(trail_id) as (database, header, _, _):
+    with self._read(trail_id) as (database, header, _):
       return self._page(database, header, start, stop)
 
   def get_row(self, trail_id: str, step: int) -> Row:
     require_ordinal(step, 'step')
-    with self._read(trail_id) as (database, header, _, _):
+    with self._read(trail_id) as (database, header, _):
       page = self._page(database, header, step, step + 1)
       if not page['rows']:
         raise TrailNotFound(f'{trail_id}/{step}')
@@ -870,25 +840,31 @@ class PostgresStore(TrailsStore):
   ) -> MessagePage:
     start, stop = row_bounds(after, limit)
     selected = message_types(types)
-    with self._read(trail_id, message_stop=stop) as (database, header, _, projector):
-      assert projector is not None
-      page = self._page(database, header, start, stop)
-      messages: list[Message] = []
-      for row in page['rows']:
-        entry = row['index']
-        if entry is None:
-          raise ValueError(f'missing indexed row for {trail_id}/{row["step"]}')
-        try:
-          events = projector.messages(row['step'], row['record'], entry)
-          messages.extend(
-            event for event in events if selected is None or event['type'] in selected
-          )
-        except Exception as error:
-          log.exception('could not project trail messages for %s', trail_id)
-          raise TransientUnavailable(
-            f'could not project trail messages for {trail_id}; run trails reindex'
-          ) from error
-      return {'messages': messages, 'last': page['last'], 'next': page['next']}
+    require_trail_id(trail_id)
+    with self._transaction(read=True) as database:
+      trail = database.execute(
+        'SELECT record_format, record_version, record_id, extent FROM trails WHERE id = %s',
+        (trail_id,),
+      ).fetchone()
+      if trail is None:
+        raise TrailNotFound(trail_id)
+      record: Record = {
+        'format': trail['record_format'],
+        'version': int(trail['record_version']),
+        'id': trail['record_id'].decode('utf-8'),
+      }
+      projector = self._projector_for(record)
+      if projector is None:
+        raise NoProjector(record['format'], record['version'])
+      extent = trail['extent']
+      with closing(self._rows(database, trail_id, start, min(stop, extent))) as rows:
+        messages = [
+          event
+          for row in rows
+          for event in projector.messages(row['step'], row['record'])
+          if selected is None or event['type'] in selected
+        ]
+      return {'messages': messages, **row_window(start, stop, extent)}
 
   def list_trails(
     self,
@@ -945,6 +921,20 @@ class PostgresStore(TrailsStore):
       if not isinstance(tools, list) or tools_sha256(tools) != digest:
         raise ValueError(f'invalid tool list for {digest}')
       return tools
+
+  @contextmanager
+  def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
+    with self._read(trail_id) as (database, header, stamp):
+      served = serve_header(header, stamp, now=self._clock())
+      if stamp is None or stamp['through'] == 0:
+        yield served, iter(())
+        return
+      with database.cursor('trail_index_entries') as cursor:
+        cursor.execute(
+          'SELECT step, entry FROM row_index WHERE trail_id = %s AND step < %s ORDER BY step',
+          (trail_id, stamp['through']),
+        )
+        yield served, ((row['step'], row['entry']) for row in cursor)
 
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:
@@ -1027,15 +1017,13 @@ class PostgresStore(TrailsStore):
       header, stamp = self._header(database, trail_id)
       record = header['record']
       projector = self._projector_for(record)
-      newer_stamp = _newer_index_stamp(stamp, projector)
-      if stale_only and (newer_stamp is not None or projector is None):
+      state = index_state(stamp, header['extent'], projector)
+      if stale_only and (projector is None or state in ('current', 'newer')):
         return None
-      if newer_stamp is not None:
-        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {newer_stamp}')
+      if stamp is not None and state == 'newer':
+        raise InvalidRequest(f'cannot reindex trail {trail_id}: newer index stamp {stamp["by"]}')
       if projector is None:
         raise NoProjector(record['format'], record['version'])
-      if stale_only and index_state(stamp, header['extent'], projector) == 'current':
-        return None
       index = self._rebuild(database, header, projector, None)
       return {'trail_id': trail_id, 'by': index['by'], 'through': index['through']}
 

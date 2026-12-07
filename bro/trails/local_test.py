@@ -24,7 +24,7 @@ from bro.trails.model import (
   canonical_json_bytes,
   tools_sha256,
 )
-from bro.trails.store import ExportSnapshot
+from bro.trails.store import ROW_PAGE_SIZE, ExportSnapshot
 from bro.trails.transfer import exported_header
 
 
@@ -94,11 +94,11 @@ def test_read_only_index_repair_is_served_but_not_saved(
   trail = store.start_trail(start_request())['id']
   store.append_records(trail, 0, ['first'])
   original = store.get_trail(trail)['index']
-  projection.revision += 1
+  projection.fold_revision += 1
   replace_bytes = directory.replace_bytes
 
   def reject_index(path: Path, data: bytes) -> None:
-    if path.name == 'index.json':
+    if path.name == 'fold.json':
       raise OSError(errno.EROFS, 'read-only filesystem')
     replace_bytes(path, data)
 
@@ -108,14 +108,72 @@ def test_read_only_index_repair_is_served_but_not_saved(
   assert store.list_trails()['trails'][0]['index'] == original
 
 
+def test_index_snapshot_reads_a_current_fold_without_parsing_records(tmp_path, monkeypatch):
+  projection = Projection()
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['record'])
+
+  def forbid_row_reads(*args, **kwargs):
+    pytest.fail('index snapshot parsed raw rows')
+
+  monkeypatch.setattr(directory, 'read_rows', forbid_row_reads)
+  with store.index_snapshot(trail) as (header, entries):
+    assert header['extent'] == 1
+    assert list(entries) == [(0, {'kind': 'input', 'ts': None})]
+
+
+def test_read_only_index_snapshot_folds_rows_once_even_across_page_bounds(tmp_path):
+  projection = Projection(folded=[])
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  extent = ROW_PAGE_SIZE + 1
+  store.append_records(trail, 0, ['record'] * extent)
+  (tmp_path / 'trails' / trail / 'fold.json').unlink()
+  assert projection.folded is not None
+  projection.folded.clear()
+
+  with (
+    LocalStore(tmp_path, read_only=True, projector_for=projection.get) as reader,
+    reader.index_snapshot(trail) as (header, entries),
+  ):
+    assert header['extent'] == extent
+    assert [step for step, _ in entries] == list(range(extent))
+  assert projection.folded == list(range(extent))
+
+
+def test_newer_fold_is_served_but_not_advanced_or_rebuilt(tmp_path: Path) -> None:
+  projection = Projection(fold_revision=10)
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['first'])
+  stamp = store.get_trail(trail)['index']
+  assert stamp is not None
+
+  projection.fold_revision = 9
+  store.append_records(trail, 1, ['second'])
+  assert store.get_trail(trail)['index'] == stamp
+  first, second = store.get_rows(trail)['rows']
+  assert first['index'] is not None
+  assert second['index'] is None
+  assert [event.get('content') for event in store.get_messages(trail)['messages']] == [
+    'first',
+    'second',
+  ]
+  assert store.reindex_stale() == []
+  with pytest.raises(InvalidRequest, match=stamp['by']):
+    store.reindex(trail)
+  assert store.list_trails()['trails'][0]['index'] == stamp
+
+
 def test_an_explicitly_read_only_store_cannot_change_the_directory(tmp_path: Path) -> None:
   projection = Projection()
   store = LocalStore(tmp_path, projector_for=projection.get)
   request = start_request()
   trail = store.start_trail(request)['id']
   store.append_records(trail, 0, ['first'])
-  projection.revision += 1
-  index_path = tmp_path / 'trails' / trail / 'index.json'
+  projection.fold_revision += 1
+  index_path = tmp_path / 'trails' / trail / 'fold.json'
   original = index_path.read_bytes()
   (tmp_path / 'staging').rmdir()
 

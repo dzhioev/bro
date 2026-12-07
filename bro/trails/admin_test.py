@@ -182,7 +182,7 @@ def test_all_reindex_modes_use_the_admin_routes(tmp_path, service, capsys):
   with NetworkStore(url, 'write') as writer:
     writer.start_trail(request)
     writer.append_records(trail_id, 0, ['record'])
-  index = tmp_path / 'destination' / 'trails' / trail_id / 'index.json'
+  index = tmp_path / 'destination' / 'trails' / trail_id / 'fold.json'
   index.unlink()
 
   assert main(['trails', 'reindex', '--stale']) == 0
