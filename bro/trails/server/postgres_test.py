@@ -29,8 +29,9 @@ from bro.trails.contract_test_helper import (
 )
 from bro.trails.local import LocalStore
 from bro.trails.model import Fold, RowEntry, StoredHeader, trail_sha256
+from bro.trails.network import NetworkStore
 from bro.trails.server import postgres
-from bro.trails.server.loopback_test_helper import NetworkFactory
+from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, NetworkFactory, serve_store
 from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_test_helper import (
   PostgresCluster,
@@ -94,7 +95,7 @@ def stores(
 
 
 class TestPostgresContract(StoreContract):
-  pass
+  stamped_without_projector_errors = (TransientUnavailable, InvalidRequest)
 
 
 _LOCAL_KINDS = ('local', 'network-local')
@@ -405,6 +406,64 @@ def test_export_snapshot_survives_replacement(postgres_database: dict[str, str])
       store.append_records(trail_id, 0, ['replacement'] * 300)
       assert [row['record'] for row in rows] == ['original'] * 299
     assert store.get_row(trail_id, 0)['record'] == 'replacement'
+
+
+def test_newer_index_survives_older_store_operations(postgres_database: dict[str, str]) -> None:
+  older = Projection(revision=9)
+  newer = Projection(revision=10)
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=newer.get) as writer,
+    PostgresStore(postgres_database, workers=1, projector_for=older.get) as store,
+  ):
+    trail_id = writer.start_trail(start_request())['id']
+    writer.append_records(trail_id, 0, ['first'])
+    stamp = writer.get_trail(trail_id)['index']
+    first = writer.get_row(trail_id, 0)
+    assert stamp is not None
+    assert first['index'] is not None
+
+    assert store.append_records(trail_id, 1, ['second'])['extent'] == 2
+    assert store.list_trails()['trails'][0]['index'] == stamp
+    header = store.get_trail(trail_id)
+    assert header['extent'] == 2
+    assert header['index'] == stamp
+    first_read, second = store.get_rows(trail_id)['rows']
+    assert first_read == first
+    assert second['record'] == 'second'
+    assert second['index'] is None
+    with pytest.raises(InvalidRequest, match=stamp['by']):
+      store.reindex(trail_id)
+    assert store.reindex_stale() == []
+
+    with serve_store(store) as url, NetworkStore(url, ALL_PERMISSIONS) as client:
+      with pytest.raises(TransientUnavailable, match=f'503.*{stamp["by"]}'):
+        client.get_messages(trail_id, limit=1)
+      assert store.list_trails()['trails'][0]['index'] == stamp
+      assert store.get_rows(trail_id)['rows'] == [first, second]
+
+
+def test_lazy_refresh_rechecks_stamp_after_another_server_reindexes(
+  postgres_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+  older = Projection(revision=1)
+  newer = Projection(revision=2)
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=older.get) as store,
+    PostgresStore(postgres_database, workers=1, projector_for=newer.get) as writer,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    writer.append_records(trail_id, 0, ['first'])
+    refresh = store._refresh_index
+    rebuilt_stamps = []
+
+    def reindex_then_refresh(trail_id: str, deadline: float) -> None:
+      writer.reindex(trail_id)
+      rebuilt_stamps.append(writer.get_trail(trail_id)['index'])
+      refresh(trail_id, deadline)
+
+    monkeypatch.setattr(store, '_refresh_index', reindex_then_refresh)
+    stamp = store.get_trail(trail_id)['index']
+    assert rebuilt_stamps == [stamp]
 
 
 @pytest.mark.parametrize('messages', [False, True])
