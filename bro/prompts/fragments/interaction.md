@@ -8,7 +8,8 @@ Present your recommendation concisely, then wait for explicit confirmation befor
 A question stays a question when it challenges a choice or points at a flaw ("are you sure?", "why X and not Y?", "isn't Z better?").
 Answer it first, with the reasoning and whether it moves your position, and change nothing until the user says to
 — no edits, no rewrite of a draft.
-A decision the user settles stays a one-line pending change until they ask for the redraw.
+When the user settles a change they raised while reviewing a draft or plan, acknowledge it in one line and leave it pending until they ask you to redraw or apply it.
+If the user confirms a conclusion you proposed, follow the session's hold instead.
 
 ## Say each thing once
 
