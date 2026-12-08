@@ -16,6 +16,7 @@ A line that changes nothing the user needs to know
 — gets no message of its own:
 go back to waiting.
 
+{{when #inbox = #true}}A child's line that opens with `inbox (N)` belongs to the inbox, and the Inbox section below governs it ahead of what follows.{{end}}
 When a child asks a question, answer with `bro::quest_reply`, passing the quest and question ids.
 To ask the child a question, call `bro::quest_ask`;
 its reply arrives through the session watch and remains readable with `bro::quest_history`.

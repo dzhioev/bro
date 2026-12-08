@@ -1043,7 +1043,10 @@ def _stream_event_relevant(event: dict[str, Any], own: str, worker_type: Optiona
     return False
   if event.get('parent') != own:
     raise MissionError('events read returned a mission this session did not launch')
-  return event.get('transition') != 'message' or event.get('from') == 'worker'
+  if event.get('transition') != 'message':
+    return True
+  # this session's replies to a child render no line, but a watch handler applies them
+  return event.get('from') == 'worker' or event.get('role') == 'reply'
 
 
 def _replay_events(
@@ -1077,8 +1080,10 @@ def _replay_events(
       _chat_entry_event(child, entry)
       for entry in _entries(child)
       if entry.get('transition') == 'message'
-      and entry.get('from') == 'worker'
-      and entry.get('role') == 'notice'
+      and (
+        (entry.get('from') == 'worker' and entry.get('role') == 'notice')
+        or (entry.get('from') == 'owner' and entry.get('role') == 'reply')
+      )
     )
 
   replay: dict[int, dict[str, Any]] = {}

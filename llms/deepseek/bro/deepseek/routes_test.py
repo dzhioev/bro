@@ -500,13 +500,14 @@ async def test_live_probe_roster_includes_the_managed_summoned_service_schemas(m
     'bro__quest_list',
     'bro__quest_cancel',
     'bro__quest_watch',
-    'proxy__track',
-    'proxy__status',
-    'proxy__answer',
-    'proxy__ask',
-    'proxy__dismiss',
-    'proxy__defer',
-    'proxy__children',
+    'inbox__read',
+    'inbox__show',
+    'inbox__answer',
+    'inbox__ask',
+    'inbox__note',
+    'inbox__dismiss',
+    'inbox__defer',
+    'inbox__children',
   }
   assert all(tool['function']['parameters']['type'] == 'object' for tool in managed)
 

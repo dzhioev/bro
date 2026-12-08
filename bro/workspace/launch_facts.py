@@ -31,7 +31,8 @@ _ROWS = ('may_summon', 'permits', 'may_give')
 
 _OPENING = (
   '[notice: this run continues an earlier one, in a new process.',
-  'Jobs, watches and summoned children of the earlier run have ended.',
+  'Jobs, watches and summoned children of the earlier run have ended, '
+  'and nothing they sent is waiting in your inbox: its earlier batches are gone.',
   'The working directory may have changed since.',
 )
 _CLOSING = 'The mission and the trail are new: call bro::banner for them.]'

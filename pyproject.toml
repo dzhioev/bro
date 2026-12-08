@@ -136,7 +136,7 @@ brog = "bro.brog.mcp:toolset"
 file = "bro.files.mcp:toolset"
 
 [project.entry-points."bro.watch_handlers"]
-proxy = "bro.proxy.handler:handler"
+inbox = "bro.inbox.handler:handler"
 
 [tool.deptry.package_module_name_map]
 python_ulid = ["ulid"]

@@ -1658,6 +1658,58 @@ class TestSummonTool:
     assert calls[0][2]['passes'] == ['github+work']
 
   @pytest.mark.asyncio
+  async def test_summon_outside_a_session_state_directory_launches_untracked(self, monkeypatch):
+    from bro import summon as summon_module
+    from bro.monitor import SESSION_DIR_ENV
+
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    monkeypatch.delenv(SESSION_DIR_ENV, raising=False)
+    monkeypatch.setattr(summon_module, 'summon_detached', lambda target, prompt, **kwargs: 'REQ-1')
+
+    accepted = await bro_module._summon_tool({}, None).call({'target': 'dev', 'prompt': 'work'})
+
+    assert accepted == {'state': 'accepted', 'quest_id': 'REQ-1'}
+
+  @pytest.mark.asyncio
+  @pytest.mark.parametrize('manual', [False, True])
+  async def test_summon_tracks_the_child_in_an_armed_inbox(self, monkeypatch, manual):
+    from bro import summon as summon_module, watch_handlers
+    from bro.inbox import HANDLER_NAME
+    from bro.inbox.state import QueueFile
+
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    launcher = 'summon_manual' if manual else 'summon_detached'
+    monkeypatch.setattr(summon_module, launcher, lambda target, prompt, **kwargs: 'REQ-1')
+    monkeypatch.setattr(summon_module, 'manual_launch_command', lambda token, target: 'ride along')
+    with watches.Owner.temporary() as owner:
+      run = StubRun()
+      run.watch_store = owner.store
+      tool = await _find_tool(EchoBro(), 'summon', run=run)
+      with pytest.raises(Exception, match='has not armed'):
+        await tool.call({'target': 'arch', 'prompt': 'work', 'label': 'sweep', 'manual': manual})
+
+      watch_handlers.add(owner.store, HANDLER_NAME)
+      accepted = await tool.call(
+        {
+          'target': 'arch',
+          'prompt': 'work',
+          'label': 'sweep',
+          'url': 'https://t/1',
+          'manual': manual,
+        }
+      )
+
+      assert isinstance(accepted, dict) and accepted['quest_id'] == 'REQ-1'
+      [child] = QueueFile.of(owner.store).read().children
+      assert (child.number, child.quest_id, child.target, child.label, child.url) == (
+        1,
+        'REQ-1',
+        'arch',
+        'sweep',
+        'https://t/1',
+      )
+
+  @pytest.mark.asyncio
   @pytest.mark.parametrize('harness', ['bro', 'claude'])
   async def test_summon_takes_a_run_without_a_time_limit_on_either_harness(
     self, monkeypatch, harness
@@ -2026,8 +2078,8 @@ class TestWatchServiceTools:
     publish(monkeypatch, targets=('reviewer',))
     assert 'quest_watch' in await _collect_tool_names([_service_server(EchoBro())])
 
-  def test_the_proxy_tools_mount_only_where_the_session_may_summon(self, monkeypatch):
-    from bro.proxy.tools import NAMESPACE
+  def test_the_inbox_tools_mount_only_where_the_session_may_summon(self, monkeypatch):
+    from bro.inbox.tools import NAMESPACE
 
     def namespaces() -> list[str]:
       servers = EchoBro().assemble(harness='bro', hold='attended')
@@ -2040,6 +2092,22 @@ class TestWatchServiceTools:
 
     publish(monkeypatch, targets=('reviewer',))
     assert NAMESPACE in namespaces()
+
+  def test_an_armed_inbox_mounts_its_tools_before_any_summon_target(self, monkeypatch, tmp_path):
+    from bro import watch_handlers
+    from bro.inbox import HANDLER_NAME
+    from bro.inbox.tools import NAMESPACE
+    from bro.monitor import SESSION_DIR_ENV
+
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
+    watch_handlers.add(watches.Store.at(watches.watch_dir()), HANDLER_NAME)
+
+    servers = EchoBro().assemble(harness='bro', hold='attended')
+    for server in servers:
+      server.close()
+
+    assert NAMESPACE in [server.namespace for server in servers]
 
   @pytest.mark.asyncio
   async def test_quest_watch_sets_the_session_watch_to_wake_on_quiet_lines(self, monkeypatch):
@@ -2101,6 +2169,22 @@ class TestWatchServiceTools:
           'wake_on_quiet': False,
           'handlers': ['default'],
         }
+
+  @pytest.mark.asyncio
+  async def test_quest_watch_refuses_to_remove_the_inbox(self, monkeypatch):
+    from bro import watch_handlers
+    from bro.inbox import HANDLER_NAME
+
+    monkeypatch.setenv('BROKER_CHANNEL', 'tcp://token@127.0.0.1:9')
+    publish(monkeypatch, targets=('reviewer',))
+    with watches.Owner.temporary() as owner:
+      watch_handlers.add(owner.store, HANDLER_NAME)
+      run = StubRun()
+      run.watch_store = owner.store
+      tool = await _find_tool(EchoBro(), 'quest_watch', run=run)
+      with pytest.raises(watch_handlers.WatchHandlerError, match='cannot be removed'):
+        await tool.call({'remove': HANDLER_NAME})
+      assert owner.store.handler_stack() == (HANDLER_NAME,)
 
 
 def test_selected_claude_composition_imports_no_other_harness():

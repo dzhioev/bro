@@ -310,11 +310,14 @@ def run_session(harness: 'SessionHarness', run: SessionRun) -> int:
     contextlib.ExitStack() as session_scope,
   ):
     if watches.session_watch_admitted():
+      from bro import inbox, watch_handlers
       from bro.authority_view import capture_initial
       from bro.harness import get_harness
       from bro.prompts import save_deferred_contract
 
       capture_initial()
+      if not run.solo:
+        watch_handlers.add(watch_owner.store, inbox.HANDLER_NAME)
       save_deferred_contract(
         harness=get_harness(run.harness), hold=run.hold, interactive=not run.solo
       )

@@ -218,7 +218,9 @@ _SUMMON_DESCRIPTION = (
   'watch; `quest_check` reads the retained outcome. `manual: true` prepares a joint start '
   'and returns a token and `ride` command for the operator to launch it. Manual requests '
   'refuse timeout, hold, llm, harness, placement, and share; the operator chooses launch '
-  'options and may replace credential picks at commit. A manual request needs no placement right.'
+  'options and may replace credential picks at commit. A manual request needs no placement right. '
+  'Where the inbox is armed, the child joins it under the next child number: `label` names its '
+  'unit of work and `url` links its task, both refused where the inbox is not armed.'
 )
 
 
@@ -309,8 +311,8 @@ _QUEST_WATCH_DESCRIPTION = (
   'session on its quiet lines, the service marks and memos, or holds them until the next line '
   'that does wake it, which is the default; use it to follow a child live. `add` puts an '
   'installed watch handler on top of its handler stack, which sees each mission event before the '
-  'default rendering and may stop it there, and `remove` takes one off. returns the wake setting '
-  'and the handler stack now in force, top first.'
+  'default rendering and may stop it there, and `remove` takes one off, but for the inbox. '
+  'returns the wake setting and the handler stack now in force, top first.'
 )
 
 
@@ -351,6 +353,8 @@ async def _run_summon_request(
   target: str,
   prompt: str,
   *,
+  label: Optional[str],
+  url: Optional[str],
   timeout: Optional[summon.Timeout],
   into: Optional[str],
   hold: Optional[str],
@@ -367,7 +371,9 @@ async def _run_summon_request(
   manual: bool,
 ) -> dict[str, Any]:
   from bro import summon as summon_client
+  from bro.inbox.state import launch_tracked
 
+  store = _inbox_store(live_run)
   source = None if live_run is None else live_run.current_tool_step_id
   step = source['step'] if source is not None else None
   call_id = source['call_id'] if source is not None else None
@@ -388,17 +394,23 @@ async def _run_summon_request(
         "a manual summon's workspace is not launched by summon control, so 'share' cannot be honored"
       )
     token = await off_loop(
-      summon_client.summon_manual,
-      target,
-      prompt,
-      into=into,
-      grant=grant,
-      revoke=revoke,
-      limit=limit,
-      passes=passes,
-      talk=talk,
-      step=step,
-      call_id=call_id,
+      launch_tracked,
+      store,
+      lambda: summon_client.summon_manual(
+        target,
+        prompt,
+        into=into,
+        grant=grant,
+        revoke=revoke,
+        limit=limit,
+        passes=passes,
+        talk=talk,
+        step=step,
+        call_id=call_id,
+      ),
+      target=target,
+      label=label,
+      url=url,
     )
     return {
       'state': 'accepted',
@@ -406,24 +418,30 @@ async def _run_summon_request(
       'command': summon_client.manual_launch_command(token, target),
     }
   quest_id = await off_loop(
-    summon_client.summon_detached,
-    target,
-    prompt,
-    timeout=timeout,
-    into=into,
-    hold=hold,
-    grant=grant,
-    revoke=revoke,
-    limit=limit,
-    passes=passes,
-    share=share,
-    llm=llm,
-    harness=harness,
-    placement=placement,
-    export=export or None,
-    talk=talk,
-    step=step,
-    call_id=call_id,
+    launch_tracked,
+    store,
+    lambda: summon_client.summon_detached(
+      target,
+      prompt,
+      timeout=timeout,
+      into=into,
+      hold=hold,
+      grant=grant,
+      revoke=revoke,
+      limit=limit,
+      passes=passes,
+      share=share,
+      llm=llm,
+      harness=harness,
+      placement=placement,
+      export=export or None,
+      talk=talk,
+      step=step,
+      call_id=call_id,
+    ),
+    target=target,
+    label=label,
+    url=url,
   )
   return {'state': 'accepted', 'quest_id': quest_id}
 
@@ -452,11 +470,15 @@ def _summon_tool(variables: Variables, live_run: Optional[LiveRun]) -> llm_mcp.T
     export: bool = False,
     talk: Optional[list[str]] = None,
     manual: bool = False,
+    label: Optional[str] = None,
+    url: Optional[str] = None,
   ) -> dict[str, Any]:
     return await _run_summon_request(
       live_run,
       target,
       prompt,
+      label=label,
+      url=url,
       timeout=timeout,
       into=into,
       hold=hold,
@@ -579,7 +601,11 @@ def _quest_watch_tool(live_run: Optional[WatchRun], variables: Variables) -> llm
     add: Optional[str] = None,
     remove: Optional[str] = None,
   ) -> dict[str, Any]:
-    store = watches.session_store() if live_run is None else live_run.watch_store
+    from bro import inbox
+
+    if remove == inbox.HANDLER_NAME:
+      raise watch_handlers.WatchHandlerError(f'the {inbox.HANDLER_NAME} handler cannot be removed')
+    store = _watch_store(live_run)
     if wake_on_quiet is not None:
       store.set_wake_on_quiet(watches.SESSION_WATCH_COMMAND, wake_on_quiet)
     if remove is not None:
@@ -631,7 +657,7 @@ def _watch_tools(
   variables: Variables,
 ) -> list[llm_mcp.Tool]:
   def store() -> watches.Store:
-    return watches.session_store() if live_run is None else live_run.watch_store
+    return _watch_store(live_run)
 
   def policy() -> Optional[Path]:
     if unrestricted:
@@ -794,6 +820,21 @@ def _build_service_server(
 def _may_summon() -> bool:
   """whether this session has a broker channel and summon targets."""
   return channel_intended() and len(summon.effective_may_summon()) > 0
+
+
+def _watch_store(live_run: Optional[LiveRun]) -> watches.Store:
+  """the store of the session watch the service tools act on."""
+  return watches.session_store() if live_run is None else cast(WatchRun, live_run).watch_store
+
+
+def _inbox_store(live_run: Optional[LiveRun]) -> Optional[watches.Store]:
+  """the store whose inbox a summon tracks its child in, None in a process that
+  runs outside a session's state directory."""
+  from bro.monitor import session_dir
+
+  if live_run is not None:
+    return cast(WatchRun, live_run).watch_store
+  return None if session_dir() is None else watches.Store.at(watches.watch_dir())
 
 
 def _result_store(live_run: Optional[LiveRun]) -> results.StoreSource:
@@ -1511,15 +1552,12 @@ class BaseBro(ABC):
         self, hold=hold, harness=harness, result_store=result_store, live_run=live_run
       )
     )
-    if _may_summon():
-      from bro.proxy import tools as proxy_tools
+    from bro import inbox
 
-      watch_run = cast(Optional[WatchRun], live_run)
-      servers.append(
-        proxy_tools.server(
-          lambda: watches.session_store() if watch_run is None else watch_run.watch_store
-        )
-      )
+    if _may_summon() or (channel_intended() and inbox.armed_in_session()):
+      from bro.inbox import tools as inbox_tools
+
+      servers.append(inbox_tools.server(lambda: _watch_store(live_run)))
     return results.kept(
       self._servers_with_spell_tools(servers, harness=harness, hold=hold), result_store
     )

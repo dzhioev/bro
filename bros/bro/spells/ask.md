@@ -10,7 +10,7 @@ A summon needs a usable target in the summoner's host authority
 — read the banner's live `may_summon` row and any conditional `for` restrictions
 — so a denial stays a normal outcome the spell relays.
 
-version: 1.26.1
+version: 1.27.0
 ---
 
 # Ask
@@ -43,8 +43,14 @@ From the user's wording extract:
   live messages handle progress and questions but do not replace that deliverable.
   When a spawned child in its own workspace is expected to return commits, ask it to push a branch or mint a patch before answering and to include the branch or artifact ref in its answer.
   A clean exit normally removes that workspace, so a commit SHA alone is not a handoff.
-  When the user needs something before the child ends, such as a link or a ready signal, ask the child to send it as a notice once it exists.
+  When the user needs something before the child ends, such as a link or a ready signal, ask the child to send it as a notice once it exists,
+  and ask for any progress as memos, which wake no one.
   Shape the request around the target's card and leave mechanics to its own tools.
+
+Where the inbox is armed
+— this session's prompt carries an Inbox section, or the session armed it through `bro::quest_watch`
+— name the child there with a short `label` for its unit of work and a `url` linking its task where it has one;
+the summon refuses both where the inbox is not armed.
 
 Optional knobs normally follow only from the request:
 
@@ -96,13 +102,13 @@ Do not poll a running child and never summon it again to recover a result.
 Whenever nothing else remains, end the turn;
 the watch wakes the run on the next transition that needs this session.
 
-When a child asks a question, answer it with `bro::quest_reply` and the question id.
+Where the inbox is armed, the child's questions, notices, replies and result reach the user through it, under the inbox rules of this session's prompt.
+Elsewhere, when a child asks a question, answer it with `bro::quest_reply` and the question id.
 To ask the child, call `bro::quest_ask`.
 Its reply arrives through the session watch and remains readable with `bro::quest_history`.
 If the reply is itself a question, answer that question with `bro::quest_reply` and its id.
 Steer a child whose talk permits `owner.say` with `bro::quest_notice` for what it should act on before its current wait ends,
 and with `bro::quest_memo` for what can wait for its next waking line.
-When a child's notice carries what the user is waiting on, relay it to the user at once.
 Use `bro::quest_share` to hand a live child an artifact created after launch.
 The child's session watch announces the share where the quest's talk carries `owner.say` or `owner.question`;
 under `worker.question` alone the ref reaches it only in a reply, and a quest with none of the three refuses the share
@@ -129,10 +135,11 @@ There is no timer on a manual summon;
 wait at human pace through the session watch.
 A child the user quits without delivering is a failure to relay, not a reason to summon it again.
 
-## Relay the answer
+## The answer
 
-Relay the target's retained answer to the user, attributed and trimmed of nothing substantive.
-If the user asked for follow-up action on the answer, continue with it.
+Where the inbox is armed, the target's answer waits there as its batch's result:
+do the follow-up action the user asked for on it, record it on the result with `inbox::note`, and let the inbox show the result.
+Elsewhere, relay the retained answer, attributed and trimmed of nothing substantive, and continue with any follow-up action the user asked for on it.
 
 ## Failure modes
 
