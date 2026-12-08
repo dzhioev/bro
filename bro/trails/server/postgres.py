@@ -19,9 +19,15 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 from bro.base import log
 from bro.trails import importing
+from bro.trails.derivations import (
+  BUILD_CHUNK_BYTES,
+  BUILD_CHUNK_ROWS,
+  Derivation,
+  ProjectionError,
+  derivation_state,
+)
 from bro.trails.model import (
   SCHEMA,
-  BuildFailure,
   BuildStamp,
   End,
   Fold,
@@ -52,7 +58,6 @@ from bro.trails.model import (
   validate_stored_header,
 )
 from bro.trails.projectors import (
-  IndexState,
   MessageType,
   Projector,
   empty_fold,
@@ -61,13 +66,7 @@ from bro.trails.projectors import (
   registry,
   stamp_index,
 )
-from bro.trails.search_text import (
-  MissingSearchWire,
-  derive_entries,
-  failure_active,
-  search_by,
-  search_state,
-)
+from bro.trails.search_text import derive_entries, failure_active, search_by
 from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions, read_revisions
 from bro.trails.store import (
@@ -102,7 +101,6 @@ from bro.trails.store import (
 )
 
 type WriteKind = Literal['recording', 'administration']
-type Derivation = Literal['index', 'search']
 type DerivedParameters = tuple[str, int, *tuple[Any, ...]]
 
 REINDEX_CHANNEL = 'trails_reindex'
@@ -116,7 +114,6 @@ _STATEMENT_TIMEOUT_MS = 20_000
 _LOCK_TIMEOUT_MS = 10_000
 _INDEX_TIMEOUT_SECONDS = 15
 _BATCH_SIZE = 256
-_BUILD_MAX_BYTES = 4 * 1024 * 1024
 _DERIVED_DATA_ERRORS = (
   psycopg.DataError,
   psycopg.IntegrityError,
@@ -144,13 +141,6 @@ _HEADER_SELECT = sql.SQL("""
   FROM trails AS t LEFT JOIN trail_index AS i ON i.trail_id = t.id
   LEFT JOIN search_stamps AS s ON s.trail_id = t.id
 """)
-
-
-class _ProjectionError(Exception):
-  def __init__(self, step: int, error: Exception) -> None:
-    self.step = step
-    self.error = error
-    super().__init__(f'could not project step {step}: {error}')
 
 
 class _IndexDeadline(TimeoutError):
@@ -240,7 +230,7 @@ def _project_batch(
       state, entry = projector.fold(state, step, row['record'])
       entries.append((step, _encode_json(validate_row_entry(entry))))
     except Exception as error:
-      raise _ProjectionError(step, error) from error
+      raise ProjectionError(step, error) from error
   return state, entries
 
 
@@ -251,7 +241,7 @@ def _project_summary(projector: Projector, state: Fold, through: int) -> str:
     )
     return _encode_json(fold_summary(fold))
   except Exception as error:
-    raise _ProjectionError(through - 1, error) from error
+    raise ProjectionError(through - 1, error) from error
 
 
 class _ProjectionWorkers:
@@ -304,7 +294,7 @@ def _derived_write(step: int) -> Iterator[None]:
   try:
     yield
   except _DERIVED_DATA_ERRORS as error:
-    raise _ProjectionError(step, error) from error
+    raise ProjectionError(step, error) from error
 
 
 def _configure(connection: Connection[DictRow]) -> None:
@@ -711,38 +701,16 @@ class PostgresStore(TrailsStore):
       projector is None
       or stamp is None
       or 'failed' in stamp
-      or self._derivation_state(header, projector, derivation, index, search) != 'current'
+      or derivation_state(header, projector, derivation, index, search) != 'current'
     ):
       return False
     try:
       with database.transaction():
         self._advance(database, header['id'], projector, derivation, index, rows, rebuilding=False)
-    except (_ProjectionError, psycopg.Error):
+    except (ProjectionError, psycopg.Error):
       log.exception('could not advance trail %s for %s', derivation, header['id'])
       return False
     return True
-
-  @staticmethod
-  def _derivation_state(
-    header: StoredHeader,
-    projector: Projector | None,
-    derivation: Derivation,
-    index: Index | None,
-    search: BuildStamp | None,
-  ) -> IndexState:
-    if derivation == 'index':
-      return index_state(index, header['extent'], projector)
-    state = search_state(search, header['extent'], projector)
-    if state == 'incomparable':
-      assert search is not None and projector is not None
-      log.error(
-        'incomparable search revisions for %s: %s and %s',
-        header['id'],
-        search['by'],
-        search_by(projector),
-      )
-      return 'newer'
-    return state
 
   @staticmethod
   def _start_build(
@@ -860,7 +828,7 @@ class PostgresStore(TrailsStore):
             text,
           )
       except Exception as error:
-        raise _ProjectionError(step, error) from error
+        raise ProjectionError(step, error) from error
 
   @staticmethod
   def _insert_derived(
@@ -911,7 +879,7 @@ class PostgresStore(TrailsStore):
   def _chunk_rows(
     database: Connection[DictRow], trail_id: str, start: int, extent: int
   ) -> list[StoredRow]:
-    stop = min(extent, start + _BATCH_SIZE)
+    stop = min(extent, start + BUILD_CHUNK_ROWS)
     batch = database.execute(
       """
       WITH sizes AS (
@@ -923,7 +891,7 @@ class PostgresStore(TrailsStore):
       WHERE r.trail_id = %s AND (sizes.step = %s OR sizes.bytes <= %s)
       ORDER BY r.step
       """,
-      (trail_id, start, stop, trail_id, start, _BUILD_MAX_BYTES),
+      (trail_id, start, stop, trail_id, start, BUILD_CHUNK_BYTES),
     ).fetchall()
     if not batch:
       raise ValueError(f'row count does not match extent for {trail_id}')
@@ -946,7 +914,7 @@ class PostgresStore(TrailsStore):
         if force and index is None and search is None:
           raise NoProjector(record['format'], record['version'])
         return None
-      state = self._derivation_state(header, projector, derivation, index, search)
+      state = derivation_state(header, projector, derivation, index, search)
       if state == 'newer':
         return None
       stamp = index if derivation == 'index' else search
@@ -971,7 +939,7 @@ class PostgresStore(TrailsStore):
       projector = self._projector_for(header['record'])
       if (
         projector is None
-        or self._derivation_state(header, projector, derivation, index, search) != 'behind'
+        or derivation_state(header, projector, derivation, index, search) != 'behind'
         or failure_active(stamp)
       ):
         return False
@@ -989,8 +957,8 @@ class PostgresStore(TrailsStore):
             rebuilding=True,
             deadline=deadline,
           )
-      except _ProjectionError as error:
-        self._fail_build(database, trail_id, derivation, error.step, error.error)
+      except ProjectionError as error:
+        self._fail_build(database, trail_id, derivation, error)
         return False
       return rows[-1]['step'] + 1 < header['extent']
 
@@ -999,20 +967,11 @@ class PostgresStore(TrailsStore):
     database: Connection[DictRow],
     trail_id: str,
     derivation: Derivation,
-    step: int,
-    error: Exception,
+    error: ProjectionError,
   ) -> None:
-    failure: BuildFailure = {
-      'step': step,
-      'error': (str(error).strip() or type(error).__name__)
-      .encode('utf-8', 'backslashreplace')
-      .decode('utf-8'),
-    }
-    if isinstance(error, MissingSearchWire):
-      failure['missing_wire'] = error.wire
     database.execute(
       sql.SQL('UPDATE {} SET failed = %s WHERE trail_id = %s').format(_STAMP_TABLE[derivation]),
-      (_json(failure), trail_id),
+      (_json(error.failure()), trail_id),
     )
 
   def _build(
@@ -1298,8 +1257,8 @@ class PostgresStore(TrailsStore):
     with self._transaction(read=True) as database:
       header, index, search = self._header(database, trail_id)
       projector = self._projector_for(header['record'])
-      index_status = self._derivation_state(header, projector, 'index', index, search)
-      search_status = self._derivation_state(header, projector, 'search', index, search)
+      index_status = derivation_state(header, projector, 'index', index, search)
+      search_status = derivation_state(header, projector, 'search', index, search)
       return {
         'trail_id': trail_id,
         'index': rebuild_stamp(index, state=index_status),

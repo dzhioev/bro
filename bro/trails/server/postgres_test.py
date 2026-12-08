@@ -737,7 +737,7 @@ def test_build_chunks_replace_only_committed_search_steps(
 
     return replace(projector, messages=messages)
 
-  monkeypatch.setattr(postgres, '_BUILD_MAX_BYTES', 5)
+  monkeypatch.setattr(postgres, 'BUILD_CHUNK_BYTES', 5)
   with PostgresStore(postgres_database, workers=1, projector_for=projector_for) as store:
     trail_id = store.start_trail(start_request())['id']
     store.append_records(trail_id, 0, ['multibyte é', 'next'])
@@ -926,7 +926,7 @@ def test_decoder_availability_unblocks_the_same_search_build(
     attempts.clear()
     store._build(trail_id, 'search')
     assert not attempts
-    monkeypatch.setattr(postgres, '_BATCH_SIZE', 1)
+    monkeypatch.setattr(postgres, 'BUILD_CHUNK_ROWS', 1)
     decoder_present = True
     assert store._build_chunk(trail_id, 'search', failed['build'], None)
     intermediate = store.get_trail(trail_id)['search']

@@ -1,12 +1,14 @@
 """Trail directories with atomically committed row extents."""
 
+from __future__ import annotations
+
 import errno
 import fcntl
 import json
 import os
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -15,10 +17,18 @@ from typing import BinaryIO
 from uuid import uuid4
 
 from bro.base import log
-from bro.trails import directory, importing
+from bro.trails import directory, importing, local_search
+from bro.trails.derivations import (
+  BUILD_CHUNK_BYTES,
+  BUILD_CHUNK_ROWS,
+  Derivation,
+  ProjectionError,
+  derivation_state,
+)
 from bro.trails.directory import Boundary, StoreDirectory
 from bro.trails.model import (
   SCHEMA,
+  BuildStamp,
   Header,
   Index,
   InvalidRequest,
@@ -38,17 +48,19 @@ from bro.trails.model import (
   serve_header,
   timestamp,
   validate_index,
+  validate_row_entry,
   validate_start,
 )
 from bro.trails.projectors import (
+  IndexState,
   MessageType,
   Projector,
   empty_fold,
   fold_summary,
-  index_state,
   registry,
   stamp_index,
 )
+from bro.trails.search_text import failure_active
 from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.store import (
   LIST_PAGE_SIZE,
@@ -81,13 +93,18 @@ from bro.trails.store import (
   row_window,
 )
 
-_READ_ONLY = {errno.EACCES, errno.EPERM, errno.EROFS}
+_INDEX_WRITE_UNAVAILABLE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC, errno.EDQUOT}
+_DERIVATIONS: tuple[Derivation, ...] = ('index', 'search')
 
 
 @dataclass(frozen=True)
 class _Index:
   stamp: Index
   entries: list[RowEntry]
+
+  @classmethod
+  def start(cls, projector: Projector) -> _Index:
+    return cls({**stamp_index(projector, empty_fold(), 0), 'build': uuid4().hex}, [])
 
   def write(self, path: Path) -> None:
     directory.replace_bytes(path / 'fold.json', json_bytes({**self.stamp, 'rows': self.entries}))
@@ -115,26 +132,92 @@ def _index_at(value: tuple[dict, list] | None, header: StoredHeader) -> _Index |
 
 
 @dataclass(frozen=True)
-class _Snapshot:
+class _TrailState:
   boundary: Boundary
-  stream: BinaryIO
   index: _Index | None
+  search: local_search.SearchCommit | None
 
   @property
   def header(self) -> StoredHeader:
     return self.boundary.header
 
-  @property
-  def stamp(self) -> Index | None:
-    return None if self.index is None else self.index.stamp
+  def derivation(self, kind: Derivation) -> _Index | local_search.SearchCommit | None:
+    return self.index if kind == 'index' else self.search
 
-  def rows(self, start: int = 0, stop: int | None = None) -> Iterator[StoredRow]:
-    self.stream.seek(0)
-    rows = directory.read_rows(self.stream, self.boundary.length, verify_digest=False)
-    for step, row in enumerate(islice(rows, start, stop), start):
+  def stamp(self, derivation: Derivation) -> BuildStamp | None:
+    stored = self.derivation(derivation)
+    return None if stored is None else stored.stamp
+
+  def served(self, now: datetime) -> Header:
+    index = None if self.index is None else self.index.stamp
+    return serve_header(self.header, index, self.stamp('search'), now=now)
+
+  def status(self, derivation: Derivation, projector: Projector | None) -> IndexState:
+    index = None if self.index is None else self.index.stamp
+    return derivation_state(self.header, projector, derivation, index, self.stamp('search'))
+
+
+def _read_state(
+  descriptor: int, derivations: Collection[Derivation], *, boundary: Boundary | None = None
+) -> _TrailState:
+  # Derivations are published after the header covering their rows.
+  index = _read_index(descriptor) if 'index' in derivations else None
+  search = local_search.read_commit(descriptor) if 'search' in derivations else None
+  if boundary is None:
+    boundary = directory.read_boundary(descriptor)
+  if search is not None:
+    search.validate(boundary.header)
+  return _TrailState(boundary, _index_at(index, boundary.header), search)
+
+
+@dataclass(frozen=True)
+class _RowPosition:
+  step: int = 0
+  offset: int = 0
+
+
+@dataclass(frozen=True)
+class _Snapshot(_TrailState):
+  stream: BinaryIO
+
+  def rows(
+    self, start: int = 0, stop: int | None = None, position: _RowPosition | None = None
+  ) -> Iterator[StoredRow]:
+    position = _RowPosition() if position is None else position
+    self.stream.seek(position.offset)
+    rows = directory.read_rows(
+      self.stream, self.boundary.length - position.offset, verify_digest=False
+    )
+    first = start - position.step
+    last = None if stop is None else stop - position.step
+    for step, row in enumerate(islice(rows, first, last), start):
       if row['step'] != step or row['trail_id'] != self.header['id']:
         raise ValueError(f'invalid row position for {self.header["id"]}/{step}')
       yield row
+
+  def seek_rows(self, start: int, position: _RowPosition) -> _RowPosition:
+    self.stream.seek(position.offset)
+    lines = directory.read_lines(self.stream, self.boundary.length - position.offset, 'rows')
+    for _ in range(position.step, start):
+      if next(lines, None) is None:
+        raise ValueError(f'row count does not match extent for {self.header["id"]}')
+    return _RowPosition(start, self.stream.tell())
+
+  def build_rows(self, position: _RowPosition) -> tuple[list[StoredRow], _RowPosition]:
+    start = position.step
+    rows: list[StoredRow] = []
+    size = 0
+    stop = min(start + BUILD_CHUNK_ROWS, self.header['extent'])
+    for row in self.rows(start, stop, position):
+      size += len(row['record'].encode('utf-8'))
+      if rows and size > BUILD_CHUNK_BYTES:
+        break
+      rows.append(row)
+      position = _RowPosition(row['step'] + 1, self.stream.tell())
+    else:
+      if position.step != stop:
+        raise ValueError(f'row count does not match extent for {self.header["id"]}')
+    return rows, position
 
   def checked(self) -> Checked:
     self.stream.seek(0)
@@ -165,15 +248,25 @@ def _fold(
     state = empty_fold()
     entries: list[RowEntry] = []
   else:
-    state = fold_summary(previous.stamp)
+    state = json.loads(json_bytes(fold_summary(previous.stamp)))
     entries = previous.entries.copy()
   for row in rows:
-    state, entry = projector.fold(state, row['step'], row['record'])
+    step = row['step']
+    try:
+      state, entry = projector.fold(state, step, row['record'])
+      json_bytes(validate_row_entry(entry))
+    except Exception as error:
+      raise ProjectionError(step, error) from error
     entries.append(entry)
   if len(entries) != extent:
     raise ValueError('cannot index rows that do not match the trail extent')
   build = uuid4().hex if previous is None else previous.stamp['build']
-  return _Index({**stamp_index(projector, state, extent), 'build': build}, entries)
+  try:
+    stamp: Index = {**stamp_index(projector, state, extent), 'build': build}
+    json_bytes(validate_index(stamp, extent=extent, format=projector.format))
+  except Exception as error:
+    raise ProjectionError(extent - 1, error) from error
+  return _Index(stamp, entries)
 
 
 class LocalStore(TrailsStore):
@@ -207,13 +300,18 @@ class LocalStore(TrailsStore):
         yield path
 
   @contextmanager
-  def _snapshot(self, trail_id: str, *, indexed: bool = True) -> Iterator[_Snapshot]:
+  def _snapshot(
+    self, trail_id: str, *, derivations: Collection[Derivation] = _DERIVATIONS
+  ) -> Iterator[_Snapshot]:
     with self._layout.open_trail(trail_id) as descriptor:
-      # An index is published after its rows' header. Read it first to pin a compatible extent.
-      value = _read_index(descriptor) if indexed else None
-      boundary = directory.read_boundary(descriptor)
+      state = _read_state(descriptor, derivations)
       with directory.open_file(descriptor, 'rows.jsonl') as stream:
-        yield _Snapshot(boundary, stream, _index_at(value, boundary.header))
+        yield _Snapshot(state.boundary, state.index, state.search, stream)
+
+  @contextmanager
+  def _search_snapshot(self, trail_id: str) -> Iterator[local_search.SearchSnapshot]:
+    with self._layout.open_trail(trail_id) as descriptor, local_search.snapshot(descriptor) as view:
+      yield view
 
   def _require_writable(self) -> None:
     if self._read_only:
@@ -227,7 +325,8 @@ class LocalStore(TrailsStore):
       Boundary(header, 0).write(staging)
       projector = self._projector_for(header['record'])
       if projector is not None:
-        _Index({**stamp_index(projector, empty_fold(), 0), 'build': uuid4().hex}, []).write(staging)
+        _Index.start(projector).write(staging)
+        local_search.start_build(staging, projector)
       try:
         staging.rename(path)
       except OSError as error:
@@ -282,7 +381,7 @@ class LocalStore(TrailsStore):
     importing_rows: bool,
   ) -> Appended:
     rows, tool_lists = prepare_append(trail_id, offset, records, tools)
-    with self._write_lock(trail_id) as path, self._snapshot(trail_id, indexed=False) as snapshot:
+    with self._write_lock(trail_id) as path, self._snapshot(trail_id, derivations=()) as snapshot:
       header = snapshot.header
       extent = header['extent']
 
@@ -314,22 +413,41 @@ class LocalStore(TrailsStore):
         header_next['last_alive_at'] = timestamp(self._clock())
       Boundary(header_next, length).write(path)
       if rows:
-        self._advance_index(path, header, rows, new_extent)
+        for derivation in _DERIVATIONS:
+          self._advance_on_append(path, snapshot.boundary, derivation, rows, new_extent)
       return appended(new_extent, len(rows))
 
-  def _advance_index(
-    self, path: Path, header: StoredHeader, rows: list[StoredRow], extent: int
+  def _advance_on_append(
+    self, path: Path, boundary: Boundary, derivation: Derivation, rows: list[StoredRow], extent: int
   ) -> None:
     try:
-      projector = self._projector_for(header['record'])
+      projector = self._projector_for(boundary.header['record'])
       if projector is None:
         return
       with directory.open_directory(path) as descriptor:
-        index = _index_at(_read_index(descriptor), header)
-      if index is not None and index_state(index.stamp, header['extent'], projector) == 'current':
-        _fold(projector, rows, index, extent).write(path)
+        state = _read_state(descriptor, (derivation,), boundary=boundary)
+      previous = state.derivation(derivation)
+      if (
+        previous is not None
+        and not failure_active(previous.stamp)
+        and state.status(derivation, projector) == 'current'
+      ):
+        self._advance(path, projector, previous, rows, extent)
     except Exception:
-      log.exception('could not advance trail index for %s', header['id'])
+      log.exception('could not advance trail %s for %s', derivation, boundary.header['id'])
+
+  @staticmethod
+  def _advance(
+    path: Path,
+    projector: Projector,
+    previous: _Index | local_search.SearchCommit,
+    rows: list[StoredRow],
+    extent: int,
+  ) -> None:
+    if isinstance(previous, _Index):
+      _fold(projector, rows, previous, extent).write(path)
+    else:
+      local_search.advance(path, previous, projector, rows, extent)
 
   def end_trail(self, trail_id: str, reason: str, detail: str | None = None) -> None:
     self._touch(trail_id, reason=reason, detail=detail, end=True)
@@ -348,23 +466,78 @@ class LocalStore(TrailsStore):
         header['end'] = make_end(now, reason, detail)
       Boundary(header, boundary.length).write(path)
 
-  def _rebuild(self, snapshot: _Snapshot, projector: Projector, *, whole: bool) -> _Index:
-    previous = snapshot.index
-    if whole or previous is None or previous.stamp['by'] != projector.by:
-      previous = None
-    start = 0 if previous is None else previous.stamp['through']
-    return _fold(projector, snapshot.rows(start), previous, snapshot.header['extent'])
+  def _prepare_build(
+    self, trail_id: str, derivation: Derivation, *, force: bool, blocking: bool
+  ) -> str | None:
+    with self._write_lock(trail_id, blocking=blocking) as path:
+      with self._layout.open_trail(trail_id) as descriptor:
+        state = _read_state(descriptor, (derivation,))
+      projector = self._projector_for(state.header['record'])
+      if projector is None:
+        return None
+      status = state.status(derivation, projector)
+      if status == 'newer':
+        return None
+      if force or status in ('absent', 'older'):
+        if derivation == 'search':
+          return local_search.start_build(path, projector).stamp['build']
+        index = _Index.start(projector)
+        index.write(path)
+        return index.stamp['build']
+      stamp = state.stamp(derivation)
+      assert stamp is not None
+      return stamp['build'] if status == 'behind' and not failure_active(stamp) else None
+
+  def _build_chunk(
+    self,
+    trail_id: str,
+    derivation: Derivation,
+    build: str,
+    position: _RowPosition,
+    *,
+    blocking: bool,
+  ) -> _RowPosition | None:
+    while True:
+      with ExitStack() as readers:
+        with self._write_lock(trail_id, blocking=blocking) as path:
+          snapshot = readers.enter_context(self._snapshot(trail_id, derivations=(derivation,)))
+          previous = snapshot.derivation(derivation)
+          if previous is None or previous.stamp['build'] != build:
+            return None
+          projector = self._projector_for(snapshot.header['record'])
+          if (
+            projector is None
+            or snapshot.status(derivation, projector) != 'behind'
+            or failure_active(previous.stamp)
+          ):
+            return None
+          through = previous.stamp['through']
+          if position.step == through:
+            rows, position = snapshot.build_rows(position)
+            try:
+              self._advance(path, projector, previous, rows, position.step)
+            except ProjectionError as error:
+              stamp = {**previous.stamp, 'failed': error.failure()}
+              replace(previous, stamp=stamp).write(path)
+              return None
+            return position if position.step < snapshot.header['extent'] else None
+          assert position.step < through
+        position = snapshot.seek_rows(through, position)
+
+  def _build(
+    self, trail_id: str, derivation: Derivation, *, force: bool = False, blocking: bool = True
+  ) -> None:
+    build = self._prepare_build(trail_id, derivation, force=force, blocking=blocking)
+    if build is not None:
+      position: _RowPosition | None = _RowPosition()
+      while position is not None:
+        position = self._build_chunk(trail_id, derivation, build, position, blocking=blocking)
 
   def _refresh_index(self, trail_id: str) -> bool:
     try:
-      with self._write_lock(trail_id, blocking=False) as path, self._snapshot(trail_id) as snapshot:
-        projector = self._projector_for(snapshot.header['record'])
-        if projector is not None and index_state(
-          snapshot.stamp, snapshot.header['extent'], projector
-        ) in ('absent', 'behind', 'older'):
-          self._rebuild(snapshot, projector, whole=False).write(path)
+      self._build(trail_id, 'index', blocking=False)
     except OSError as error:
-      if isinstance(error, BlockingIOError) or error.errno in _READ_ONLY:
+      if isinstance(error, BlockingIOError) or error.errno in _INDEX_WRITE_UNAVAILABLE:
         return False
       raise
     return True
@@ -375,31 +548,34 @@ class LocalStore(TrailsStore):
     while True:
       with self._snapshot(trail_id) as snapshot:
         projector = self._projector_for(snapshot.header['record'])
+        status = snapshot.status('index', projector)
+        previous = snapshot.index
         if (
           projector is None
           or attempted
-          or index_state(snapshot.stamp, snapshot.header['extent'], projector)
-          in ('current', 'newer')
+          or status in ('current', 'newer')
+          or (status == 'behind' and previous is not None and failure_active(previous.stamp))
         ):
           yield snapshot
           return
+        if not self._read_only and self._refresh_index(trail_id):
+          attempted = True
+          continue
+        if status == 'older':
+          previous = None
+        start = 0 if previous is None else previous.stamp['through']
         try:
-          if not self._read_only and self._refresh_index(trail_id):
-            attempted = True
-            continue
-          index = self._rebuild(snapshot, projector, whole=False)
-        except TrailNotFound:
-          raise
-        except Exception:
+          index = _fold(projector, snapshot.rows(start), previous, snapshot.header['extent'])
+        except ProjectionError:
           log.exception('could not bring trail index current for %s', trail_id)
           yield snapshot
           return
-        yield _Snapshot(snapshot.boundary, snapshot.stream, index)
+        yield replace(snapshot, index=index)
         return
 
   def get_trail(self, trail_id: str) -> Header:
     with self._read(trail_id) as snapshot:
-      return serve_header(snapshot.header, snapshot.stamp, now=self._clock())
+      return snapshot.served(self._clock())
 
   def get_rows(
     self, trail_id: str, *, after: int | None = None, limit: int | None = None
@@ -411,13 +587,13 @@ class LocalStore(TrailsStore):
   @contextmanager
   def index_snapshot(self, trail_id: str) -> Iterator[IndexSnapshot]:
     with self._read(trail_id) as snapshot:
-      header = serve_header(snapshot.header, snapshot.stamp, now=self._clock())
+      header = snapshot.served(self._clock())
       entries = () if snapshot.index is None else snapshot.index.entries
       yield header, enumerate(entries)
 
   @contextmanager
   def export_snapshot(self, trail_id: str) -> Iterator[ExportSnapshot]:
-    with self._snapshot(trail_id, indexed=False) as snapshot:
+    with self._snapshot(trail_id, derivations=()) as snapshot:
       yield snapshot.header, snapshot.rows()
 
   def get_row(self, trail_id: str, step: int) -> Row:
@@ -438,7 +614,7 @@ class LocalStore(TrailsStore):
   ) -> MessagePage:
     start, stop = row_bounds(after, limit)
     selected = message_types(types)
-    with self._snapshot(trail_id, indexed=False) as snapshot:
+    with self._snapshot(trail_id, derivations=()) as snapshot:
       record = snapshot.header['record']
       projector = self._projector_for(record)
       if projector is None:
@@ -452,16 +628,14 @@ class LocalStore(TrailsStore):
       ]
       return {'messages': messages, 'last': page['last'], 'next': page['next']}
 
-  def _headers(self, *, indexed: bool) -> Iterator[tuple[StoredHeader, Index | None]]:
+  def _headers(self, *, derived: bool) -> Iterator[_TrailState]:
     for trail_id in self._layout.trail_ids():
       try:
         with self._layout.open_trail(trail_id) as descriptor:
-          value = _read_index(descriptor) if indexed else None
-          header = directory.read_boundary(descriptor).header
+          state = _read_state(descriptor, _DERIVATIONS if derived else ())
       except TrailNotFound:
         continue
-      index = _index_at(value, header)
-      yield header, None if index is None else index.stamp
+      yield state
 
   def list_trails(
     self,
@@ -484,7 +658,8 @@ class LocalStore(TrailsStore):
     before = decode_list_cursor(cursor) if cursor is not None else None
     now = self._clock()
     matches = []
-    for header, stamp in self._headers(indexed=True):
+    for state in self._headers(derived=True):
+      header = state.header
       key = (header['started_at'], header['id'])
       if before is not None and key >= before:
         continue
@@ -493,7 +668,7 @@ class LocalStore(TrailsStore):
         if edge is None or edge['trail_id'] != forked_from:
           continue
       if selectors.matches(header['run']):
-        served = serve_header(header, stamp, now=now)
+        served = state.served(now)
         effective_end = served['end']
         if time_range.overlaps(key[0], None if effective_end is None else effective_end['at']):
           matches.append((key, served))
@@ -526,13 +701,13 @@ class LocalStore(TrailsStore):
     trail_id = source['id']
     if self._create(source):
       return importing.begin_answer(source, check_rows(trail_id, 0, ()), created=True)
-    with self._snapshot(trail_id, indexed=False) as snapshot:
+    with self._snapshot(trail_id, derivations=()) as snapshot:
       importing.require_same_import(snapshot.header, source)
       return importing.begin_answer(snapshot.header, snapshot.checked(), created=False)
 
   def seal_import(self, trail_id: str, digest: str) -> ImportSealed:
     importing.require_digest(digest)
-    with self._write_lock(trail_id) as path, self._snapshot(trail_id, indexed=False) as snapshot:
+    with self._write_lock(trail_id) as path, self._snapshot(trail_id, derivations=()) as snapshot:
       sealed = importing.seal_header(snapshot.header, digest, snapshot.checked())
       if sealed is not None:
         Boundary(sealed, snapshot.boundary.length).write(path)
@@ -542,9 +717,9 @@ class LocalStore(TrailsStore):
     with self._write_lock(trail_id) as path, self._layout.open_trail(trail_id) as descriptor:
       header = directory.read_boundary(descriptor).header
       forks = sorted(
-        child['id']
-        for child, _ in self._headers(indexed=False)
-        if 'forked_from' in child and child['forked_from']['trail_id'] == trail_id
+        child.header['id']
+        for child in self._headers(derived=False)
+        if (edge := child.header.get('forked_from')) is not None and edge['trail_id'] == trail_id
       )
       if forks:
         raise TrailHasForks(trail_id, forks)
@@ -553,26 +728,24 @@ class LocalStore(TrailsStore):
       return {'trail_id': trail_id, 'extent': header['extent']}
 
   def reindex(self, trail_id: str) -> Reindexed:
-    with self._write_lock(trail_id) as path, self._snapshot(trail_id) as snapshot:
-      record = snapshot.header['record']
-      projector = self._projector_for(record)
-      stamp = snapshot.stamp
-      state = index_state(stamp, snapshot.header['extent'], projector)
-      if state != 'newer':
-        if projector is None:
-          raise NoProjector(record['format'], record['version'])
-        index = self._rebuild(snapshot, projector, whole=True)
-        index.write(path)
-        stamp, state = index.stamp, 'current'
-      return {
-        'trail_id': trail_id,
-        'index': rebuild_stamp(stamp, state=state),
-        'search': None,
-      }
+    for derivation in _DERIVATIONS:
+      self._build(trail_id, derivation, force=True)
+    with self._write_lock(trail_id), self._layout.open_trail(trail_id) as descriptor:
+      state = _read_state(descriptor, _DERIVATIONS)
+    record = state.header['record']
+    projector = self._projector_for(record)
+    index, search = state.stamp('index'), state.stamp('search')
+    if projector is None and index is None and search is None:
+      raise NoProjector(record['format'], record['version'])
+    return {
+      'trail_id': trail_id,
+      'index': rebuild_stamp(index, state=state.status('index', projector)),
+      'search': rebuild_stamp(search, state=state.status('search', projector)),
+    }
 
   def check(self, trail_id: str | None = None) -> list[Checked]:
     checked: list[Checked] = []
     for selected in sorted(self._layout.trail_ids()) if trail_id is None else [trail_id]:
-      with self._snapshot(selected, indexed=False) as snapshot:
+      with self._snapshot(selected, derivations=()) as snapshot:
         checked.append(snapshot.checked())
     return checked
