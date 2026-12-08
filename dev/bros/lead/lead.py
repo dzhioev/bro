@@ -7,8 +7,6 @@ from bro.datasources.references import (
   llm_providers,
   mu,
   permission_model,
-  permissions,
-  permissions_cheatsheet,
   ride,
   trails,
 )
@@ -99,8 +97,6 @@ class Lead(Bro):
     man(llm_providers),
     man(mu),
     man(permission_model),
-    man(permissions),
-    man(permissions_cheatsheet),
   ]
   spells = (lead.spells.orchestrate, dev.spells.open_task)
   system_prompt = SYSTEM_PROMPT

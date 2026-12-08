@@ -152,7 +152,7 @@ A subpackage with a map of its own is pointed at, not described here.
 - `workspace/` — the dependency-light workspace contracts core services read, including `paths.py` for runtime and mount paths and the mint-directory environment name;
   see `workspace/AGENTS.md` and `reference/ride.md`, "Home settings", for installation and host harness selections
 - `bros/bro/` — the core distribution's sole concrete persona, inside the shared PEP 420 `bros` namespace.
-  It defines `Bro(BaseBro)`, the minimal bro registered as `bro`, with a minimal go-to system prompt and no MCP servers.
+  It defines `Bro(BaseBro)`, the minimal bro registered as `bro`, with a go-to system prompt and the permission references used by `spell::ask`.
   Bros normally inherit from this `Bro`, so they pick up the shared defaults via the MRO walk;
   inherit from `BaseBro` only when opting out of those defaults is the persona's point.
   It owns the shared spells inherited by the concrete-Bro family (the `bros.bro.spells` package):

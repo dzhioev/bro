@@ -1,8 +1,7 @@
 # Browser scenarios
 
 How a bro that summons `@browser` words its request, keeps the browser for more than one answer, and gets a signed-in profile, a visible view, or a downloaded file.
-Each section is one scenario;
-the grammar behind the grants is `permissions`, the everyday setups are `permissions-cheatsheet`, and talk rights in general are the `ask` spell's.
+If your manual lists them, use `man-source::read` with topic `permissions` for the grammar behind grants or `permissions-cheatsheet` for everyday setups.
 
 ## What the browser does
 
