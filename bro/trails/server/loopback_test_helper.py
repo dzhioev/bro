@@ -100,10 +100,14 @@ def serve(app: web.Application, *, workers: int | None = None) -> Iterator[str]:
 
 
 @contextmanager
-def serve_store(store: TrailsStore, *, legacy: LegacyLocalStore | None = None) -> Iterator[str]:
+def serve_store(
+  store: TrailsStore, *, legacy: LegacyLocalStore | None = None, background_reindex: bool = False
+) -> Iterator[str]:
   with TemporaryDirectory() as temporary:
     legacy = LegacyLocalStore(Path(temporary)) if legacy is None else legacy
-    with serve(create_app(legacy, TOKENS, v2_store=store)) as url:
+    with serve(
+      create_app(legacy, TOKENS, v2_store=store, background_reindex=background_reindex)
+    ) as url:
       yield url
 
 

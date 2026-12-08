@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from bro.trails import reading
+from bro.trails.derivations import Derivation, stamp_state
 from bro.trails.display.core import DisplayDataError
 from bro.trails.display.records import (
   AssistantText,
@@ -29,7 +30,7 @@ from bro.trails.display.records import (
   UserInput,
 )
 from bro.trails.lineage import fork_chain
-from bro.trails.model import CallPointer, Header, NoProjector, Row, TrailPointer
+from bro.trails.model import BuildStamp, CallPointer, Header, NoProjector, Row, TrailPointer
 from bro.trails.projectors import MESSAGE_TYPES, Projector, registry
 from bro.trails.store import TrailsStore
 
@@ -124,6 +125,19 @@ def _index_status(header: Header, projector: Projector | None) -> str | None:
   ):
     return f'behind ({index["by"]} through {index["through"]}/{header["extent"]})'
   return None
+
+
+def _stamp_status(
+  header: Header, projector: Projector | None, derivation: Derivation, stamp: BuildStamp | None
+) -> str:
+  extent = header['extent']
+  state = stamp_state(derivation, stamp, header['id'], extent, projector)
+  if stamp is None:
+    return state
+  status = f'{state} ({stamp["by"]} through {stamp["through"]}/{extent})'
+  if (failure := stamp.get('failed')) is not None:
+    status += f'; failed at step {failure["step"]}: {failure["error"]}'
+  return status
 
 
 def _model(header: Header) -> str | None:
@@ -349,11 +363,8 @@ class RecordedAdapter(MessageAdapter):
       fields.append(('forked from', f'{edge["trail_id"]} @ step {edge["step"]} ({edge["kind"]})'))
     if 'summoned_by' in header:
       fields.append(('summoned by', _format_summon(header['summoned_by'])))
-    status = _index_status(header, projector)
-    if status is not None:
-      fields.append(('index', status))
-    elif index is not None:
-      fields.append(('index', f'{index["by"]} through {index["through"]}'))
+    fields.append(('index', _stamp_status(header, projector, 'index', index)))
+    fields.append(('search', _stamp_status(header, projector, 'search', header['search'])))
     if index is not None:
       if 'subject' in index:
         fields.append(('subject', index['subject']))

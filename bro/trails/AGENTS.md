@@ -230,6 +230,9 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 - `server/v2.py` serves the record-scheme store under `/v2` when the app is given that store.
   Long operations stream heartbeats and end with one result or error object.
   Responses preserve key order, including in projected arguments, tool-result content, attachments and usage.
+- `server/reindexer.py` owns worker election, listening and progress.
+  The holder's dedicated session runs the scan and each build transaction, with no open transaction while idle.
+  `derivations.py` defines the `trails index` coverage counts for both stores.
 - `network.py` implements the `service` backend over `/v2`.
 
 - `legacy/model.py` owns `TRAIL_FORMAT`, `StartRequest`, the `git` header vocabulary and validator, shared validation constants, trail/step/lineage records, and body helpers.

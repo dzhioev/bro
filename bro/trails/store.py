@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from bro.base import credentials
+from bro.trails.derivations import IndexReport
 from bro.trails.model import (
   AppendConflict as AppendConflict,
   BuildStamp,
@@ -191,6 +192,9 @@ class TrailsStore(ABC):
 
   @abstractmethod
   def delete_trail(self, trail_id: str) -> TrailExtent: ...
+
+  @abstractmethod
+  def index_report(self) -> IndexReport: ...
 
   @abstractmethod
   def reindex(self, trail_id: str) -> Reindexed: ...
