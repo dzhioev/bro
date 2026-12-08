@@ -9,7 +9,7 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
 
 - `model.py` owns the start, stored and served documents, and record and tool digests.
   `validate_exported_header` reads an import's input without accepting served inferences or derivations.
-- `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
+- `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp, the message envelope and the reads of a call's system prompt and tool list.
   `search_text.py` owns the search revision and entry derivation.
 - `search.py` owns search queries, cursors, and coverage for completed trails.
   `search_plan.py` resolves and orders named fork segments.
@@ -300,6 +300,7 @@ The recorded adapter takes launch context from `run.launch_context`, and project
 Finite reads collect ordered row windows concurrently;
 follow reads only the rows beyond its cursor.
 `reading.py` handles local message projection when the service has no projector and checks fold coverage before reading credited calls.
+It also reads the system prompt and tool list in force at a step through the installed projector.
 `cost.py` prices credited calls through the provider named by `run.recipe.type`.
 `trail_cost` returns `None` for an incomplete index or an unpriced call, while `strict_trail_cost` raises;
 neither follows lineage or summon edges.

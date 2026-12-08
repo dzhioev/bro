@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, NotRequired, TypedDict, cast, get_args
+from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, cast, get_args
 
 from bro.base.lulid import is_lulid
 
@@ -218,7 +218,7 @@ def is_record_format(value: object) -> bool:
   return isinstance(value, str) and re.fullmatch(r'[a-z][a-z0-9-]*', value) is not None
 
 
-def is_sha256(value: object) -> bool:
+def is_sha256(value: object) -> TypeGuard[str]:
   return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 

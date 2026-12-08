@@ -6,7 +6,7 @@ from bro.native_trails.format import BRO_FORMAT, STEP_LINE_FORMAT
 from bro.native_trails.projector import BRO_PROJECTOR
 from bro.trails.model import Declared, Record, canonical_json_bytes
 from bro.trails.projector_test_helper import assert_legacy_parity
-from bro.trails.projectors import ProjectorRegistry, empty_fold
+from bro.trails.projectors import ProjectorRegistry, StoredTools, empty_fold
 
 # Format-2 step lines emitted by the run log writer with fixture inputs.
 _RUN_LOG = r"""
@@ -154,3 +154,41 @@ def test_native_credits_a_stopped_call_even_without_usage():
   fold, entry = BRO_PROJECTOR.fold(empty_fold(), 4, record)
   assert entry.get('call') == {'model': response['model'], 'usage': {}}
   assert fold['usage'] == {}
+
+
+def _step(kind: str, body: object = 'text', **fields) -> str:
+  return json.dumps({'at': '2026-11-20T10:00:00.000000Z', 'kind': kind, 'body': body, **fields})
+
+
+def test_in_force_reads_stop_at_the_latest_record_naming_their_value():
+  parent_tools, child_tools = 'a' * 64, 'b' * 64
+  parent = [
+    _step('system_prompt', 'Parent prompt.'),
+    _step('llm_call', {}, tools_sha256=parent_tools),
+  ]
+  child = [_step('system_prompt', 'Child prompt.'), _step('user_input')]
+
+  def newest_first(*segments: list[str]):
+    for segment in segments:
+      yield from reversed(segment)
+    raise AssertionError('read past the record that names the value')
+
+  assert BRO_PROJECTOR.system_prompt(newest_first(child)) == 'Child prompt.'
+  assert BRO_PROJECTOR.tools(
+    newest_first([*child, _step('llm_call', {}, tools_sha256=child_tools)])
+  ) == StoredTools(child_tools)
+  assert BRO_PROJECTOR.tools(newest_first(child, parent)) == StoredTools(parent_tools)
+  assert BRO_PROJECTOR.system_prompt(iter(['not json', _step('user_input')])) is None
+  assert BRO_PROJECTOR.tools(iter(child)) is None
+
+
+@pytest.mark.parametrize(
+  ('read', 'record', 'error'),
+  [
+    (BRO_PROJECTOR.tools, _step('llm_call', {}), 'tool list digest'),
+    (BRO_PROJECTOR.system_prompt, _step('system_prompt', ['not', 'text']), 'body must be text'),
+  ],
+)
+def test_in_force_reads_refuse_a_malformed_prompt_or_call(read, record, error):
+  with pytest.raises(ValueError, match=error):
+    read(iter([record]))

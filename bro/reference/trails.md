@@ -49,6 +49,9 @@ Each record holding a decoded model response yields an `llm_call` message, with 
 provider-specific fields nested in usage stay in the raw `usage` of the credited call.
 Count and price calls using credited row entries from a fold covering the whole trail,
 not the `llm_call` messages, which can share a response id.
+The projector also reads the records that set the system prompt and the tool list a call ran under:
+a `bro` trail's `system_prompt` step and each `llm_call`'s `tools_sha256`,
+and the `api-request-shape` record a `claude` trail's `api-request` names.
 
 `trails reindex` leaves newer index and search stamps untouched and reports them as refused.
 Without a matching projector, the service answers message reads with HTTP 501.
@@ -250,6 +253,8 @@ For the AWS deployment, see the repository's [trails service deployment guide](h
 | `rewind steps ID` | The trail's original records, labeled with step, timestamp and kind when available. |
 | `rewind search PATTERN [ID…]` | Search recorded messages and stream hits with their trail and step. |
 | `rewind tree ID` | The fork hierarchy, with edge kinds and steps. |
+| `rewind system-prompt ID [--step N]` | The system prompt in force at the step, as text. |
+| `rewind tools ID [--step N]` | The tool definitions in force at the step, as JSON. |
 
 For `rewind list`, `--harness`, `--bro`, `--provider` and `--model` match the names recorded on the trail;
 `--forked-from ID` selects its direct forks.
@@ -270,6 +275,11 @@ a block combining a tool call and its result names both steps, as in `143–144 
 A missing parent, an out-of-range fork step or a cycle stops the chain there;
 a notice marks the break before the history that could be read.
 `rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
+
+`rewind system-prompt` and `rewind tools` print what the latest record at or before `--step` set, reading through fork ancestors;
+the step defaults to the trail's last.
+The tools are printed in the shape the trail recorded them.
+A step that no record sets them for is an error.
 
 ### Searching recorded messages
 

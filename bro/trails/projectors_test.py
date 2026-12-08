@@ -24,6 +24,8 @@ _PROJECTOR = Projector(
   messages=raw_message,
   message_types=frozenset({'harness_event'}),
   owner=lambda header: None,
+  system_prompt=lambda records: None,
+  tools=lambda records: None,
 )
 
 

@@ -21,7 +21,7 @@ from bro.trails.contract_test_helper import start_request
 from bro.trails.derivations import empty_coverage
 from bro.trails.display import ColorMode, preset
 from bro.trails.local import LocalStore
-from bro.trails.model import Edge, Record, TransientUnavailable
+from bro.trails.model import Edge, Record, TransientUnavailable, tools_sha256
 from bro.trails.network import NetworkStore
 from bro.trails.projectors import registry
 from bro.trails.search import SearchCoverage, SearchPage
@@ -98,6 +98,7 @@ def _write(
   edge: Edge | None = None,
   harness: str = 'bro',
   record: Record | None = None,
+  tools: dict[str, list] | None = None,
 ) -> str:
   request = start_request(edge=edge)
   request['record'] = (
@@ -110,7 +111,7 @@ def _write(
   )
   trail_id = store.start_trail(request)['id']
   if records:
-    store.append_records(trail_id, 0, list(records))
+    store.append_records(trail_id, 0, list(records), tools=tools)
   return trail_id
 
 
@@ -120,6 +121,139 @@ def _native(text: str, kind: str = 'user_input') -> str:
 
 def _claude_user(text: str) -> str:
   return json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text}})
+
+
+def _native_call(tools: list) -> str:
+  response = {
+    'model': 'fixture-model',
+    'status': 'completed',
+    'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'reply'}]}],
+  }
+  return json.dumps(
+    {
+      'at': '2026-11-30T12:00:00Z',
+      'kind': 'llm_call',
+      'wire': 'responses',
+      'body': {'request': {}, 'response': response},
+      'tools_sha256': tools_sha256(tools),
+    }
+  )
+
+
+def test_system_prompt_and_tools_read_what_a_resumed_bro_trail_ran_under(open_reader, capsys):
+  store = open_reader()
+  parent_tools = [{'type': 'function', 'name': 'read', 'description': 'Read a file.\nWhole.'}]
+  child_tools = [*parent_tools, {'type': 'function', 'name': 'write', 'description': 'Write é.'}]
+  parent = _write(
+    store,
+    _native('Parent prompt.', 'system_prompt'),
+    _native_call(parent_tools),
+    _native('past the fork'),
+    tools={tools_sha256(parent_tools): parent_tools},
+  )
+  child = _write(
+    store,
+    _native('Child prompt.', 'system_prompt'),
+    _native('resumed'),
+    _native_call(child_tools),
+    edge={'trail_id': parent, 'step': 1, 'kind': 'resume'},
+    tools={tools_sha256(child_tools): child_tools},
+  )
+
+  def printed(*arguments: str) -> str:
+    assert rewind.main(['rewind', *arguments]) == 0
+    return capsys.readouterr().out
+
+  assert printed('system-prompt', parent) == 'Parent prompt.\n'
+  assert printed('system-prompt', child) == 'Child prompt.\n'
+  assert json.loads(printed('tools', child)) == child_tools
+  assert json.loads(printed('tools', child, '--step', '1')) == parent_tools
+  assert 'Write é.' in printed('tools', child)
+
+  assert run_cli('bro.trails.rewind', ['rewind', 'tools', parent, '--step', '0']) == 1
+  assert capsys.readouterr().err.endswith(f'no tool list is in force at step 0 of trail {parent}\n')
+  assert run_cli('bro.trails.rewind', ['rewind', 'system-prompt', child, '--step', '3']) == 1
+  assert 'step 3 lies outside the 3 rows' in capsys.readouterr().err
+
+
+def test_system_prompt_and_tools_follow_a_claude_request_to_the_shape_its_parent_holds(
+  open_reader, capsys
+):
+  store = open_reader()
+  shape = {
+    'system': [
+      {'type': 'text', 'text': 'You are Claude Code.'},
+      {'type': 'text', 'text': '\nBro.'},
+    ],
+    'tools': [{'name': 'Read', 'description': 'Read a file.', 'input_schema': {}}],
+  }
+  request = json.dumps({'type': 'api-request', 'shapeHash': 'fixture-shape', 'keep': 0, 'tail': []})
+  parent = _write(
+    store,
+    json.dumps({'type': 'api-request-shape', 'shapeHash': 'fixture-shape', 'shape': shape}),
+    request,
+    harness='claude',
+  )
+  child = _write(
+    store,
+    _claude_user('resumed'),
+    request,
+    harness='claude',
+    edge={'trail_id': parent, 'step': 1, 'kind': 'resume'},
+  )
+
+  assert rewind.main(['rewind', 'system-prompt', child]) == 0
+  assert capsys.readouterr().out == 'You are Claude Code.\nBro.\n'
+  assert rewind.main(['rewind', 'tools', child]) == 0
+  assert json.loads(capsys.readouterr().out) == shape['tools']
+
+
+def test_in_force_reads_reach_a_fork_ancestor_only_when_the_value_lies_there(open_reader, capsys):
+  store = open_reader()
+  missing = lulid()
+  orphan = _write(
+    store,
+    _native('Child prompt.', 'system_prompt'),
+    edge={'trail_id': missing, 'step': 4, 'kind': 'resume'},
+  )
+  assert rewind.main(['rewind', 'system-prompt', orphan]) == 0
+  assert capsys.readouterr().out == 'Child prompt.\n'
+  assert run_cli('bro.trails.rewind', ['rewind', 'tools', orphan]) == 1
+  assert capsys.readouterr().err.endswith(f'trail not found: {missing}\n')
+
+
+def test_tools_read_fetches_only_the_row_windows_back_to_the_latest_call(
+  open_reader, monkeypatch, capsys
+):
+  store = open_reader()
+  tools = [{'type': 'function', 'name': 'read', 'description': 'Read a file.'}]
+  records = [
+    _native('Prompt.', 'system_prompt'),
+    *(_native(f'input {step}') for step in range(2 * ROW_PAGE_SIZE)),
+    _native_call(tools),
+  ]
+  trail = _write(store, *records, tools={tools_sha256(tools): tools})
+  fetch = store.get_rows
+  requested: list[int | None] = []
+
+  def get_rows(trail_id, *, after=None, limit=None):
+    requested.append(after)
+    return fetch(trail_id, after=after, limit=limit)
+
+  monkeypatch.setattr(store, 'get_rows', get_rows)
+  monkeypatch.setattr(rewind, 'default_store', lambda: store)
+  assert rewind.main(['rewind', 'tools', trail]) == 0
+  assert json.loads(capsys.readouterr().out) == tools
+  assert requested and all(
+    after is not None and after >= len(records) - ROW_PAGE_SIZE - 1 for after in requested
+  )
+
+
+def test_in_force_reads_name_a_format_no_installed_projector_reads(open_reader, capsys):
+  store = open_reader()
+  trail = _write(store, 'raw', record={'format': 'uninstalled', 'version': 8, 'id': 'record'})
+  assert run_cli('bro.trails.rewind', ['rewind', 'system-prompt', trail]) == 1
+  assert 'no projector for uninstalled record version 8' in capsys.readouterr().err
 
 
 def test_lists_shows_walks_and_searches_the_recorded_fork_through_the_contract(open_reader, capsys):
@@ -619,8 +753,8 @@ def test_pager_is_only_used_for_a_finite_retained_tty_document(monkeypatch):
   monkeypatch.setattr(rewind.pager, 'page', paged.append)
   configuration = preset('rewind-show', color=ColorMode.NEVER)
 
-  rewind._emit_document('finite', {'no_pager': False, 'follow': False}, configuration)
-  rewind._emit_document('follow', {'no_pager': False, 'follow': True}, configuration)
+  rewind._emit_document('finite', {'no_pager': False, 'follow': False}, paging=configuration.paging)
+  rewind._emit_document('follow', {'no_pager': False, 'follow': True}, paging=configuration.paging)
 
   assert paged == ['finite']
   assert target.getvalue() == 'follow'

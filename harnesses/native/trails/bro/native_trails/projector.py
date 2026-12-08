@@ -1,13 +1,15 @@
 """Projection of version 2 native run log records."""
 
+from collections.abc import Iterable
 from typing import Any, cast
 
-from bro.trails.model import Declared, Fold, RowEntry
+from bro.trails.model import Declared, Fold, RowEntry, is_sha256
 from bro.trails.projectors import (
   MESSAGE_TYPES,
   Message,
   MessageType,
   Projector,
+  StoredTools,
   add_usage,
   call_from_response,
   count_kind,
@@ -93,6 +95,34 @@ def _owner(header: Declared) -> str | None:
   return header['run'].get('bro')
 
 
+def _latest(records: Iterable[str], kind: str) -> dict[str, Any] | None:
+  for record in records:
+    line = parse_record(record)
+    if line is not None and line.get('kind') == kind:
+      return line
+  return None
+
+
+def _system_prompt(records: Iterable[str]) -> str | None:
+  line = _latest(records, 'system_prompt')
+  if line is None:
+    return None
+  body = line.get('body')
+  if not isinstance(body, str):
+    raise ValueError('system_prompt body must be text')
+  return body
+
+
+def _tools(records: Iterable[str]) -> StoredTools | None:
+  line = _latest(records, 'llm_call')
+  if line is None:
+    return None
+  digest = line.get('tools_sha256')
+  if not is_sha256(digest):
+    raise ValueError('llm_call names no tool list digest')
+  return StoredTools(digest)
+
+
 BRO_PROJECTOR = Projector(
   format='bro',
   fold_revision=3,
@@ -102,4 +132,6 @@ BRO_PROJECTOR = Projector(
   messages=_messages,
   message_types=MESSAGE_TYPES,
   owner=_owner,
+  system_prompt=_system_prompt,
+  tools=_tools,
 )

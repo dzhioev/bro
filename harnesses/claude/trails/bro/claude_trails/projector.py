@@ -1,5 +1,6 @@
 """Projection of version 1 Claude Code transcript records."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from bro.trails.model import Declared, Fold, RowEntry
@@ -165,6 +166,55 @@ def _owner(header: Declared) -> str | None:
   return workspace if isinstance(workspace, str) else None
 
 
+def _system_text(system: Any) -> str:
+  if isinstance(system, str):
+    return system
+  if not isinstance(system, list) or not all(
+    isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+    for block in system
+  ):
+    raise ValueError('request shape system must be text or text blocks')
+  # the model reads the blocks back to back, with no separator between them
+  return ''.join(block['text'] for block in system)
+
+
+def _request_shape(records: Iterable[str]) -> dict | None:
+  """The `api-request-shape` the latest `api-request` names, holding what that request
+  sent; it omits a system prompt or tool list the request did not send."""
+  shape_hash: str | None = None
+  for record in records:
+    line = parse_record(record) or {}
+    kind = line.get('type')
+    if shape_hash is None:
+      if kind == 'api-request':
+        shape_hash = line.get('shapeHash')
+        if not isinstance(shape_hash, str) or not shape_hash:
+          raise ValueError('api-request names no shape hash')
+    elif kind == 'api-request-shape' and line.get('shapeHash') == shape_hash:
+      shape = line.get('shape')
+      if not isinstance(shape, dict):
+        raise ValueError(f'request shape {shape_hash} is not an object')
+      return shape
+  if shape_hash is not None:
+    raise ValueError(f'no earlier record holds request shape {shape_hash}')
+  return None
+
+
+def _system_prompt(records: Iterable[str]) -> str | None:
+  shape = _request_shape(records)
+  return None if shape is None else _system_text(shape.get('system', ''))
+
+
+def _tools(records: Iterable[str]) -> list | None:
+  shape = _request_shape(records)
+  if shape is None:
+    return None
+  tools = shape.get('tools', [])
+  if not isinstance(tools, list):
+    raise ValueError('request shape tools must be a list')
+  return tools
+
+
 CLAUDE_PROJECTOR = Projector(
   format='claude',
   fold_revision=2,
@@ -186,4 +236,6 @@ CLAUDE_PROJECTOR = Projector(
     }
   ),
   owner=_owner,
+  system_prompt=_system_prompt,
+  tools=_tools,
 )
