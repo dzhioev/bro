@@ -34,6 +34,7 @@ from bro.trails.model import (
 )
 from bro.trails.projectors import Message, Projector, count_kind, message, registry
 from bro.trails.reading import IncompleteIndexError
+from bro.trails.search import SearchPage, SearchQuery, Walk
 from bro.trails.store import TrailsStore
 from bro.trails.transfer import export_trails, exported_header, import_layout
 
@@ -46,6 +47,7 @@ class Projection:
   failing: bool = False
   installed: bool = True
   folded: list[int] | None = None
+  projected_messages: dict[str, list[Message]] | None = None
 
   def fold(self, state: Fold, step: int, record: str) -> tuple[Fold, RowEntry]:
     if self.folded is not None:
@@ -60,6 +62,8 @@ class Projection:
   def messages(self, step: int, record: str) -> list[Message]:
     if step == self.fail_messages_at:
       raise RuntimeError('broken message')
+    if self.projected_messages is not None and record in self.projected_messages:
+      return self.projected_messages[record]
     return [message(step, None, 'user_input', content=record)]
 
   def get(self, record: Record) -> Projector | None:
@@ -797,6 +801,229 @@ class StoreContract:
       ] == records
       with pytest.raises(TrailCollision):
         import_layout(changed, destination)
+
+  def test_search_filters_message_time_and_resolves_tools_across_pages(
+    self, stores: StoreFactory, projection: Projection, clock: Clock
+  ) -> None:
+    when = timestamp(clock.now)
+    projection.projected_messages = {
+      'early': [
+        message(0, timestamp(clock.now - timedelta(days=1)), 'user_input', content='target')
+      ],
+      'choices': [
+        message(1, when, 'tool_call', tool_name='First', call_id='repeat', arguments='target'),
+        message(1, when, 'tool_call', tool_name='Read\0File', call_id='repeat', arguments='target'),
+        message(1, when, 'tool_result', call_id='repeat', content='target'),
+        message(1, when, 'tool_result', call_id='unknown', content='target'),
+        message(1, when, 'notification', event='prompt_snapshot', content='target'),
+        message(1, when, 'system_prompt', content='target'),
+        message(1, when, 'notification', event='other', content='target'),
+        message(1, timestamp(clock.now + timedelta(days=1)), 'assistant', content='target'),
+      ],
+    }
+    with stores('search') as store:
+      request = start_request()
+      request['run']['recipe'] = {'type': 'fixture', 'model': 'version-a'}
+      trail = store.start_trail(request)['id']
+      store.append_records(trail, 0, ['early', 'choices', 'target without a timestamp'])
+      other = store.start_trail(start_request())['id']
+      store.append_records(other, 0, ['target'])
+      query: SearchQuery = {
+        'pattern': 'TARGET',
+        'ignore_case': True,
+        'harness': 'missing,fix*',
+        'bro': 'd?v',
+        'provider': 'fixture',
+        'model': 'version-*',
+        'start': '2026-11-30',
+        'end': '2026-12-01',
+      }
+      hits = [hit for page in search_pages(store, query, limit=1) for hit in page['hits']]
+      assert [(hit['trail_id'], hit['step'], hit['position']) for hit in hits] == [
+        (trail, 1, position) for position in (0, 1, 2, 3, 6)
+      ]
+      assert hits[0]['lines'] == [{'text': 'target', 'match': True, 'spans': [(0, 6)]}]
+      tools = search_pages(store, {**query, 'tool': 'Read*', 'types': 'tool_*'}, limit=1)
+      assert [(hit['type'], hit.get('tool_name')) for page in tools for hit in page['hits']] == [
+        ('tool_call', 'Read\0File'),
+        ('tool_result', 'Read\0File'),
+      ]
+      prompts = store.search({**query, 'types': 'system_prompt'})
+      assert [hit['type'] for hit in prompts['hits']] == ['notification', 'system_prompt']
+      included = store.search({**query, 'system_prompts': True})
+      assert [hit['position'] for hit in included['hits']] == list(range(7))
+      with pytest.raises(TrailNotFound):
+        store.search({'pattern': 'target', 'trails': [lulid()]})
+
+  def test_search_chain_order_deduplicates_prefixes_and_stops_at_a_break(
+    self, stores: StoreFactory, clock: Clock
+  ) -> None:
+    with stores('chains') as store:
+      parent = start_request()
+      root = store.start_trail(parent)['id']
+      store.append_records(root, 0, ['target root 0', 'target root 1', 'target root 2'])
+      clock.now += timedelta(seconds=1)
+      child = start_request(edge={'kind': 'branch', 'trail_id': root, 'step': 2})
+      older = store.start_trail(child)['id']
+      store.append_records(older, 0, ['target older'])
+      clock.now += timedelta(seconds=1)
+      child = start_request(edge={'kind': 'branch', 'trail_id': root, 'step': 0})
+      newer = store.start_trail(child)['id']
+      store.append_records(newer, 0, ['target newer'])
+      clock.now += timedelta(seconds=1)
+      child = start_request(edge={'kind': 'branch', 'trail_id': older, 'step': 9})
+      broken = store.start_trail(child)['id']
+      store.append_records(broken, 0, ['target broken'])
+      pages = search_pages(
+        store,
+        {'pattern': 'target', 'trails': [older, newer, root], 'chain': True},
+        limit=1,
+      )
+      assert [(hit['trail_id'], hit['step']) for page in pages for hit in page['hits']] == [
+        (root, 0),
+        (newer, 0),
+        (root, 1),
+        (root, 2),
+        (older, 0),
+      ]
+      assert sum(page['coverage']['current'] for page in pages) == 3
+      page = store.search({'pattern': 'target', 'trails': [broken], 'chain': True})
+      assert [hit['trail_id'] for hit in page['hits']] == [older, broken]
+      assert page['coverage']['current'] == page['coverage']['failed'] == 1
+      page = store.search({'pattern': 'target'})
+      assert [hit['trail_id'] for hit in page['hits']] == [broken, newer, older, root, root, root]
+
+  def test_search_keeps_a_chain_cut_when_parent_grows_between_pages(
+    self,
+    stores: StoreFactory,
+  ) -> None:
+    with stores('growing-chain') as store:
+      ancestor = store.start_trail(start_request())['id']
+      store.append_records(ancestor, 0, ['target ancestor'])
+      parent = store.start_trail(
+        start_request(edge={'kind': 'branch', 'trail_id': ancestor, 'step': 0})
+      )['id']
+      store.append_records(parent, 0, ['target parent'])
+      child = store.start_trail(
+        start_request(edge={'kind': 'branch', 'trail_id': parent, 'step': 1})
+      )['id']
+      store.append_records(child, 0, ['target child'])
+      query: SearchQuery = {'pattern': 'target', 'trails': [child], 'chain': True}
+      first = store.search(query, limit=1)
+      assert [hit['trail_id'] for hit in first['hits']] == [parent]
+      assert first['next'] is not None
+      store.append_records(parent, 1, ['target appended'])
+      second = store.search(query, first['next'])
+      assert [hit['trail_id'] for hit in second['hits']] == [child]
+      assert second['coverage']['failed'] == 1
+      assert second['next'] is None
+
+  def test_search_page_character_bound_is_between_entries(self, stores: StoreFactory) -> None:
+    text = '\n'.join(['x' * 415] * 21 + ['target' + 'x' * 415] + ['x' * 415] * 20)
+    record = '\n'.join([text] * 30)
+    with stores('characters') as store:
+      trail = store.start_trail(start_request())['id']
+      store.append_records(trail, 0, [record] * 4)
+      query: SearchQuery = {'pattern': 'target', 'before': 20, 'after': 20}
+      first, last = search_pages(store, query)
+      assert {hit['step'] for hit in first['hits']} == {0, 1, 2}
+      assert {hit['step'] for hit in last['hits']} == {3}
+      assert len(first['hits']) == 3 * len(last['hits'])
+
+  def test_search_budget_resumes_after_rejected_headers_and_entries(
+    self, stores: StoreFactory, clock: Clock, monkeypatch: pytest.MonkeyPatch
+  ) -> None:
+    with stores('budget') as store:
+      found = start_request()
+      trail = store.start_trail(found)['id']
+      store.append_records(trail, 0, ['target first', 'target second'])
+      clock.now += timedelta(seconds=1)
+      excluded = start_request()
+      excluded['run']['bro'] = 'other'
+      store.start_trail(excluded)
+      ticks = 0.0
+      passed, advance = Walk.passed, Walk.advance
+
+      def pass_trail(self, segment):
+        nonlocal ticks
+        passed(self, segment)
+        if not segment.selected:
+          ticks = self.deadline
+
+      def advance_entry(self, *args, **kwargs):
+        nonlocal ticks
+        advance(self, *args, **kwargs)
+        ticks = self.deadline
+
+      monkeypatch.setattr('bro.trails.search.monotonic', lambda: ticks)
+      monkeypatch.setattr(Walk, 'passed', pass_trail)
+      monkeypatch.setattr(Walk, 'advance', advance_entry)
+      rejected, first, second, done = search_pages(store, {'pattern': 'target', 'bro': 'dev'})
+      assert rejected['hits'] == [] and rejected['reached'] == timestamp(clock.now)
+      assert [hit['step'] for hit in first['hits']] == [0]
+      assert [hit['step'] for hit in second['hits']] == [1]
+      assert done['hits'] == [] and done['coverage']['trails'] == 1
+      assert done['reached'] == store.get_trail(trail)['started_at']
+
+  def test_search_coverage_follows_the_build_read(
+    self, stores: StoreFactory, projection: Projection
+  ) -> None:
+    with stores('coverage') as store:
+      projection.installed = False
+      absent = store.start_trail(start_request())['id']
+      store.append_records(absent, 0, ['not indexed'])
+      assert store.search({'pattern': 'target'})['coverage']['absent'] == 1
+      projection.installed = True
+      trail = store.start_trail(start_request())['id']
+      store.append_records(trail, 0, ['target', 'target'])
+      query: SearchQuery = {'pattern': 'target', 'trails': [trail]}
+      page = store.search(query, limit=1)
+      assert page['coverage']['trails'] == 0 and page['next'] is not None
+      store.reindex(trail)
+      last = store.search(query, page['next'])
+      assert [hit['step'] for hit in last['hits']] == [1]
+      assert last['coverage']['older'] == 1
+      assert store.search(query)['coverage']['current'] == 1
+      projection.fail_messages_at = 1
+      store.reindex(trail)
+      assert store.search(query)['coverage']['failed'] == 1
+
+  def test_search_skips_a_message_that_cannot_finish(
+    self, stores: StoreFactory, monkeypatch: pytest.MonkeyPatch
+  ) -> None:
+    from bro.trails import search
+    from bro.trails.search_text import EntryMatchTimeout
+
+    match_entry = search.match_entry
+
+    def time_out_first(entry, *args, **kwargs):
+      if entry['step'] == 0:
+        raise EntryMatchTimeout('test timeout')
+      return match_entry(entry, *args, **kwargs)
+
+    monkeypatch.setattr(search, 'match_entry', time_out_first)
+    with stores('timeout') as store:
+      trail = store.start_trail(start_request())['id']
+      store.append_records(trail, 0, ['target', 'target'])
+      page = store.search({'pattern': 'target'})
+      assert page['skipped'] == [{'trail_id': trail, 'step': 0, 'position': 0}]
+      assert [hit['step'] for hit in page['hits']] == [1]
+
+
+def search_pages(
+  store: TrailsStore, query: SearchQuery, *, limit: int | None = None
+) -> list[SearchPage]:
+  cursor = None
+  pages: list[SearchPage] = []
+  seen: set[str] = set()
+  while True:
+    page = store.search(query, cursor, limit)
+    pages.append(page)
+    cursor = page['next']
+    if cursor is None:
+      return pages
+    assert cursor not in seen and len(pages) < 100
+    seen.add(cursor)
 
 
 def transfer_between(source: StoreFactory, destination: StoreFactory, tmp_path: Path) -> None:

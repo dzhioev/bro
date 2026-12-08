@@ -170,6 +170,15 @@ The counts include failures and the rows not covered by behind or absent stamps.
 On PostgreSQL it also reports the active reindexer's holder, last processed trail, count of rebuilt trails and average rows per second;
 without an active reindexer that field is `null`.
 
+### Searching over the service
+
+`POST /v2/search` takes a `query` object and optional `cursor` and `limit` fields.
+The query requires a `pattern` and can restrict the walk to named `trails`, follow their fork `chain`, or filter by trail attributes and message properties.
+Its `start` and `end` bounds apply to message timestamps, not trail lifetimes.
+The response groups matching and context lines by entry and reports the trails completed and any locations the page skipped.
+Send the same query with the response's `next` cursor until it is null, even if a page has no hits.
+A busy server can refuse a page with HTTP 503; `NetworkStore` retries these refusals for up to 30 seconds.
+
 ### Running your own PostgreSQL store
 
 The store supports PostgreSQL 14 through 18 and does not require AWS.

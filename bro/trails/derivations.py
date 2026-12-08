@@ -106,7 +106,7 @@ class IndexReport(TypedDict):
   reindexer: ReindexProgress | None
 
 
-def _coverage_counts() -> CoverageCounts:
+def empty_coverage() -> CoverageCounts:
   return {'current': 0, 'behind': 0, 'older': 0, 'absent': 0, 'failed': 0, 'rows_behind': 0}
 
 
@@ -120,8 +120,8 @@ def register_revisions(report: IndexReport, projector: Projector) -> None:
 def empty_report() -> IndexReport:
   report: IndexReport = {
     'revisions': {'text': TEXT_REVISION, 'projectors': {}},
-    'index': _coverage_counts(),
-    'search': _coverage_counts(),
+    'index': empty_coverage(),
+    'search': empty_coverage(),
     'reindexer': None,
   }
   for projector in registry.projectors():
@@ -140,11 +140,11 @@ def count_coverage(
   through = 0 if stamp is None else stamp['through']
   if stamp is not None and state in ('behind', 'current') and failure_active(stamp):
     counts['failed'] += 1
+  elif state == 'older' or earlier_entries:
+    counts['older'] += 1
   elif state == 'absent':
     counts['absent'] += 1
     counts['rows_behind'] += extent
-  elif state == 'older' or earlier_entries:
-    counts['older'] += 1
   elif through < extent:
     counts['behind'] += 1
     counts['rows_behind'] += extent - through

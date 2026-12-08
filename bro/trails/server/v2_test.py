@@ -46,6 +46,7 @@ from bro.trails.wire import APPEND_MAX_BYTES
   [
     ('POST', '/v2/trails', 'write'),
     ('POST', '/v2/list', 'read'),
+    ('POST', '/v2/search', 'read'),
     ('GET', '/v2/trails/{id}', 'read'),
     ('POST', '/v2/trails/{id}/rows', 'write'),
     ('GET', '/v2/trails/{id}/rows', 'read'),

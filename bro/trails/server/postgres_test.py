@@ -2,7 +2,7 @@ import json
 import sys
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from itertools import product
@@ -41,6 +41,7 @@ from bro.trails.local import LocalStore
 from bro.trails.model import Fold, PermissionDenied, Record, RowEntry, StoredHeader, trail_sha256
 from bro.trails.network import NetworkStore
 from bro.trails.projectors import Message, Projector, empty_fold, message
+from bro.trails.search import SearchQuery
 from bro.trails.server import postgres, reindexer
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, NetworkFactory, serve_store
 from bro.trails.server.postgres import PostgresStore
@@ -1315,3 +1316,442 @@ def test_index_report_counts_retained_search_entries_as_older_until_replaced(
     assert report['search']['older'] == 1 and report['search']['rows_behind'] == 0
     assert store._build_chunk(trail_id, 'search', build, None, None) == (2, True)
     assert store.index_report()['search']['current'] == 1
+
+
+def test_search_without_trigrams_pages_to_the_end_without_preparing_statements(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  search = postgres_search.search
+  checked = []
+
+  def inspect(database, *args, **kwargs):
+    with monkeypatch.context() as patch:
+      patch.setattr(database, 'prepare_threshold', 0)
+      before = database.execute('SELECT name FROM pg_prepared_statements', prepare=False).fetchall()
+      page = search(database, *args, **kwargs)
+      after = database.execute('SELECT name FROM pg_prepared_statements', prepare=False).fetchall()
+      assert before == after
+      checked.append(page['next'])
+      return page
+
+  monkeypatch.setattr(postgres_search, 'search', inspect)
+  projection = Projection()
+  with PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store:
+    trail = store.start_trail(start_request())['id']
+    store.append_records(trail, 0, [f'row {number:05d}' for number in range(8)])
+    pages = search_pages(store, {'pattern': '[0-9]{5}'}, limit=2)
+    assert [hit['step'] for page in pages for hit in page['hits']] == list(range(8))
+    assert checked[-1] is None and len(checked) > 1
+
+
+def test_search_cancellation_halves_batches_and_skips_a_single_slow_trail(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  projection = Projection()
+  clock = Clock()
+  with PostgresStore(
+    postgres_database, workers=2, projector_for=projection.get, clock=clock
+  ) as store:
+    ordered = []
+    for _ in range(4):
+      trail = store.start_trail(start_request())['id']
+      store.append_records(trail, 0, ['target'])
+      ordered.insert(0, trail)
+      clock.now += timedelta(seconds=1)
+    slow = ordered[0]
+    hanging = postgres_search._KEYS.replace(
+      'SELECT batch.ordinality',
+      'WITH pause AS MATERIALIZED (SELECT pg_sleep(10)) SELECT batch.ordinality',
+      1,
+    ).replace(
+      'WHERE e.trail_id = ANY(%s)',
+      'WHERE (SELECT count(*) FROM pause) = 1 AND e.trail_id = ANY(%s)',
+    )
+    from bro.trails.server import postgres
+
+    monkeypatch.setattr(postgres, '_STATEMENT_TIMEOUT_MS', 10)
+    scan = postgres_search._scan_batch
+    sizes = []
+
+    def suspend_selected_batch(database, walk, batch, *args, **kwargs):
+      sizes.append(len(batch))
+      with monkeypatch.context() as patch:
+        if batch[0].trail.id == slow:
+          patch.setattr(postgres_search, '_KEYS', hanging)
+        return scan(database, walk, batch, *args, **kwargs)
+
+    monkeypatch.setattr(postgres_search, '_scan_batch', suspend_selected_batch)
+    pages = search_pages(store, {'pattern': 'target'})
+    assert sizes[:3] == [4, 2, 1]
+    assert [item for page in pages for item in page['skipped']] == [{'trail_id': slow}]
+    assert [hit['trail_id'] for page in pages for hit in page['hits']] == ordered[1:]
+
+
+def test_busy_search_refuses_without_occupying_the_recording_worker_and_network_retries(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.base import retry
+  from bro.trails.network import NetworkStore
+  from bro.trails.server import postgres_search
+  from bro.trails.server.loopback_test_helper import http_connection, http_request
+
+  started, release, retrying = Event(), Event(), Event()
+  search = postgres_search.search
+
+  def block_first(*args, **kwargs):
+    if not started.is_set():
+      started.set()
+      assert release.wait(10)
+    return search(*args, **kwargs)
+
+  def wait_for_worker(_: float):
+    retrying.set()
+    first.result(timeout=10)
+
+  monkeypatch.setattr(postgres_search, 'search', block_first)
+  monkeypatch.setattr(retry, 'sleep', wait_for_worker)
+  projection = Projection()
+  with (
+    PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store,
+    serve_store(store) as url,
+    NetworkStore(url, ALL_PERMISSIONS) as client,
+    http_connection(url) as connection,
+    ExitStack() as cleanup,
+  ):
+    executor = cleanup.enter_context(ThreadPoolExecutor(2))
+    cleanup.callback(release.set)
+    query: SearchQuery = {'pattern': 'target'}
+    first = executor.submit(client.search, query)
+    assert started.wait(10)
+    with http_request(connection, 'POST', '/v2/search', payload={'query': query}) as response:
+      assert response.status == 503
+      response.read()
+    trail = client.start_trail(start_request())['id']
+    client.append_records(trail, 0, ['target'])
+    second = executor.submit(client.search, query)
+    assert retrying.wait(10)
+    release.set()
+    for result in (first, second):
+      assert [hit['trail_id'] for hit in result.result(timeout=10)['hits']] == [trail]
+
+
+def test_search_coverage_does_not_count_a_prefix_extended_during_matching(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails.search import Walk
+
+  projection = Projection()
+  with PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store:
+    trail = store.start_trail(start_request())['id']
+    store.append_records(trail, 0, ['target first'])
+    projection.fail_messages_at = 1
+    store.append_records(trail, 1, ['target second'])
+    projection.fail_messages_at = None
+    match = Walk.match
+
+    def extend_prefix(self, entry, pattern):
+      assert store._build(trail, 'search')
+      return match(self, entry, pattern)
+
+    with monkeypatch.context() as patch:
+      patch.setattr(Walk, 'match', extend_prefix)
+      page = store.search({'pattern': 'target'})
+    assert [hit['step'] for hit in page['hits']] == [0]
+    assert page['next'] is None
+    assert page['coverage']['behind'] == 1 and page['coverage']['rows_behind'] == 1
+    assert [hit['step'] for hit in store.search({'pattern': 'target'})['hits']] == [0, 1]
+
+
+def test_search_named_discovery_resumes_without_reading_a_shared_ancestor_twice(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails import search
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  ticks = 0.0
+  fetched: list[str] = []
+  named_headers = postgres_search._named_headers
+
+  def advance_lookup(database, walk, names):
+    nonlocal ticks
+    rows = named_headers(database, walk, names)
+    fetched.extend(names)
+    ticks += 3.0
+    return rows
+
+  projection = Projection()
+  clock = Clock()
+  with PostgresStore(
+    postgres_database, workers=2, projector_for=projection.get, clock=clock
+  ) as store:
+    parent = store.start_trail(start_request())['id']
+    store.append_records(parent, 0, ['target'])
+    children = []
+    for _ in range(5):
+      clock.now += timedelta(seconds=1)
+      child = store.start_trail(
+        start_request(edge={'kind': 'branch', 'trail_id': parent, 'step': 0})
+      )['id']
+      children.append(child)
+      store.append_records(child, 0, ['target'])
+    monkeypatch.setattr(search, 'HEADER_WINDOW', 2)
+    monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+    monkeypatch.setattr(postgres_search, '_named_headers', advance_lookup)
+    query: SearchQuery = {'pattern': 'target', 'trails': children, 'chain': True}
+    pages = search_pages(store, query, limit=1)
+    assert pages[0]['hits'] == pages[1]['hits'] == []
+    assert fetched == [*children, parent]
+    assert [hit['trail_id'] for page in pages for hit in page['hits']] == [
+      parent,
+      *reversed(children),
+    ]
+
+
+def test_search_metadata_uses_remaining_budget_and_defers_coverage_without_losing_it(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails import search
+  from bro.trails.server import postgres_search
+
+  ticks = 0.0
+  scan_batch = postgres_search._scan_batch
+  metadata = postgres_search._metadata
+  budgets = []
+
+  def exhaust_budget(database, walk, *args):
+    nonlocal ticks
+    scan_batch(database, walk, *args)
+    ticks = walk.deadline
+
+  @contextmanager
+  def observe_timeout(database, walk):
+    with metadata(database, walk):
+      row = database.execute(
+        "SELECT setting::integer AS milliseconds FROM pg_settings WHERE name = 'statement_timeout'",
+        prepare=False,
+      ).fetchone()
+      assert row is not None
+      budgets.append(row['milliseconds'])
+      assert 0 < row['milliseconds'] <= walk.remaining_seconds() * 1000
+      yield
+
+  projection = Projection()
+  with PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store:
+    trails = [store.start_trail(start_request())['id'] for _ in range(2)]
+    for trail in trails:
+      store.append_records(trail, 0, ['target'])
+    monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+    monkeypatch.setattr(postgres_search, '_metadata', observe_timeout)
+    monkeypatch.setattr(postgres_search, '_scan_batch', exhaust_budget)
+    query: SearchQuery = {'pattern': 'target'}
+    first = store.search(query)
+    [first_hit] = first['hits']
+    assert first_hit['trail_id'] in trails
+    assert first['coverage']['trails'] == 0 and first['next'] is not None
+    assert first['reached'] is None
+    store.reindex(first_hit['trail_id'])
+    monkeypatch.setattr(postgres_search, '_scan_batch', scan_batch)
+    last = store.search(query, first['next'])
+    assert {hit['trail_id'] for hit in last['hits']} == set(trails) - {first_hit['trail_id']}
+    assert last['next'] is None
+    assert last['reached'] is not None
+    assert last['coverage']['current'] == last['coverage']['older'] == 1
+    assert not last['skipped']
+    assert len(budgets) >= 3
+
+
+def test_search_cancellation_skips_every_remaining_segment_of_the_same_trail(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  projection = Projection()
+  clock = Clock()
+  with PostgresStore(
+    postgres_database, workers=2, projector_for=projection.get, clock=clock
+  ) as store:
+    root = store.start_trail(start_request())['id']
+    store.append_records(root, 0, ['target'] * 3)
+    children = []
+    for bound in (2, 0):
+      clock.now += timedelta(seconds=1)
+      child = store.start_trail(
+        start_request(edge={'kind': 'branch', 'trail_id': root, 'step': bound})
+      )['id']
+      children.append(child)
+      store.append_records(child, 0, ['target'])
+    scan = postgres_search._scan_batch
+
+    def cancel_first_segment(database, walk, batch, *args):
+      if any(segment.trail.id == root and segment.upper == 0 for segment in batch):
+        raise psycopg.errors.QueryCanceled('test cancellation')
+      return scan(database, walk, batch, *args)
+
+    monkeypatch.setattr(postgres_search, '_scan_batch', cancel_first_segment)
+    pages = search_pages(store, {'pattern': 'target', 'chain': True, 'trails': children})
+    assert [hit['trail_id'] for page in pages for hit in page['hits']] == children[::-1]
+    assert [item for page in pages for item in page['skipped']] == [{'trail_id': root}]
+    assert sum(page['coverage']['trails'] for page in pages) == len(children)
+
+
+@pytest.mark.parametrize('cancel_stamp', [False, True])
+def test_search_resumes_inside_a_selected_trail_before_reading_more_headers(
+  postgres_database, monkeypatch: pytest.MonkeyPatch, cancel_stamp: bool
+) -> None:
+  from bro.trails import search
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  ticks = 0.0
+  headers = postgres_search._headers
+  yielded = []
+  stamp_lookup = postgres_search._states
+  bound_statement = postgres_search._statement_timeout
+  stamp_budget = None
+  cancelled = False
+
+  def observe_timeout(database, milliseconds):
+    nonlocal stamp_budget
+    stamp_budget = milliseconds
+    return bound_statement(database, milliseconds)
+
+  def cancel_sliver(database, batch, projector_for):
+    nonlocal cancelled
+    if cancel_stamp and stamp_budget == 1:
+      cancelled = True
+      raise psycopg.errors.QueryCanceled('test cancellation')
+    return stamp_lookup(database, batch, projector_for)
+
+  def spend_budget_on_headers(database, walk):
+    nonlocal ticks
+    for trail in headers(database, walk):
+      yielded.append(trail.location.id)
+      ticks = walk.deadline - (0.0015 if cancel_stamp else 0.0005)
+      yield trail
+
+  projection = Projection()
+  with PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store:
+    trail = store.start_trail(start_request())['id']
+    store.append_records(trail, 0, ['target'])
+    monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+    monkeypatch.setattr(postgres_search, '_headers', spend_budget_on_headers)
+    monkeypatch.setattr(postgres_search, '_states', cancel_sliver)
+    monkeypatch.setattr(postgres_search, '_statement_timeout', observe_timeout)
+    deferred, completed = search_pages(store, {'pattern': 'target'})
+    assert deferred['hits'] == [] and deferred['next'] is not None
+    assert [hit['trail_id'] for hit in completed['hits']] == yielded == [trail]
+    assert completed['coverage']['current'] == 1 and completed['next'] is None
+    assert cancelled is cancel_stamp
+
+
+def test_search_keeps_hits_when_the_minimum_window_leaving_lookup_is_cancelled(
+  postgres_database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails import search
+  from bro.trails.server import postgres_search
+
+  ticks = 0.0
+  cancelled = False
+  metadata = postgres_search._metadata
+  scan = postgres_search._scan_batch
+
+  def leave_a_sliver(database, walk, *args):
+    nonlocal ticks
+    scan(database, walk, *args)
+    ticks = walk.deadline - 0.0015
+
+  @contextmanager
+  def cancel_when_spent(database, walk):
+    nonlocal cancelled
+    with metadata(database, walk):
+      if walk.pending and walk.remaining_seconds() < 0.002:
+        cancelled = True
+        raise psycopg.errors.QueryCanceled('test cancellation')
+      yield
+
+  projection = Projection()
+  with PostgresStore(postgres_database, workers=2, projector_for=projection.get) as store:
+    trail = store.start_trail(start_request())['id']
+    store.append_records(trail, 0, ['target'])
+    monkeypatch.setattr(search, 'HEADER_WINDOW', 1)
+    monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+    monkeypatch.setattr(postgres_search, '_metadata', cancel_when_spent)
+    monkeypatch.setattr(postgres_search, '_scan_batch', leave_a_sliver)
+    query: SearchQuery = {'pattern': 'target'}
+    first = store.search(query)
+    assert cancelled
+    assert [hit['trail_id'] for hit in first['hits']] == [trail]
+    assert first['reached'] is None and first['coverage']['trails'] == 0
+    assert first['next'] is not None
+    final = store.search(query, first['next'])
+    assert final['hits'] == [] and final['next'] is None
+    assert final['coverage']['current'] == 1
+
+
+@pytest.mark.parametrize('named', [False, True])
+def test_search_keeps_header_progress_when_a_minimum_window_is_cancelled(
+  postgres_database, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+  from bro.trails import search
+  from bro.trails.contract_test_helper import search_pages
+  from bro.trails.server import postgres_search
+
+  ticks = 0.0
+  cancelled = False
+  passed = search.Walk.passed
+  named_headers = postgres_search._named_headers
+  metadata = postgres_search._metadata
+
+  def pass_rejected(self, segment):
+    nonlocal ticks
+    passed(self, segment)
+    if not segment.selected and not named:
+      ticks = self.deadline - 0.0015
+
+  def read_named(database, walk, names):
+    nonlocal ticks
+    result = named_headers(database, walk, names)
+    if not cancelled:
+      ticks = walk.deadline - 0.0015
+    return result
+
+  @contextmanager
+  def cancel_when_spent(database, walk):
+    nonlocal cancelled
+    with metadata(database, walk):
+      if walk.remaining_seconds() < 0.002:
+        cancelled = True
+        raise psycopg.errors.QueryCanceled('test cancellation')
+      yield
+
+  projection = Projection()
+  clock = Clock()
+  with PostgresStore(
+    postgres_database, workers=2, projector_for=projection.get, clock=clock
+  ) as store:
+    selected = store.start_trail(start_request())['id']
+    store.append_records(selected, 0, ['target'])
+    clock.now += timedelta(seconds=1)
+    request = start_request()
+    request['run']['bro'] = 'other'
+    excluded = store.start_trail(request)['id']
+    monkeypatch.setattr(search, 'HEADER_WINDOW', 1)
+    monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+    monkeypatch.setattr(search.Walk, 'passed', pass_rejected)
+    monkeypatch.setattr(postgres_search, '_named_headers', read_named)
+    monkeypatch.setattr(postgres_search, '_metadata', cancel_when_spent)
+    query: SearchQuery = {'pattern': 'target', 'bro': 'dev'}
+    if named:
+      query['trails'] = [excluded, selected]
+    pages = search_pages(store, query)
+    assert cancelled
+    assert pages[0]['hits'] == [] and pages[0]['next'] is not None
+    assert [hit['trail_id'] for page in pages for hit in page['hits']] == [selected]

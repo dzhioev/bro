@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import BinaryIO
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from bro.trails.derivations import (
   derivation_state,
   empty_report,
   register_revisions,
+  should_build,
 )
 from bro.trails.directory import Boundary, StoreDirectory
 from bro.trails.model import (
@@ -64,6 +66,8 @@ from bro.trails.projectors import (
   registry,
   stamp_index,
 )
+from bro.trails.search import HEADER_WINDOW, Search, SearchPage, SearchQuery, SearchStatus, Walk
+from bro.trails.search_plan import SearchTrail
 from bro.trails.search_text import failure_active
 from bro.trails.selectors import TimeRange, TrailSelectors
 from bro.trails.store import (
@@ -97,7 +101,7 @@ from bro.trails.store import (
   row_window,
 )
 
-_INDEX_WRITE_UNAVAILABLE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC, errno.EDQUOT}
+_DERIVATION_WRITE_UNAVAILABLE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC, errno.EDQUOT}
 _DERIVATIONS: tuple[Derivation, ...] = ('index', 'search')
 
 
@@ -529,19 +533,28 @@ class LocalStore(TrailsStore):
         position = snapshot.seek_rows(through, position)
 
   def _build(
-    self, trail_id: str, derivation: Derivation, *, force: bool = False, blocking: bool = True
-  ) -> None:
+    self,
+    trail_id: str,
+    derivation: Derivation,
+    *,
+    force: bool = False,
+    blocking: bool = True,
+    deadline: float | None = None,
+  ) -> bool:
     build = self._prepare_build(trail_id, derivation, force=force, blocking=blocking)
     if build is not None:
       position: _RowPosition | None = _RowPosition()
       while position is not None:
         position = self._build_chunk(trail_id, derivation, build, position, blocking=blocking)
+        if deadline is not None and monotonic() >= deadline:
+          return False
+    return True
 
   def _refresh_index(self, trail_id: str) -> bool:
     try:
       self._build(trail_id, 'index', blocking=False)
     except OSError as error:
-      if isinstance(error, BlockingIOError) or error.errno in _INDEX_WRITE_UNAVAILABLE:
+      if isinstance(error, BlockingIOError) or error.errno in _DERIVATION_WRITE_UNAVAILABLE:
         return False
       raise
     return True
@@ -681,6 +694,96 @@ class LocalStore(TrailsStore):
       'trails': [header for _, header in matches[:size]],
       'next': list_cursor(matches[size - 1][0]) if len(matches) > size else None,
     }
+
+  def search(
+    self, query: SearchQuery, cursor: str | None = None, limit: int | None = None
+  ) -> SearchPage:
+    search = Search(query)
+    walk = Walk(search, cursor, limit)
+    pattern = search.pattern.compile_python()
+
+    def trail(header: StoredHeader) -> SearchTrail:
+      return SearchTrail.from_header(
+        header['id'],
+        header['started_at'],
+        header['extent'],
+        header.get('forked_from'),
+        selected=search.selectors.matches(header['run']),
+      )
+
+    def fetch(names: Iterable[str]) -> Iterator[SearchTrail]:
+      for trail_id in names:
+        try:
+          with self._layout.open_trail(trail_id) as descriptor:
+            yield trail(directory.read_boundary(descriptor).header)
+        except TrailNotFound:
+          continue
+
+    def status(snapshot: local_search.SearchSnapshot) -> SearchStatus:
+      header = snapshot.header
+      return SearchStatus.read(
+        header['id'], header['extent'], header['record'], snapshot.stamp, self._projector_for
+      )
+
+    if walk.named is not None:
+      walk.named.discover(fetch, window=HEADER_WINDOW, expired=lambda: False)
+      walk.start()
+      segments = walk.remaining_named()
+    else:
+      trails = sorted(
+        (trail(state.header) for state in self._headers(derived=False)),
+        key=lambda item: item.location,
+        reverse=True,
+      )
+      walk.start()
+      segments = walk.remaining_trails(trails)
+    for segment in segments:
+      if segment.searchable:
+        walk.enter(segment)
+        trail_id = segment.trail.id
+        try:
+          if trail_id not in walk.visits and not self._read_only:
+            with self._search_snapshot(trail_id) as snapshot:
+              initial = status(snapshot)
+            if should_build(initial.state, initial.stamp):
+              try:
+                completed = self._build(trail_id, 'search', blocking=False, deadline=walk.deadline)
+              except OSError as error:
+                if (
+                  not isinstance(error, BlockingIOError)
+                  and error.errno not in _DERIVATION_WRITE_UNAVAILABLE
+                ):
+                  raise
+                completed = True
+              if not completed:
+                return walk.page()
+          with self._search_snapshot(trail_id) as snapshot:
+            initial = status(snapshot)
+            walk.observe(segment, initial)
+            after = walk.after(segment)
+            for entry, offset in snapshot.resolved_entries(walk.offset(segment, initial.build)):
+              step, position = entry['step'], entry['position']
+              if segment.upper is not None and step > segment.upper:
+                break
+              if (step, position) <= after:
+                continue
+              if search.matches(entry):
+                walk.match(entry, pattern)
+              assert initial.build is not None
+              walk.advance(segment, step, position, file=(initial.build, offset))
+              if walk.full():
+                return walk.page()
+          if segment.last:
+            with self._search_snapshot(trail_id) as snapshot:
+              stamp = snapshot.stamp
+            walk.complete(segment, initial)
+            walk.settle({trail_id: None if stamp is None else stamp['build']})
+        except TrailNotFound:
+          walk.forget(segment)
+      walk.passed(segment)
+      if walk.full():
+        return walk.page()
+    return walk.page(finished=True)
 
   def get_tool(self, digest: str) -> list:
     importing.require_digest(digest)

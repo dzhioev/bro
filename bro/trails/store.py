@@ -36,6 +36,7 @@ from bro.trails.model import (
   trail_sha256,
 )
 from bro.trails.projectors import MESSAGE_TYPES, IndexState, Message, MessageType
+from bro.trails.search import SearchPage, SearchQuery
 from bro.workspace import paths
 
 LIST_PAGE_SIZE = 100
@@ -157,6 +158,11 @@ class TrailsStore(ABC):
     cursor: str | None = None,
     limit: int | None = None,
   ) -> TrailPage: ...
+
+  @abstractmethod
+  def search(
+    self, query: SearchQuery, cursor: str | None = None, limit: int | None = None
+  ) -> SearchPage: ...
 
   @abstractmethod
   def get_rows(

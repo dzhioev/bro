@@ -45,7 +45,7 @@ _ISO_INSTANT = re.compile(
 _CLOCK_UNIT_MICROSECONDS = {2: 3_600_000_000, 4: 60_000_000, 6: 1_000_000}
 
 
-class _Location(TypedDict):
+class SearchKey(TypedDict):
   trail_id: str
   step: int
   position: int
@@ -55,7 +55,7 @@ class _Location(TypedDict):
   ts: NotRequired[str]
 
 
-class SearchEntry(_Location):
+class SearchEntry(SearchKey):
   call_id: NotRequired[str]
   text: str
 
@@ -68,7 +68,7 @@ class SearchLine(TypedDict):
   clipped_end: NotRequired[bool]
 
 
-class SearchHit(_Location):
+class SearchHit(SearchKey):
   lines: list[SearchLine]
   truncated: NotRequired[bool]
 
