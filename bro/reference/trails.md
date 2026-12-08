@@ -39,7 +39,7 @@ An index with the installed fold revision is current when it covers the extent a
 A lower revision is older, and a higher revision or an index for which no projector is installed is newer.
 Reading one trail's header or rows can catch up a behind index or rebuild an absent or older one,
 but never overwrites a newer index or retries an active build failure.
-PostgreSQL also stores search entries derived from projected messages.
+The local and PostgreSQL stores also keep search entries derived from projected messages.
 The header's `search` stamp tracks their revision and coverage separately from `index`.
 Both stamps carry a build identifier and, for a failed build, the step and error.
 Messages are projected directly from records and do not need an index.
@@ -130,8 +130,10 @@ The `trails` credential selects the store for recording and for `rewind`.
   A boxed member joining an existing party instead uses its [member-specific trails root](ride.md#workspaces).
   Inside `store/`, `layout.json` identifies the layout;
   each `trails/<id>/` has a header, `rows.jsonl`, and `fold.json` when an index has been computed.
-  Read-only stores can fold the rows in memory for a trail whose index is absent, behind or older.
+  Read-only stores can fold the rows in memory when the index is absent, older, or behind without an active failure.
   An atomic header commits the row file's byte prefix, so ordinary reads do not wait on an append.
+  `search.json` commits a byte prefix of the current build's `search-<build>.jsonl`;
+  no entries of previous builds are searchable.
   Shared tool lists live under `tools/`, keyed by digest.
 - **Service.** The client credential is `{"base_url":"https://trails.example.net","token":"<client-token>"}`.
   `"backend":"service"` is optional.

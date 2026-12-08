@@ -32,7 +32,7 @@ from bro.trails.model import (
   tools_sha256,
   trail_sha256,
 )
-from bro.trails.projectors import Projector, count_kind, message, registry
+from bro.trails.projectors import Message, Projector, count_kind, message, registry
 from bro.trails.reading import IncompleteIndexError
 from bro.trails.store import TrailsStore
 from bro.trails.transfer import export_trails, exported_header, import_layout
@@ -41,6 +41,8 @@ from bro.trails.transfer import export_trails, exported_header, import_layout
 @dataclass
 class Projection:
   fold_revision: int = 1
+  messages_revision: int = 1
+  fail_messages_at: int | None = None
   failing: bool = False
   installed: bool = True
   folded: list[int] | None = None
@@ -55,16 +57,21 @@ class Projection:
       entry['call'] = {'model': 'gpt-5.6-terra', 'usage': {'input_tokens': 1, 'output_tokens': 1}}
     return count_kind(state, 'input', turn=True), entry
 
+  def messages(self, step: int, record: str) -> list[Message]:
+    if step == self.fail_messages_at:
+      raise RuntimeError('broken message')
+    return [message(step, None, 'user_input', content=record)]
+
   def get(self, record: Record) -> Projector | None:
     if not self.installed or (record['format'], record['version']) != ('fixture', 1):
       return None
     return Projector(
       format='fixture',
       fold_revision=self.fold_revision,
-      messages_revision=1,
+      messages_revision=self.messages_revision,
       versions=frozenset({1}),
       fold=self.fold,
-      messages=lambda step, record: [message(step, None, 'user_input', content=record)],
+      messages=self.messages,
       message_types=frozenset({'user_input'}),
       owner=lambda _: None,
     )
@@ -535,6 +542,64 @@ class StoreContract:
       assert rebuilt['build'] != previous['build']
       assert projection.folded == list(range(4))
 
+  def test_search_stamp_advance_and_forced_rebuild(
+    self, stores: StoreFactory, projection: Projection
+  ) -> None:
+    with stores('search') as store:
+      trail = store.start_trail(start_request())['id']
+      initial = store.get_trail(trail)['search']
+      assert initial is not None and initial['through'] == 0
+      store.append_records(trail, 0, ['first'])
+      committed = {**initial, 'through': 1}
+      assert store.list_trails()['trails'][0]['search'] == committed
+
+      projection.fail_messages_at = 1
+      store.append_records(trail, 1, ['second'])
+      header = store.get_trail(trail)
+      assert header['extent'] == 2 and header['search'] == committed
+      assert header['index'] is not None and header['index']['through'] == 2
+      broken = store.reindex(trail)
+      failed = broken['search']
+      assert broken['index'] is not None and broken['index']['current']
+      assert failed is not None and not failed['current'] and failed['through'] == 0
+      assert failed['build'] != initial['build']
+      assert failed.get('failed') == {'step': 1, 'error': 'broken message'}
+      stored = store.get_trail(trail)['search']
+      projection.fail_messages_at = None
+      store.append_records(trail, 2, ['third'])
+      assert store.get_trail(trail)['search'] == stored
+
+      rebuilt = store.reindex(trail)['search']
+      assert rebuilt is not None and rebuilt['current'] and rebuilt['through'] == 3
+      assert rebuilt['build'] != failed['build'] and 'failed' not in rebuilt
+
+  def test_search_stamp_is_forward_only(self, stores: StoreFactory, projection: Projection) -> None:
+    with stores('search-revisions') as store:
+      projection.messages_revision += 1
+      trail = store.start_trail(start_request())['id']
+      store.append_records(trail, 0, ['first'])
+      current = store.get_trail(trail)['search']
+      assert current is not None and current['through'] == 1
+
+      projection.messages_revision -= 1
+      store.append_records(trail, 1, ['second'])
+      assert store.get_trail(trail)['search'] == current
+      refused = store.reindex(trail)
+      assert refused['index'] is not None and refused['index']['current']
+      assert refused['search'] == {**current, 'current': False, 'refused': True}
+
+      projection.installed = False
+      store.append_records(trail, 2, ['third'])
+      assert store.reindex(trail)['search'] == refused['search']
+      assert store.list_trails()['trails'][0]['search'] == current
+
+      projection.installed = True
+      projection.messages_revision += 2
+      assert store.get_trail(trail)['search'] == current
+      rebuilt = store.reindex(trail)['search']
+      assert rebuilt is not None and rebuilt['current'] and rebuilt['through'] == 3
+      assert rebuilt['by'] != current['by'] and rebuilt['build'] != current['build']
+
   @pytest.mark.parametrize('has_stamp', [False, True])
   def test_messages_never_refresh_an_absent_or_behind_index(
     self, stores: StoreFactory, projection: Projection, has_stamp: bool
@@ -621,7 +686,9 @@ class StoreContract:
       header = exported_header(source.get_trail(trail))
       first = destination.begin_import(header)
       assert first == {'trail_id': trail, 'extent': 0, 'digest': trail_sha256([]), 'created': True}
-      assert destination.get_trail(trail)['index'] is not None
+      imported = destination.get_trail(trail)
+      assert imported['index'] is not None
+      assert imported['search'] is not None and imported['search']['through'] == 0
       with pytest.raises(TrailCollision):
         destination.start_trail(request)
       with pytest.raises(TrailCollision):

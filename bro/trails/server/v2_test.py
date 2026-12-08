@@ -304,8 +304,10 @@ def test_long_route_preserves_result_key_order(tmp_path) -> None:
   with serve_store(store) as url, NetworkStore(url, 'admin') as client:
     actual = client.reindex(trail_id)
     assert list(actual) == list(expected)
-    assert actual['search'] is None
-    assert actual['index'] is not None and actual['index']['current']
+    for kind in ('index', 'search'):
+      direct, served = expected[kind], actual[kind]
+      assert direct is not None and served is not None and served['current']
+      assert list(served) == list(direct)
 
 
 def test_old_reindex_routes_are_absent(tmp_path) -> None:

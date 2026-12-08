@@ -93,11 +93,11 @@ def is_current(path: Path, descriptor: int) -> bool:
 
 
 @contextmanager
-def open_file(directory: int, name: str) -> Iterator[BinaryIO]:
+def open_file(directory: int, name: str, *, writable: bool = False) -> Iterator[BinaryIO]:
   def opener(path: str, flags: int) -> int:
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
 
-  with open(_component(name), 'rb', opener=opener) as stream:
+  with open(_component(name), 'r+b' if writable else 'rb', opener=opener) as stream:
     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
       raise InvalidRequest(f'not a regular store file: {name}')
     yield stream
@@ -125,14 +125,24 @@ def read_boundary(directory: int) -> Boundary:
   return Boundary(validate_stored_header(document), length)
 
 
-def read_rows(stream: BinaryIO, length: int, *, verify_digest: bool = True) -> Iterator[StoredRow]:
+def read_lines(stream: BinaryIO, length: int, name: str) -> Iterator[bytes]:
   remaining = length
   while remaining:
     line = stream.readline(remaining)
     if not line.endswith(b'\n'):
-      raise StoreDirectoryError('committed rows end before the byte boundary')
-    yield validate_stored_row(_decode_json(line, 'rows.jsonl'), verify_digest=verify_digest)
+      raise StoreDirectoryError(f'committed {name} end before the byte boundary')
     remaining -= len(line)
+    yield line
+
+
+def read_json_lines(stream: BinaryIO, length: int, name: str) -> Iterator[object]:
+  for line in read_lines(stream, length, name):
+    yield _decode_json(line, name)
+
+
+def read_rows(stream: BinaryIO, length: int, *, verify_digest: bool = True) -> Iterator[StoredRow]:
+  for value in read_json_lines(stream, length, 'rows'):
+    yield validate_stored_row(value, verify_digest=verify_digest)
 
 
 def _validate_layout(document: object) -> None:

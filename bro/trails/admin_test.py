@@ -173,7 +173,7 @@ def test_check_compares_digests_and_both_id_sets(tmp_path, service, capsys):
   assert capsys.readouterr().out == '1 trails checked\n'
 
 
-def test_reindex_reports_a_null_search_stamp_for_local_storage(tmp_path, service, capsys):
+def test_reindex_reports_both_stamps_for_local_storage(tmp_path, service, capsys):
   destination, url = service
   request = start_request()
   trail_id = request['id']
@@ -185,10 +185,11 @@ def test_reindex_reports_a_null_search_stamp_for_local_storage(tmp_path, service
   index = tmp_path / 'destination' / 'trails' / trail_id / 'fold.json'
   index.unlink()
 
-  assert main(['trails', 'reindex', trail_id]) == 1
+  assert main(['trails', 'reindex', trail_id]) == 0
   rebuilt = json.loads(capsys.readouterr().out)
-  assert rebuilt['trail_id'] == trail_id and rebuilt['search'] is None
-  assert rebuilt['index']['current'] and rebuilt['index']['through'] == 1
+  assert rebuilt['trail_id'] == trail_id
+  for derivation in ('index', 'search'):
+    assert rebuilt[derivation]['current'] and rebuilt[derivation]['through'] == 1
   assert index.is_file()
   assert destination.get_trail(trail_id)['extent'] == 1
 

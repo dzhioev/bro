@@ -18,6 +18,7 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   The atomic header's byte boundary commits the row prefix;
   readers can use that prefix while a writer holds the trail lock.
   Its `fold.json` preserves the fold's key order in its summary and row entries.
+- `local_search.py` writes the local search files and pins committed entry prefixes across build switches.
 - `transfer.py` exports committed prefixes without their derivations and streams store directories in fork order.
   An import proves the prefix it skips and seals with the whole source digest even on a rerun.
 - `contract_test_helper.py` exercises the local and PostgreSQL stores directly and again through `NetworkStore` over loopback;
