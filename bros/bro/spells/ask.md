@@ -10,7 +10,7 @@ A summon needs a usable target in the summoner's host authority
 — read the banner's live `may_summon` row and any conditional `for` restrictions
 — so a denial stays a normal outcome the spell relays.
 
-version: 1.27.0
+version: 1.27.1
 ---
 
 # Ask
@@ -76,7 +76,7 @@ Optional knobs normally follow only from the request:
 - `share` gives the child read access to an artifact ref this session can reach at launch.
   Use `bro::quest_share` for a ref minted later.
 
-The complete grammar and checks are in `bro/reference/permissions.md`; everyday setups are in `bro/reference/permissions_cheatsheet.md`.
+Use `man-source::read` with topic `permissions` for the complete grammar and checks, or `permissions-cheatsheet` for everyday setups.
 
 ## Talk rights
 

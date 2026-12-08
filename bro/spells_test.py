@@ -1,6 +1,7 @@
 import json
 import sys
 import types
+from contextlib import closing
 from itertools import product
 from pathlib import Path
 from typing import Any, Optional, cast
@@ -14,6 +15,7 @@ from bro.base.condition import SetVariable, when
 from bro.base.template import TemplateError
 from bro.base.text_window import BYTE_LIMIT
 from bro.bro import BaseBro, feature
+from bro.datasources.references import permissions, permissions_cheatsheet
 from bro.harness import Harness, get_harness, installed_harness_names
 from bro.llm.mcp import InProcessMCPServer, ToolRegistry
 from bro.mcp import MCPServerSpec, creds
@@ -87,6 +89,20 @@ def _service_server(bro: BaseBro, *, harness: mcp.HarnessLike = 'bro') -> llm_mc
   return bro_module._build_service_server(
     bro, hold='unattended', harness=harness, result_store=results.session_store
   )
+
+
+@pytest.mark.asyncio
+async def test_ask_permission_topics_are_readable_on_the_default_bro():
+  with closing(create_bro('bro')) as bro:
+    servers = {server.namespace: server for server in _servers(bro)}
+    ask = next(tool for tool in await servers[NAMESPACE].list_tools() if tool.name == 'ask')
+    body = await ask.call({})
+    [read] = await servers['man-source'].list_tools()
+
+    assert '`man-source::read`' in body
+    for page in (permissions, permissions_cheatsheet):
+      assert f'`{page.name}`' in body
+      assert await read.call({'topic': page.name}) == page.read()
 
 
 class TestSpellDeclaration:

@@ -20,12 +20,12 @@ async def test_reviewer_serves_review_spells_but_no_author_procedures():
 
 
 def test_claude_surface_selects_the_reference_tools():
-  assert [server.namespace for server in Eyebro().assemble(harness='claude', hold='attended')] == [
+  assert {server.namespace for server in Eyebro().assemble(harness='claude', hold='attended')} == {
     'dev-style-source',
     'man-source',
     'bro',
     'spell',
-  ]
+  }
 
 
 @pytest.mark.asyncio

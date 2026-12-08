@@ -2,14 +2,7 @@ import bro.brog.mcp as brog_mcp
 import bro.dev as dev
 from bro.base.condition import when
 from bro.bro import feature
-from bro.datasources.references import (
-  extending,
-  llm_providers,
-  mu,
-  permission_model,
-  permissions,
-  permissions_cheatsheet,
-)
+from bro.datasources.references import extending, llm_providers, mu, permission_model
 from bro.dev import references
 from bro.mcp import ANY, brash, creds, delegation, files, man, mount, source, web
 from bro.workflow.commit_footer import provision_hooks
@@ -68,8 +61,6 @@ class Dev(Bro):
     man(llm_providers),
     man(mu),
     man(permission_model),
-    man(permissions),
-    man(permissions_cheatsheet),
   ]
   spells = (
     dev.spells.audit,

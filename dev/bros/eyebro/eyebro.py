@@ -1,11 +1,5 @@
 import bros.eyebro as eyebro
-from bro.datasources.references import (
-  llm_providers,
-  mu,
-  permission_model,
-  permissions,
-  permissions_cheatsheet,
-)
+from bro.datasources.references import llm_providers, mu, permission_model
 from bro.dev import references
 from bro.mcp import ANY, brash, creds, files, man, source, web
 from bros.bro import Bro
@@ -58,8 +52,6 @@ class Eyebro(Bro):
     man(llm_providers),
     man(mu),
     man(permission_model),
-    man(permissions),
-    man(permissions_cheatsheet),
   ]
   spells = (eyebro.spells.review_diff, eyebro.spells.review)
   system_prompt = SYSTEM_PROMPT
