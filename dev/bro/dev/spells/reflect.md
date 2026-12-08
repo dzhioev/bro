@@ -51,7 +51,7 @@ and `rewind search <pattern> <trail-id>…` finds matching messages at their rec
 Read each run against the version of the definition in force during it, not the current files.
 The trail carries most of it:
 a spell as the `spell::<name>` or `bro::cast` result,
-the system prompt as a claude trail's `prompt_snapshot` notice or a bro trail's `system_prompt` step (`rewind steps`),
+the system prompt and the tool definitions as `rewind system-prompt <trail-id>` and `rewind tools <trail-id>` print them, with `--step` for a step mid-run,
 a doc as the tool served it,
 and authority through the launch line, descriptor/gift/cap audit records where available, and banner `may_summon`, `permits`, and `may_give` projections.
 A trail may show explicit credential flags, overrides, or a resolution failure without retaining the full hydrated store.

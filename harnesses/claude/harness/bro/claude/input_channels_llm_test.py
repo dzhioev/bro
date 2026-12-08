@@ -29,7 +29,9 @@ from bro.claude.live_claude_test_helper import (
 )
 from bro.claude.system_prompt import session_append_prompt
 from bro.claude.trail_recorder import Recorder
+from bro.trails import reading
 from bro.trails.local import LocalStore
+from bro.trails.model import Header
 from bro.trails.record.recording_map import RecordingMap
 from bro.trails.record.session import ManagedSession
 
@@ -107,7 +109,7 @@ def _claude_config(config: Path, repository: Path) -> None:
   (config / 'settings.json').write_text(json.dumps(_SESSION_SETTINGS_JSON))
 
 
-def _recorded_messages(
+def _recorded_trail(
   root: Path,
   claude: Path,
   monkeypatch: pytest.MonkeyPatch,
@@ -116,9 +118,9 @@ def _recorded_messages(
   instruction_text: str,
   prompt: str,
   watch_line: str | None = None,
-) -> list[dict]:
+) -> tuple[LocalStore, Header]:
   """record a print session, handing it `watch_line` through a watch at its
-  first turn end when one is given, and return the trail's messages."""
+  first turn end when one is given, and return the store and the trail's header."""
   repository = root / 'repository'
   repository.mkdir()
   subprocess.run(['git', 'init', '-q'], cwd=repository, check=True)
@@ -211,6 +213,10 @@ def _recorded_messages(
   )
   assert recorder.finalize() is True
   [header] = list(store.iter_trails(harness='claude'))
+  return store, header
+
+
+def _messages(store: LocalStore, header: Header) -> list[dict]:
   return [
     dict(message) for message in store.collect_messages(header['id'], extent=header['extent'])
   ]
@@ -253,7 +259,7 @@ def _tool_schema(tool: dict) -> dict | None:
 def test_claude_trail_records_every_model_input_channel(
   tmp_path: Path, claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  messages = _recorded_messages(
+  store, header = _recorded_trail(
     tmp_path,
     claude,
     monkeypatch,
@@ -262,6 +268,7 @@ def test_claude_trail_records_every_model_input_channel(
     prompt=_USER_INPUT,
     watch_line=_WATCH_LINE,
   )
+  messages = _messages(store, header)
 
   snapshots = [
     message['content'] for message in messages if message.get('event') == 'prompt_snapshot'
@@ -314,6 +321,12 @@ def test_claude_trail_records_every_model_input_channel(
     message.get('type') == 'tool_result' and _contains(message, _MCP_RESULT) for message in messages
   )
 
+  last_step = header['extent'] - 1
+  system_prompt = reading.system_prompt_in_force(store, header, last_step)
+  assert system_prompt is not None and appended_prompt in system_prompt
+  tools = reading.tools_in_force(store, header, last_step) or []
+  assert any(tool.get('description') == _MCP_DESCRIPTION for tool in tools), tools
+
 
 def _strings(value: Any) -> Iterable[str]:
   if isinstance(value, str):
@@ -329,13 +342,15 @@ def _strings(value: Any) -> Iterable[str]:
 def test_claude_trail_records_agents_md_loaded_in_place_of_claude_md(
   tmp_path: Path, claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  messages = _recorded_messages(
-    tmp_path,
-    claude,
-    monkeypatch,
-    instruction_name='AGENTS.md',
-    instruction_text=_AGENTS_INSTRUCTIONS,
-    prompt='Reply exactly AGENTS-PROBE-DONE without using a tool.',
+  messages = _messages(
+    *_recorded_trail(
+      tmp_path,
+      claude,
+      monkeypatch,
+      instruction_name='AGENTS.md',
+      instruction_text=_AGENTS_INSTRUCTIONS,
+      prompt='Reply exactly AGENTS-PROBE-DONE without using a tool.',
+    )
   )
 
   assert _contains(_notice(messages, 'instructions'), _AGENTS_INSTRUCTIONS)

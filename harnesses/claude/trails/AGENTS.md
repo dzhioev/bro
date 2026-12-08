@@ -8,6 +8,8 @@ The package `__init__.py` stays empty.
 `bro/claude_trails/projector.py` folds and projects the transcript lines through the `bro.trail_projectors` entry for `claude`.
 The fold credits calls by the last billed response id, which allows one credit across successive records of the same response.
 Message projection identifies each response record by its response id whether or not the fold credits that record.
+Its system prompt and tool list reads follow Claude Code's request records,
+which `harnesses/claude/harness/bro/claude/input_channels_llm_test.py` holds the pinned release to.
 
 Formatting, linting, typing and the test gate belong to the repository root.
 Build with `uv build --package bro-claude-trails`.

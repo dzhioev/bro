@@ -44,6 +44,12 @@ A distribution contributes through these `[project.entry-points]` groups of its 
   increase `fold_revision` when its fold changes, and `messages_revision` when its messages change, including changes in wire decoding.
   `fold(state, step, record)` returns the next fold state and the row entry, including any call credited to that record.
   `messages(step, record)` projects the record alone, leaving unreadable records as raw harness events.
+  `system_prompt(records)` and `tools(records)` read what a call ran under.
+  Each takes the conversation's records newest first:
+  the trail's own from the step asked about back to its first, then each fork ancestor's from its fork step back.
+  Each returns what the latest record naming its value set, reading no further than that record, or `None` when no record names one.
+  `tools` returns the list as recorded, or a `bro.trails.projectors.StoredTools` naming a list the store holds under its digest.
+  Both raise `ValueError` when the record naming the value is malformed.
 
 The `bro.` entry-point namespace defines the runtime toolset's roots:
 any installed distribution contributing an entry in a group with that prefix joins the bundle, with its counted dependency closure (the ride reference, "Runtime bundles").

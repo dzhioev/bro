@@ -1,11 +1,26 @@
-"""Read projected messages and credited calls."""
+"""Read projected messages, the context calls ran under, and credited calls."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 
-from bro.trails.model import CreditedCall, Header, NoProjector, RowEntry, validate_row_entry
-from bro.trails.projectors import Message, MessageType, index_state, registry
-from bro.trails.store import TrailsStore, message_types
+from bro.trails.lineage import fork_ancestors
+from bro.trails.model import (
+  CreditedCall,
+  Header,
+  InvalidRequest,
+  NoProjector,
+  RowEntry,
+  validate_row_entry,
+)
+from bro.trails.projectors import (
+  Message,
+  MessageType,
+  Projector,
+  StoredTools,
+  index_state,
+  registry,
+)
+from bro.trails.store import ROW_PAGE_SIZE, TrailsStore, message_types
 
 
 def messages(
@@ -33,6 +48,57 @@ def messages(
     for event in projector.messages(row['step'], row['record'])
     if selected is None or event['type'] in selected
   ]
+
+
+class MalformedTrail(ValueError):
+  pass
+
+
+def system_prompt_in_force(store: TrailsStore, header: Header, step: int) -> str | None:
+  return _in_force(store, header, step, lambda projector: projector.system_prompt)
+
+
+def tools_in_force(store: TrailsStore, header: Header, step: int) -> list | None:
+  tools = _in_force(store, header, step, lambda projector: projector.tools)
+  return store.get_tool(tools.sha256) if isinstance(tools, StoredTools) else tools
+
+
+def _in_force[Value](
+  store: TrailsStore,
+  header: Header,
+  step: int,
+  reader: Callable[[Projector], Callable[[Iterable[str]], Value]],
+) -> Value:
+  """What the trail's conversation had in force at `step`, its fork ancestors included."""
+  trail_id, extent, record = header['id'], header['extent'], header['record']
+  projector = registry.get(record)
+  if projector is None:
+    raise NoProjector(record['format'], record['version'])
+  if type(step) is not int or not 0 <= step < extent:
+    raise InvalidRequest(f'step {step} lies outside the {extent} rows trail {trail_id} holds')
+  try:
+    return reader(projector)(_records_newest_first(store, header, step, projector))
+  except InvalidRequest:
+    raise
+  except ValueError as error:
+    raise MalformedTrail(f'malformed recorded trail {trail_id}: {error}') from error
+
+
+def _records_newest_first(
+  store: TrailsStore, header: Header, step: int, projector: Projector
+) -> Iterator[str]:
+  for segment, bound in fork_ancestors(header, store.get_trail):
+    segment_id, extent = segment['id'], segment['extent']
+    if registry.get(segment['record']) is not projector:
+      raise ValueError(f'fork ancestor {segment_id} records another format')
+    stop = (step if bound is None else bound) + 1
+    if stop > extent:
+      raise ValueError(f'fork step {stop - 1} lies past the {extent} rows trail {segment_id} holds')
+    while stop > 0:
+      start = max(0, stop - ROW_PAGE_SIZE)
+      for row in reversed(store.collect_rows(segment_id, extent=stop, tail_from=start)):
+        yield row['record']
+      stop = start
 
 
 class IncompleteIndexError(ValueError):

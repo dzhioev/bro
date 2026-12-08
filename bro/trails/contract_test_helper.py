@@ -32,7 +32,13 @@ from bro.trails.model import (
   tools_sha256,
   trail_sha256,
 )
-from bro.trails.projectors import Message, Projector, count_kind, message, registry
+from bro.trails.projectors import (
+  Message,
+  Projector,
+  count_kind,
+  message,
+  registry,
+)
 from bro.trails.reading import IncompleteIndexError
 from bro.trails.search import SearchPage, SearchQuery, Walk
 from bro.trails.store import TrailsStore
@@ -78,6 +84,8 @@ class Projection:
       messages=self.messages,
       message_types=frozenset({'user_input'}),
       owner=lambda _: None,
+      system_prompt=lambda _: None,
+      tools=lambda _: None,
     )
 
 

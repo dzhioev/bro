@@ -175,3 +175,59 @@ def test_utf8_record_with_an_escaped_lone_surrogate_remains_raw():
   assert event['type'] == 'harness_event'
   assert event.get('raw') == record
   canonical_json_bytes((folded, entry, event))
+
+
+def _shape(shape_hash: str, shape: dict) -> str:
+  return json.dumps({'type': 'api-request-shape', 'shapeHash': shape_hash, 'shape': shape})
+
+
+def _request(shape_hash: str) -> str:
+  return json.dumps({'type': 'api-request', 'shapeHash': shape_hash, 'keep': 0, 'tail': []})
+
+
+def test_in_force_reads_follow_the_latest_request_to_its_shape():
+  system = [
+    {'type': 'text', 'text': 'You are Claude Code.'},
+    {'type': 'text', 'text': '\nPersona.'},
+  ]
+  first_tools, later_tools = [{'name': 'Read'}], [{'name': 'Read'}, {'name': 'TaskStop'}]
+  records = [
+    _shape('first', {'system': system, 'tools': first_tools}),
+    _request('first'),
+    json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'Load TaskStop.'}}),
+    _shape('later', {'system': system, 'tools': later_tools}),
+    _request('later'),
+    _request('first'),
+  ]
+
+  def through(step: int) -> list[str]:
+    return list(reversed(records[: step + 1]))
+
+  assert CLAUDE_PROJECTOR.system_prompt(through(0)) is None
+  assert CLAUDE_PROJECTOR.tools(through(0)) is None
+  assert CLAUDE_PROJECTOR.system_prompt(through(2)) == 'You are Claude Code.\nPersona.'
+  assert CLAUDE_PROJECTOR.tools(through(2)) == first_tools
+  assert CLAUDE_PROJECTOR.tools(through(4)) == later_tools
+  assert CLAUDE_PROJECTOR.tools(through(5)) == first_tools
+
+
+def test_in_force_reads_take_a_shape_without_system_or_tools_as_empty():
+  records = [_request('bare'), _shape('bare', {})]
+  assert CLAUDE_PROJECTOR.system_prompt(records) == ''
+  assert CLAUDE_PROJECTOR.tools(records) == []
+
+
+@pytest.mark.parametrize(
+  ('records', 'error'),
+  [
+    ([_request('missing'), _shape('other', {})], 'no earlier record holds request shape missing'),
+    ([json.dumps({'type': 'api-request'})], 'names no shape hash'),
+    (
+      [_request('image'), _shape('image', {'system': [{'type': 'image'}]})],
+      'system must be text',
+    ),
+  ],
+)
+def test_in_force_reads_refuse_a_request_whose_shape_cannot_be_read(records, error):
+  with pytest.raises(ValueError, match=error):
+    CLAUDE_PROJECTOR.system_prompt(iter(records))

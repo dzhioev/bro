@@ -71,6 +71,13 @@ class Message(TypedDict):
 
 
 @dataclass(frozen=True)
+class StoredTools:
+  """A tool list the store holds under its digest."""
+
+  sha256: str
+
+
+@dataclass(frozen=True)
 class Projector:
   format: str
   fold_revision: int
@@ -80,6 +87,8 @@ class Projector:
   messages: Callable[[int, str], list[Message]]
   message_types: frozenset[MessageType]
   owner: Callable[[Declared], str | None]
+  system_prompt: Callable[[Iterable[str]], str | None]
+  tools: Callable[[Iterable[str]], list | StoredTools | None]
 
   def __post_init__(self) -> None:
     if not is_record_format(self.format):
