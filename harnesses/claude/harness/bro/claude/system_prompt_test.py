@@ -1,3 +1,5 @@
+import pytest
+
 import bro.claude.system_prompt as ride_system_prompt
 from bro.bro import BaseBro
 from bro.broker.environment import BROKER_TALK
@@ -5,6 +7,11 @@ from bro.summon import SUMMONED_ENV
 
 
 class TestSessionAppendPrompt:
+  @pytest.mark.parametrize('hold', ['guided', 'attended', 'detached', 'unattended'])
+  def test_precedence_rule_opens_the_append_prompt(self, hold):
+    preamble, _, _ = ride_system_prompt.session_append_prompt(hold, 'bro').partition('\n\n')
+    assert preamble == ride_system_prompt._APPEND_PROMPT_PREAMBLE
+
   def test_includes_base_prompts(self):
     out = ride_system_prompt.session_append_prompt('guided', 'bro')
     assert 'Interaction policy' in out

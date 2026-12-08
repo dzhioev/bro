@@ -214,6 +214,8 @@ In boxed isolation the server runs inside the container, so the scoped credentia
 For every `ride solo|along` session, `harnesses/claude/harness/bro/claude/system_prompt.py:session_append_prompt` builds the `--append-system-prompt` text:
 the base prompts from `bro/prompts/shared/*` and the top-level reference docs the loader registers (see `bro/prompts/AGENTS.md` for the inventory), plus the session bro's own persona prompts (`BaseBro.persona` — the selected bro),
 so the session carries the bro's policies under Claude's own harness.
+The append prompt opens by giving the session's instructions precedence over Claude Code's default instructions where they conflict,
+without relaxing harm refusals or procedure and platform gates.
 `shared/` is also injected into every bro;
 the top-level reference docs are Claude-Code-specific and reach no other harness.
 The text also carries the hold fragment, rendered at launch by `bro.prompts.hold_fragment` from the session's `--hold` level (the level files live in `bro/prompts/holds/` — see `bro/prompts/AGENTS.md`, "Hold text"),
