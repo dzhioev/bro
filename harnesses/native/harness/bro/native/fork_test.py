@@ -2,11 +2,11 @@ from unittest.mock import Mock
 
 import pytest
 
-import bro.fork as fork_module
-from bro.fork import fork, latest_fork_point, replay_prefix
+import bro.native.fork as fork_module
 from bro.llm.resolved import ResolvedRecipe
 from bro.llm.tracker import RunFork
 from bro.native.echo_declaration import Recipe as EchoRecipe
+from bro.native.fork import fork, latest_fork_point, replay_prefix
 from bro.native.harness import BRO
 from bro.native.run_log import read
 from bro.native.run_log_test_helper import conversation_log as log, echo_call as call
@@ -125,7 +125,7 @@ async def test_a_notice_leads_the_first_exchange_without_starting_a_turn(tmp_pat
   writer.end('ok')
   runner = fork(writer.path, surface='call', notice='[notice: resumed]')
   with runner:
-    assert not runner.inbox.has_news()
+    assert not runner.wake_queue.has_news()
     await runner.send('next', surface='call')
     await runner.send('again', surface='call')
   assert runner.run_log is not None

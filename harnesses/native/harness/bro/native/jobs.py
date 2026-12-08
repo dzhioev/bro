@@ -18,7 +18,7 @@ from bro.base.credential_environment import overlay
 from bro.base.text_window import BYTE_LIMIT, DEFAULT_LIMIT, apply_limit, format_size, take_head
 
 if TYPE_CHECKING:
-  from bro.inbox import Inbox
+  from bro.native.wake_queue import WakeQueue
 
 JobMode = Literal['fg', 'bg']
 
@@ -65,7 +65,7 @@ class Job:
     mode: JobMode = 'bg',
     *,
     policy: Optional[Path] = None,
-    inbox: Optional['Inbox'] = None,
+    wake_queue: Optional['WakeQueue'] = None,
     spool_memory_bytes: int = SPOOL_MEMORY_BYTES,
   ):
     """start `command`: in brash under `policy`, or in bash where there is none."""
@@ -74,7 +74,7 @@ class Job:
     self.id = job_id
     self.command = command
     self.mode: JobMode = mode
-    self._inbox = inbox
+    self._wake_queue = wake_queue
     self._condition = threading.Condition()
     self._spool = tempfile.SpooledTemporaryFile(
       max_size=spool_memory_bytes, mode='w+', encoding='utf-8', newline=''
@@ -171,8 +171,8 @@ class Job:
       self._condition.notify_all()
 
   def _mark_news(self) -> None:
-    if self._inbox is not None:
-      self._inbox.mark(self)
+    if self._wake_queue is not None:
+      self._wake_queue.mark(self)
 
   def _state_line_locked(self) -> str:
     return 'running' if self._returncode is None else f'exited (code {self._returncode})'
@@ -358,8 +358,8 @@ class Job:
 class Registry:
   """A lifetime-scoped job table."""
 
-  def __init__(self, inbox: Optional['Inbox'] = None):
-    self.inbox = inbox
+  def __init__(self, wake_queue: Optional['WakeQueue'] = None):
+    self.wake_queue = wake_queue
     self._lock = threading.Lock()
     self._jobs: dict[str, Job] = {}
     self._counter = 0
@@ -380,7 +380,7 @@ class Registry:
         raise RuntimeError(_CLOSED_MESSAGE)
       self._counter += 1
       job_id = f'job-{self._counter}'
-    job = Job(job_id, command, mode, policy=policy, inbox=self.inbox)
+    job = Job(job_id, command, mode, policy=policy, wake_queue=self.wake_queue)
     with self._lock:
       if not self._closed:
         self._jobs[job.id] = job
@@ -388,8 +388,8 @@ class Registry:
       else:
         registered = False
     if registered:
-      if self.inbox is not None:
-        self.inbox.notify()
+      if self.wake_queue is not None:
+        self.wake_queue.notify()
       return job
     job.close()
     raise RuntimeError(_CLOSED_MESSAGE)

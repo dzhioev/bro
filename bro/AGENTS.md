@@ -5,7 +5,7 @@ the persona declaration and what composes and runs one, the declaration vocabula
 Core imports no other workspace member;
 the engine that runs a declaration is `harnesses/native/harness/`, and the managed-workspace runtime is `ride/`.
 Paths in this file are relative to `bro/`, except the top-level `bros/bro/`;
-native-owned paths are spelled from the repository root and keep their public `bro.*` import names.
+native-owned paths are spelled from the repository root.
 A subpackage with a map of its own is pointed at, not described here.
 
 ## Modules
@@ -87,7 +87,6 @@ A subpackage with a map of its own is pointed at, not described here.
 - `job_supervisor.py` — the shared supervisor behind core's `watch-run` and bro-native's jobs:
   it runs the command in a process group of its own and outlives every descendant;
   SIGTERM terminates them, `KILL_SIGNAL` kills them, and the owner-liveness handle closing asks for both in turn.
-  The native job registry, spool, and inbox keep their public `bro.jobs` and `bro.inbox` paths under `harnesses/native/harness/`.
 - `brash_policy.py` — a session's brash policy file, written from a reach's finite command list and files level, and the argv a line starts as:
   brash under a policy, bash under `brash(ANY)`.
   A harness that runs lines in another process names the file there in `BRO_BRASH_POLICY`.
@@ -133,9 +132,7 @@ A subpackage with a map of its own is pointed at, not described here.
   the server specs the harness mounts for the reach's tool groups, and the groups it leaves unserved, which `bro show` marks.
   The tools a harness serves a group with on its own, Claude's natives or the bro harness's job tools, are its own code, built from the same reach.
   `watches.py` separately decides whether `do-ride` arms the runtime-owned session watch, which reaches the model through the harness's delivery port rather than a tool it can call
-- `launch/` + `harnesses/native/harness/bro/launch/` — core owns cross-harness launch primitives;
-  `bro-native` owns the in-process `run` / `chat` launchers, chat UIs, and fork-resume flow.
-  The directories are portions of the shared `bro.launch` namespace;
+- `launch/` — the cross-harness launch primitives;
   see `launch/AGENTS.md`
 - `llm/` — the provider-neutral declaration and shared-contract layer:
   `Recipe` recipes and provider selection, the live MCP tool/server seam engines consume, observers and trackers, token-usage accounting, and `mu`, the typed one-shot call helper an extension calls directly;
@@ -230,7 +227,7 @@ the spell tools and `cast` render spell bodies under that hold and the call's ch
   `watch` starts its line in brash under the live run's policy, or the published one where the process runs none, or in bash under `brash(ANY)`;
   `unwatch` stops the named producer without checking the command list and refuses the runtime-owned session watch.
 - the bro harness's own tools:
-  `job`, `poll`, `kill`, and `jobs` over its run's registry and inbox wherever the declaration carries a `brash` command list, plus `skill` on every bro-harness run.
+  `job`, `poll`, `kill`, and `jobs` over its run's registry and wake queue wherever the declaration carries a `brash` command list, plus `skill` on every bro-harness run.
 - the Claude harness's own tool: `no_reply_needed` (its [turn-end reference](../harnesses/claude/harness/bro/claude/reference.md#turn-ends-and-watch-delivery)).
 - `summon` and the quest verbs (`quest_check`, `quest_history`, `quest_memo`, `quest_notice`, `quest_reply`, `quest_ask`, `quest_share`, `quest_list`, `quest_cancel`)
   when the process has broker intent (`BROKER_CHANNEL`, or `BROKER_UPSTREAM` left by a failed proxy launch),

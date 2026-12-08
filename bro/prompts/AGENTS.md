@@ -118,7 +118,7 @@ Every session gets exactly one level's text, picked by the launching surface at 
 
 - `ride solo|along` picks by its `--hold` flag for the managed Claude session append prompt (flag semantics: `bro/reference/ride.md`)
 - the bro-native launch surfaces pick it through `bro/bro.py:BaseBro.system_prompt_for`
-  — `run()` defaults unattended, `send()` guided, with every launcher's `--hold` overriding (per-surface defaults: `bro/launch/AGENTS.md`, "Display and holds")
+  — `run()` defaults unattended, `send()` guided, with every launcher's `--hold` overriding (per-surface defaults: `harnesses/native/harness/AGENTS.md`, "Display and holds")
 
 `hold.md` (top level, not in `_BASE_PROMPT_FILES`) selects the per-level file in `holds/` via an exhaustive `{{iff #hold = …}}` chain and `{{include}}`s it;
 the three non-guided level files share `holds/authorization.md`, the full-authorization block, and the three interactive levels

@@ -15,10 +15,10 @@ from bro.base import log
 from bro.base.offload import off_loop
 from bro.bro import RAISE_EXIT_STATUS, AnswerDelivered, BroRaised
 from bro.launch.llm_flags import add_llm_flags
-from bro.launch.resume import RESUME_LATEST
-from bro.launch.run import HOLD_HELP, add_resolved_recipe_flag, launch_recipe
 from bro.llm.observer import Observer
 from bro.mcp import HOLDS
+from bro.native.launch.resume import RESUME_LATEST
+from bro.native.launch.run import HOLD_HELP, add_resolved_recipe_flag, launch_recipe
 from bro.native.runner import Runner
 from bro.run_lifecycle import RunLifecycle
 from bro.trails.display import (
@@ -101,7 +101,7 @@ async def _idle_waiters(
   try:
     yield line_task, news_task, cancelled
   finally:
-    runner.inbox.cancel(cancelled)
+    runner.wake_queue.cancel(cancelled)
     line_task.cancel()
     news_task.cancel()
     await asyncio.gather(line_task, news_task, return_exceptions=True)
@@ -113,7 +113,7 @@ async def _next_idle_event(
   while True:
     if prefer_lines and lines.has_lines():
       return lines.get()
-    if runner.inbox.has_news():
+    if runner.wake_queue.has_news():
       return ('notification', None)
     if lines.has_lines():
       return lines.get()
@@ -327,7 +327,7 @@ def chat_main(argv: list[str], *, program: list[str]) -> Optional[int]:
   with session_broxy():
     history: Optional[list[DisplayRecord]] = None
     if args['fork'] is not None:
-      from bro.launch.resume import resume
+      from bro.native.launch.resume import resume
 
       try:
         forked = resume(
@@ -364,7 +364,7 @@ def chat_main(argv: list[str], *, program: list[str]) -> Optional[int]:
     try:
       with runner:
         if use_tui:
-          from bro.launch.call_tui import ChatApp
+          from bro.native.launch.call_tui import ChatApp
 
           app = ChatApp(
             runner,

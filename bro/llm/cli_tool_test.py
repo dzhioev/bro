@@ -52,7 +52,7 @@ class TestDeclaration:
     assert _tool('bro list').name == 'bro_list'
 
   def test_dotted_program_stays_a_valid_segment(self):
-    assert _tool('bro.run list').name == 'bro_run_list'
+    assert _tool('bro.native.run list').name == 'bro_native_run_list'
 
   @pytest.mark.parametrize('command', ['bro list; rm -rf /', 'bro | tee out', '$(bro) list'])
   def test_shell_syntax_is_not_a_command(self, command):

@@ -296,7 +296,7 @@ Neither the native loop nor core needs a DeepSeek-specific branch.
 Chat is client-chained: every live request resends accepted history, but each record stores only new messages.
 It retains `reasoning_content`, tool calls and the `content: null` beside them when replaying;
 an assistant turn without tool calls is sent with string content, empty when the reply had none.
-It normalizes the initial system prompt to the head, including when the first exchange contains an inbox notification.
+It normalizes the initial system prompt to the head, including when the first exchange contains a wake-queue notification.
 Function calls missing a nonempty string id or name decode as `Unknown`, retaining forensic evidence without projecting invalid calls;
 such a completion is rejected without advancing history, so its inputs survive continuation and replay as described above.
 The route tests compare live continuation and restored requests through those failures and through a silent turn end.

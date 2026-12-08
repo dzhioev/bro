@@ -225,8 +225,8 @@ def test_chat_fork_preserves_the_recorded_recipe_unless_explicitly_replaced(
   import asyncio
   from contextlib import nullcontext
 
-  from bro.launch.call import chat_main
   from bro.llm.resolved import ResolvedRecipe
+  from bro.native.launch.call import chat_main
   from bro.native.runner import Runner
   from bro.registry import create_bro
   from bros.bro import Bro
@@ -260,8 +260,8 @@ def test_chat_fork_preserves_the_recorded_recipe_unless_explicitly_replaced(
     assert runner.resolved_recipe == expected
     await runner.send('continue', surface='test', hold=hold)
 
-  monkeypatch.setattr('bro.launch.call.call_text', continue_chat)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', continue_chat)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
   assert (
     chat_main(
       [

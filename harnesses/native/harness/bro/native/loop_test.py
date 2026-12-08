@@ -14,8 +14,6 @@ from openai.types.responses import Response
 
 import bro.llm.usage as usage
 import bro.native.loop as loop_module
-from bro.inbox import Inbox
-from bro.jobs import Job, Registry
 from bro.llm.llm import LLMStopped
 from bro.llm.mcp import (
   FunctionTool,
@@ -36,8 +34,10 @@ from bro.llm.observer import (
 )
 from bro.llm.tracker import Tracker
 from bro.llm.wire import File, SystemPrompt, Text, ToolOutput, UserMessage
+from bro.native.jobs import Job, Registry
 from bro.native.loop_test_helper import ResponsesLoop, make_loop
 from bro.native.run_log import RunLog
+from bro.native.wake_queue import WakeQueue
 from bro.wire_responses.client import parse_response
 
 # the registry advertises namespaced wire names, so a tool whose local name is
@@ -90,7 +90,7 @@ def _function_call_response(name: str):
 
 
 def _make_responses_loop(tools: list[Tool]) -> ResponsesLoop:
-  gpt = make_loop(api_key='dummy', inbox=Inbox())
+  gpt = make_loop(api_key='dummy', wake_queue=WakeQueue())
   gpt.tools = ToolRegistry([InProcessMCPServer(_TEST_NAMESPACE, tools)])
   return gpt
 
@@ -207,11 +207,11 @@ def _make_responses_loop_with_tracker(
   reasoning_effort=None,
   compact_threshold: Optional[int] = None,
   agent: Optional[str] = None,
-  inbox: Optional[Inbox] = None,
+  wake_queue: Optional[WakeQueue] = None,
 ) -> tuple[ResponsesLoop, _RecordingTracker, list[dict]]:
   gpt = make_loop(
     api_key='dummy',
-    inbox=inbox if inbox is not None else Inbox(),
+    wake_queue=wake_queue if wake_queue is not None else WakeQueue(),
     reasoning_effort=reasoning_effort,
     compact_threshold=compact_threshold,
     agent=agent,
@@ -647,10 +647,10 @@ def _wait_for_job(job: Job) -> None:
 class TestNotificationDelivery:
   @pytest.mark.asyncio
   async def test_tool_batch_appends_notification_after_function_outputs(self):
-    inbox = Inbox()
-    registry = Registry(inbox)
+    wake_queue = WakeQueue()
+    registry = Registry(wake_queue)
     tool = _NewsTool(registry)
-    gpt, tracker, captured = _make_responses_loop_with_tracker([tool], inbox=inbox)
+    gpt, tracker, captured = _make_responses_loop_with_tracker([tool], wake_queue=wake_queue)
     observer = MagicMock(spec=Observer)
     gpt.observer = observer
     first = _fake_response(output=[_function_call_item('news', call_id='c1')])
@@ -678,8 +678,8 @@ class TestNotificationDelivery:
 
   @pytest.mark.asyncio
   async def test_pending_news_precedes_the_next_user_message(self):
-    inbox = Inbox()
-    gpt, tracker, captured = _make_responses_loop_with_tracker(inbox=inbox)
+    wake_queue = WakeQueue()
+    gpt, tracker, captured = _make_responses_loop_with_tracker(wake_queue=wake_queue)
     _install_responses(
       gpt,
       [
@@ -689,7 +689,7 @@ class TestNotificationDelivery:
       captured,
     )
     await gpt.send([UserMessage((Text('first'),))])
-    inbox.post('[watch] between turns')
+    wake_queue.post('[watch] between turns')
 
     await gpt.send([UserMessage((Text('second'),))])
 
@@ -707,8 +707,8 @@ class TestNotificationDelivery:
 
   @pytest.mark.asyncio
   async def test_wake_starts_a_notification_only_turn(self):
-    inbox = Inbox()
-    gpt, tracker, captured = _make_responses_loop_with_tracker(inbox=inbox)
+    wake_queue = WakeQueue()
+    gpt, tracker, captured = _make_responses_loop_with_tracker(wake_queue=wake_queue)
     _install_responses(
       gpt,
       [
@@ -718,7 +718,7 @@ class TestNotificationDelivery:
       captured,
     )
     await gpt.send([UserMessage((Text('first'),))])
-    inbox.post('[watch] wake')
+    wake_queue.post('[watch] wake')
 
     assert await gpt.wake() == 'noticed'
 
@@ -732,8 +732,8 @@ class TestNotificationDelivery:
 
   @pytest.mark.asyncio
   async def test_wake_delivers_a_posted_notice_as_a_user_item_without_job_ids(self):
-    inbox = Inbox()
-    gpt, tracker, captured = _make_responses_loop_with_tracker(inbox=inbox)
+    wake_queue = WakeQueue()
+    gpt, tracker, captured = _make_responses_loop_with_tracker(wake_queue=wake_queue)
     observer = MagicMock(spec=Observer)
     gpt.observer = observer
     _install_responses(
@@ -745,7 +745,7 @@ class TestNotificationDelivery:
       captured,
     )
     await gpt.send([UserMessage((Text('first'),))])
-    inbox.post('[notification: the framework]\nsettle the run')
+    wake_queue.post('[notification: the framework]\nsettle the run')
 
     assert await gpt.wake() == 'settled'
 
@@ -766,10 +766,10 @@ class TestNotificationDelivery:
 
   @pytest.mark.asyncio
   async def test_interrupted_delivery_rides_pending_input_into_the_next_turn(self):
-    inbox = Inbox()
-    registry = Registry(inbox)
+    wake_queue = WakeQueue()
+    registry = Registry(wake_queue)
     tool = _NewsTool(registry)
-    gpt, tracker, captured = _make_responses_loop_with_tracker([tool], inbox=inbox)
+    gpt, tracker, captured = _make_responses_loop_with_tracker([tool], wake_queue=wake_queue)
     first = _fake_response(output=[_function_call_item('news', call_id='c1')])
     followup_started = asyncio.Event()
 
@@ -928,9 +928,9 @@ class TestReplyExtractionFallback:
 
   @pytest.mark.asyncio
   async def test_unusable_response_acknowledges_pending_notification_inputs(self):
-    inbox = Inbox()
-    inbox.post('notice')
-    gpt, tracker, captured = _make_responses_loop_with_tracker(inbox=inbox)
+    wake_queue = WakeQueue()
+    wake_queue.post('notice')
+    gpt, tracker, captured = _make_responses_loop_with_tracker(wake_queue=wake_queue)
     refusal = _fake_response(
       response_id='accepted',
       output=[
@@ -961,13 +961,13 @@ class TestReplyExtractionFallback:
 
 class TestReasoningKwargs:
   def test_include_added_when_reasoning_effort_set(self):
-    gpt = make_loop(api_key='dummy', inbox=Inbox(), reasoning_effort='medium')
+    gpt = make_loop(api_key='dummy', wake_queue=WakeQueue(), reasoning_effort='medium')
     kwargs = gpt.wire.recipe.request_options()
     assert kwargs['reasoning'] == {'effort': 'medium', 'summary': 'auto'}
     assert kwargs['include'] == ['reasoning.encrypted_content']
 
   def test_no_include_when_reasoning_effort_absent(self):
-    gpt = make_loop(api_key='dummy', inbox=Inbox())
+    gpt = make_loop(api_key='dummy', wake_queue=WakeQueue())
     assert gpt.wire.recipe.request_options() == {}
 
   @pytest.mark.asyncio
@@ -981,13 +981,13 @@ class TestReasoningKwargs:
 
 class TestContextManagementKwargs:
   def test_kwargs_present_when_threshold_set(self):
-    gpt = make_loop(api_key='dummy', inbox=Inbox(), compact_threshold=50_000)
+    gpt = make_loop(api_key='dummy', wake_queue=WakeQueue(), compact_threshold=50_000)
     assert gpt.wire.recipe.request_options() == {
       'context_management': [{'type': 'compaction', 'compact_threshold': 50_000}]
     }
 
   def test_no_kwargs_when_threshold_absent(self):
-    gpt = make_loop(api_key='dummy', inbox=Inbox())
+    gpt = make_loop(api_key='dummy', wake_queue=WakeQueue())
     assert gpt.wire.recipe.request_options() == {}
 
   @pytest.mark.asyncio

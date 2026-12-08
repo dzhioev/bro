@@ -2800,10 +2800,10 @@ with Runner(WatchBro(), EchoSpec(model='echo')) as runner:
     'bro', 'raise for the native watch route', llm='echo:echo', harness='bro', timeout=120
   )
   while not any('ended failed:raised' in text for text in notifications):
-    with runner.inbox.waiter() as cancelled:
-      if not runner.inbox.wait(deadline, cancelled):
+    with runner.wake_queue.waiter() as cancelled:
+      if not runner.wake_queue.wait(deadline, cancelled):
         raise TimeoutError('the native root was not woken by the child end')
-    batch = runner.inbox.drain()
+    batch = runner.wake_queue.drain()
     if batch is not None:
       notifications.append(batch.text)
 Path('/tree/.native-root-watch-report').write_text(json.dumps({
@@ -2847,18 +2847,18 @@ with Runner(WatchBro(), EchoSpec(model='echo')) as runner:
   runner.watch_store.start('mission watch')
   deadline = time.monotonic() + 30
   while not any('before the watch: summoner sends notice before arm' in text for text in notifications):
-    with runner.inbox.waiter() as cancelled:
-      if not runner.inbox.wait(deadline, cancelled):
+    with runner.wake_queue.waiter() as cancelled:
+      if not runner.wake_queue.wait(deadline, cancelled):
         raise TimeoutError('the arm replay did not wake the native child')
-    batch = runner.inbox.drain()
+    batch = runner.wake_queue.drain()
     if batch is not None:
       notifications.append(batch.text)
   say('self', 'memo', 'watch armed')
   while not any('summoner sends notice after arm' in text for text in notifications):
-    with runner.inbox.waiter() as cancelled:
-      if not runner.inbox.wait(deadline, cancelled):
+    with runner.wake_queue.waiter() as cancelled:
+      if not runner.wake_queue.wait(deadline, cancelled):
         raise TimeoutError('live steering did not wake the native child')
-    batch = runner.inbox.drain()
+    batch = runner.wake_queue.drain()
     if batch is not None:
       notifications.append(batch.text)
 channel = RunLifecycle.from_env()
@@ -3058,8 +3058,8 @@ class AskingBro(BaseBro):
   system_prompt = 'wait for the reply'
 
 class ScriptedLLM(LLM):
-  def __init__(self, inbox, mcp_servers):
-    super().__init__(inbox, mcp_servers)
+  def __init__(self, wake_queue, mcp_servers):
+    super().__init__(wake_queue, mcp_servers)
     self.question_id = None
     self.notices = []
 
@@ -3072,7 +3072,7 @@ class ScriptedLLM(LLM):
     return 'asked the summoner'
 
   async def wake(self, *, request_timeout=None):
-    batch = self.inbox.drain()
+    batch = self.wake_queue.drain()
     if batch is not None:
       self.notices.append(batch.text)
     reply = f'summoner replies approved (to {self.question_id})'
@@ -3089,7 +3089,7 @@ class ScriptedRunner(Runner):
 
   def _create_llm(self, *, hold):
     servers = self.bro.assemble(harness='bro', hold='unattended', live_run=self)
-    return ScriptedLLM(self.inbox, servers)
+    return ScriptedLLM(self.wake_queue, servers)
 
 asyncio.run(ScriptedRunner(AskingBro(), EchoSpec(model='echo')).run('go', surface='e2e', tracker=NullTracker()))
 """
@@ -3187,8 +3187,8 @@ class RemindBro(BaseBro):
   system_prompt = 'observe the reminder'
 
 class ScriptedLLM(LLM):
-  def __init__(self, inbox, mcp_servers):
-    super().__init__(inbox, mcp_servers)
+  def __init__(self, wake_queue, mcp_servers):
+    super().__init__(wake_queue, mcp_servers)
     self.notices = []
     self.quest_id = None
     self.answered = False
@@ -3212,7 +3212,7 @@ class ScriptedLLM(LLM):
     return 'ended the turn with the grandchild in flight'
 
   def _drain(self):
-    batch = self.inbox.drain()
+    batch = self.wake_queue.drain()
     if batch is not None:
       self.notices.append(batch.text)
 
@@ -3260,7 +3260,7 @@ class ScriptedRunner(Runner):
 
   def _create_llm(self, *, hold):
     servers = self.bro.assemble(harness='bro', hold='unattended', live_run=self)
-    return ScriptedLLM(self.inbox, servers)
+    return ScriptedLLM(self.wake_queue, servers)
 
 asyncio.run(ScriptedRunner(RemindBro(), EchoSpec(model='echo')).run('go', surface='e2e', tracker=NullTracker()))
 """
@@ -4025,10 +4025,10 @@ notifications = []
 def receive(runner, marker):
   deadline = time.monotonic() + 90
   while not any(marker in text for text in notifications):
-    with runner.inbox.waiter() as cancelled:
-      if not runner.inbox.wait(deadline, cancelled):
+    with runner.wake_queue.waiter() as cancelled:
+      if not runner.wake_queue.wait(deadline, cancelled):
         raise TimeoutError(f'no notification containing {marker!r}: {notifications}')
-    batch = runner.inbox.drain()
+    batch = runner.wake_queue.drain()
     if batch is not None:
       notifications.append(batch.text)
 

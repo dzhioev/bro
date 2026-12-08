@@ -15,8 +15,6 @@ from bro import brash_policy, results, summon, turn_end, watch_delivery, watches
 from bro.base import log
 from bro.base.offload import off_loop
 from bro.bro import AnswerDelivered, BaseBro, BroRaised
-from bro.inbox import Inbox
-from bro.jobs import Registry
 from bro.llm.llm import Recipe
 from bro.llm.observer import (
   InterimAssistantTextEvent,
@@ -33,8 +31,10 @@ from bro.llm.wire import SystemPrompt, Text, UserMessage
 from bro.monitor import session_dir
 from bro.native import loop
 from bro.native.harness import BRO
+from bro.native.jobs import Registry
 from bro.native.llm import LLM
 from bro.native.run_log import RunLog
+from bro.native.wake_queue import WakeQueue
 from bro.run_lifecycle import RunLifecycle
 
 _WATCH_POLL_SECONDS = 0.1
@@ -69,8 +69,8 @@ class Runner:
       recipe if isinstance(recipe, ResolvedRecipe) else ResolvedRecipe(recipe, IN_PROCESS_SOURCE)
     )
     self.activity_file = activity_file
-    self.inbox = Inbox()
-    self.registry = Registry(self.inbox)
+    self.wake_queue = WakeQueue()
+    self.registry = Registry(self.wake_queue)
     self._watch_owner: Optional[watches.Owner] = None
     self._result_store: Optional[results.Store] = None
     self._brash_policy: Optional[Path] = None
@@ -132,7 +132,7 @@ class Runner:
       yield
     finally:
       self._watch_pump_cancelled.set()
-      self.inbox.notify()
+      self.wake_queue.notify()
       thread.join()
 
   def _pump_watch_lines(self) -> None:
@@ -148,15 +148,15 @@ class Runner:
         current = store.next_beat_deadline()
         if current != beat_deadline:
           beat_deadline = current
-          self.inbox.notify()
+          self.wake_queue.notify()
         if batch is None:
           self._watch_pump_cancelled.wait(_WATCH_POLL_SECONDS)
     except BaseException as error:
       self._watch_pump_error = error
-      self.inbox.post('[notification: native watch delivery failed]')
+      self.wake_queue.post('[notification: native watch delivery failed]')
 
   def deliver(self, batch: str) -> None:
-    self.inbox.post(batch)
+    self.wake_queue.post(batch)
 
   @property
   def silence_clock(self) -> turn_end.SilenceClock:
@@ -181,7 +181,7 @@ class Runner:
     return self._conversation.tool_call_count
 
   def notify(self, text: str) -> None:
-    self.inbox.post(text)
+    self.wake_queue.post(text)
 
   def end(self) -> None:
     self._turn_ended = True
@@ -194,7 +194,7 @@ class Runner:
     with self._watch_delivery_lock:
       self._raise_watch_pump_error()
       self._turn_ended = False
-      if self.inbox.has_news():
+      if self.wake_queue.has_news():
         return False
       turn_end.settle(self)
       return self._turn_ended
@@ -220,8 +220,8 @@ class Runner:
     surface: str,
   ) -> tuple[LLM, list[SystemPrompt | UserMessage]]:
     if self.registry.closed:
-      self.inbox = Inbox()
-      self.registry = Registry(self.inbox)
+      self.wake_queue = WakeQueue()
+      self.registry = Registry(self.wake_queue)
     self._observer = observer
     self.run_log = None
     self._tracker = tracker if tracker is not None else self._make_tracker()
@@ -393,7 +393,7 @@ class Runner:
     else:
       if observer is not None:
         # unlike the tracker, the observer is rebindable mid-conversation: a
-        # preseeded runner (bro.fork) built its LLM before the interactive
+        # preseeded runner (bro.native.fork) built its LLM before the interactive
         # surface existed, so the surface attaches its renderer on its first send.
         self._observer = observer
         self._llm.observer = observer
@@ -421,15 +421,15 @@ class Runner:
     return reply
 
   def wait_for_news(self, cancelled: threading.Event) -> bool:
-    """Block for inbox news or cancellation; background work that falls silent
+    """Block for wake queue news or cancellation; background work that falls silent
     and a beating watch that stops post their notices meanwhile, which count as
-    news. The deadline is read again whenever the inbox is notified, as a job
+    news. The deadline is read again whenever the wake queue is notified, as a job
     start does. A notice is published only while `cancelled` is clear, under
     the gate `stand_down_watchdog` waits on."""
     while True:
-      seen = self.inbox.notifications
+      seen = self.wake_queue.notifications
       deadline = self._idle_deadline()
-      news = self.inbox.wait_for_change(deadline, cancelled, seen)
+      news = self.wake_queue.wait_for_change(deadline, cancelled, seen)
       with self._watchdog_gate:
         if cancelled.is_set() or news:
           return news
@@ -440,14 +440,14 @@ class Runner:
           notices.append(turn_end.failure_notice(self))
         for notice in notices:
           if notice is not None:
-            self.inbox.post(notice)
+            self.wake_queue.post(notice)
         if any(notice is not None for notice in notices):
           return True
 
   def stand_down_watchdog(self, cancelled: threading.Event) -> None:
     """Cancel a `wait_for_news` and return once it can publish no more: an
     evaluation already past its cancellation check has finished by then."""
-    self.inbox.cancel(cancelled)
+    self.wake_queue.cancel(cancelled)
     with self._watchdog_gate:
       pass
 
@@ -459,12 +459,12 @@ class Runner:
     return min(live) if len(live) > 0 else None
 
   async def _idle_until_news(self) -> None:
-    with self.inbox.waiter() as cancelled:
+    with self.wake_queue.waiter() as cancelled:
       await off_loop(self.wait_for_news, cancelled)
     self._raise_watch_pump_error()
 
   async def wake(self, request_timeout: Optional[float] = None) -> str:
-    """Run one interactive turn from pending inbox news."""
+    """Run one interactive turn from pending wake queue news."""
     if self._llm is None:
       raise RuntimeError('cannot wake a conversation before its first turn')
     self._raise_watch_pump_error()
@@ -498,7 +498,7 @@ class Runner:
   def _create_llm(self, *, hold: str) -> LLM:
     return loop.create(
       self.recipe,
-      self.inbox,
+      self.wake_queue,
       mcp_servers=self.bro.assemble(harness=BRO, hold=hold, live_run=self),
       observer=self._observer,
       tracker=self._tracker,

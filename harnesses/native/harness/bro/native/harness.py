@@ -14,10 +14,9 @@ from bro.base.condition import StringVariable, Variables
 from bro.base.offload import off_loop
 from bro.base.text_window import DEFAULT_LIMIT
 from bro.harness import Harness, Service, SessionEndReason
-from bro.inbox import Inbox
-from bro.jobs import Job, JobStatus, Registry
 from bro.monitor import session_dir, trail_pointer
 from bro.native import dev_mcp, loop
+from bro.native.jobs import Job, JobStatus, Registry
 from bro.native.recorder import session_recorder
 from bro.native.run_log import (
   UnsupportedFormat,
@@ -27,6 +26,7 @@ from bro.native.run_log import (
   private_directory,
   read,
 )
+from bro.native.wake_queue import WakeQueue
 from bro.workspace.launch_facts import Launches, LaunchFacts, resume_notice
 from ride.harness import ContainerExtras, RuntimeImage
 from ride.scope import ScopeRecipe
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 class _NativeRun(Protocol):
   @property
-  def inbox(self) -> Inbox: ...
+  def wake_queue(self) -> WakeQueue: ...
 
   @property
   def registry(self) -> Registry: ...
@@ -101,7 +101,7 @@ def _bounded_wait(seconds: float, field: str) -> tuple[float, Optional[str]]:
 async def _wait_for_foreground_job(
   job: Job,
   *,
-  inbox: Inbox,
+  wake_queue: WakeQueue,
   timeout_seconds: float,
   limit: int,
 ) -> str:
@@ -109,10 +109,10 @@ async def _wait_for_foreground_job(
   deadline = time.monotonic() + wait_seconds
   silent = False
   try:
-    with inbox.waiter() as cancelled:
+    with wake_queue.waiter() as cancelled:
       while True:
         if await off_loop(
-          inbox.wait, min(deadline, job.last_active() + turn_end.PATIENCE_SECONDS), cancelled
+          wake_queue.wait, min(deadline, job.last_active() + turn_end.PATIENCE_SECONDS), cancelled
         ):
           break
         now = time.monotonic()
@@ -153,7 +153,7 @@ def _job_tools(live_run: _NativeRun) -> list[llm_mcp.Tool]:
     # no await between this claim and the wait: an interrupt before it must leave a bg job
     started.become_foreground()
     return await _wait_for_foreground_job(
-      started, inbox=live_run.inbox, timeout_seconds=timeout_seconds, limit=limit
+      started, wake_queue=live_run.wake_queue, timeout_seconds=timeout_seconds, limit=limit
     )
 
   def poll(id: str, limit: int = DEFAULT_LIMIT, tail: bool = False) -> str:
@@ -176,7 +176,7 @@ def _job_tools(live_run: _NativeRun) -> list[llm_mcp.Tool]:
 
 def _baseline(launches: Launches, resume_log: Path) -> Optional[LaunchFacts]:
   """The facts of the newest log of the continued chain the conversation takes a step from."""
-  from bro.fork import latest_fork_point
+  from bro.native.fork import latest_fork_point
 
   log = read(resume_log)
   for segment, bound in reversed(chain(log, latest_fork_point(log))):

@@ -2,8 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from bro.launch.resume import conversation_history, resume
 from bro.llm.tracker import RunFork
+from bro.native.launch.resume import conversation_history, resume
 from bro.native.run_log import latest, new_path, read
 from bro.native.run_log_test_helper import conversation_log as log, echo_call as call
 from bro.trails.display import AssistantText, UserInput
@@ -33,7 +33,7 @@ def test_history_follows_chain_and_honors_the_selected_bound(tmp_path):
 def test_resume_checks_the_bro_before_forking(tmp_path, monkeypatch):
   writer = log(tmp_path / 'run.jsonl')
   writer.step('user_input', 'hello')
-  monkeypatch.setattr('bro.launch.resume.fork', Mock(side_effect=AssertionError('forked')))
+  monkeypatch.setattr('bro.native.launch.resume.fork', Mock(side_effect=AssertionError('forked')))
   with pytest.raises(ValueError, match='belongs to bro'):
     resume('another', str(writer.path))
 

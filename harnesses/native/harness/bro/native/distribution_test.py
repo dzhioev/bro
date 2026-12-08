@@ -31,29 +31,30 @@ _PROJECTS = {
   'bro-deepseek': _ROOT / 'llms' / 'deepseek',
 }
 _NATIVE_DOMAIN = {
-  'bro/fork.py',
-  'bro/inbox.py',
-  'bro/jobs.py',
-  'bro/launch/call.py',
-  'bro/launch/call_tui.py',
-  'bro/launch/resume.py',
-  'bro/launch/run.py',
   'bro/native/dev_mcp.py',
-  'bro/native/harness.py',
-  'bro/native/llm.py',
   'bro/native/echo.py',
   'bro/native/echo_declaration.py',
+  'bro/native/fork.py',
+  'bro/native/harness.py',
+  'bro/native/jobs.py',
+  'bro/native/launch/call.py',
+  'bro/native/launch/call_tui.py',
+  'bro/native/launch/resume.py',
+  'bro/native/launch/run.py',
+  'bro/native/llm.py',
   'bro/native/loop.py',
-  'bro/native/references.py',
-  'bro/native/runner.py',
-  'bro/native/run_log.py',
-  'bro/native/trail_recorder.py',
   'bro/native/recorder.py',
-  'bro/run.py',
+  'bro/native/references.py',
+  'bro/native/run.py',
+  'bro/native/run_log.py',
+  'bro/native/runner.py',
+  'bro/native/trail_recorder.py',
+  'bro/native/wake_queue.py',
 }
 _NATIVE_SUPPORT = {
   'bro/native/__init__.py',
   'bro/native/_entrypoints.py',
+  'bro/native/launch/__init__.py',
 }
 _CORE_DOMAIN = {
   'bro/bro.py',
@@ -66,12 +67,12 @@ _NAMESPACE_MODULES = {
   'bro.extra.github.api': 'bro/extra/github/api.py',
   'bro.extra.github.poll_pr': 'bro/extra/github/poll_pr.py',
   'bro.pdf': 'bro/pdf/__init__.py',
-  'bro.launch.call': 'bro/launch/call.py',
   'bro.launch.hold': 'bro/launch/hold.py',
   'bro.oops.cdk.app': 'bro/oops/cdk/app.py',
   'bro.oops.config': 'bro/oops/config.py',
   'bro.claude.harness': 'bro/claude/harness.py',
   'bro.claude_trails.format': 'bro/claude_trails/format.py',
+  'bro.native.launch.call': 'bro/native/launch/call.py',
   'bro.native_trails.format': 'bro/native_trails/format.py',
   'bro.trails.record.spine': 'bro/trails/record/spine.py',
 }
@@ -164,14 +165,16 @@ def test_distributions_do_not_ship_the_same_source_path(wheel_files):
 def test_native_distribution_owns_its_console_scripts(wheels):
   native_scripts = _entry_points(wheels['bro-native'])['console_scripts']
   core_scripts = _entry_points(wheels['bro'])['console_scripts']
-  assert native_scripts['bro'] == 'bro.native._entrypoints:bro_run'
-  assert native_scripts['bro.run'] == 'bro.native._entrypoints:bro_run'
+  assert native_scripts['bro'] == 'bro.native._entrypoints:bro_native_run'
+  assert native_scripts['bro.native.run'] == 'bro.native._entrypoints:bro_native_run'
   assert native_scripts['bro.native.llm'] == 'bro.native._entrypoints:bro_native_llm'
   assert (
     native_scripts['bro.native.trail-recorder']
     == 'bro.native._entrypoints:bro_native_trail_recorder'
   )
-  assert {'bro', 'bro.run', 'bro.native.llm', 'bro.native.trail-recorder'}.isdisjoint(core_scripts)
+  assert {'bro', 'bro.native.run', 'bro.native.llm', 'bro.native.trail-recorder'}.isdisjoint(
+    core_scripts
+  )
 
 
 def test_harnesses_register_from_their_own_distributions(wheels):

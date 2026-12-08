@@ -8,7 +8,6 @@ from typing import Optional
 
 import bro.llm.usage as usage
 from bro.base import credentials
-from bro.inbox import Inbox, NotificationBatch
 from bro.llm import providers, wires
 from bro.llm.llm import LLMStopped, Recipe
 from bro.llm.mcp import MCPServer, Tool, ToolControlSignal
@@ -36,6 +35,7 @@ from bro.llm.wire import (
   Wire,
 )
 from bro.native.llm import LLM
+from bro.native.wake_queue import NotificationBatch, WakeQueue
 
 
 def known_names() -> tuple[str, ...]:
@@ -46,7 +46,7 @@ def known_names() -> tuple[str, ...]:
 
 def create(
   spec: Recipe,
-  inbox: Inbox,
+  wake_queue: WakeQueue,
   mcp_servers: Optional[list[MCPServer]] = None,
   observer: Optional[Observer] = None,
   tracker: Optional[Tracker] = None,
@@ -60,7 +60,7 @@ def create(
     raise ValueError(f'recipe {spec.TYPE!r} must name one credential material')
   material = credentials.get_json(secrets[0]) if secrets else {}
   return Loop(
-    wires.open(spec, material), inbox, mcp_servers, observer, tracker, agent, activity_file
+    wires.open(spec, material), wake_queue, mcp_servers, observer, tracker, agent, activity_file
   )
 
 
@@ -74,7 +74,7 @@ class Loop(LLM):
   def __init__(
     self,
     wire: Wire,
-    inbox: Inbox,
+    wake_queue: WakeQueue,
     mcp_servers: Optional[list[MCPServer]] = None,
     observer: Optional[Observer] = None,
     tracker: Optional[Tracker] = None,
@@ -82,7 +82,7 @@ class Loop(LLM):
     activity_file: Optional[Path] = None,
   ):
     super().__init__(
-      inbox,
+      wake_queue,
       mcp_servers,
       observer=observer,
       tracker=tracker,
@@ -283,7 +283,7 @@ class Loop(LLM):
     call_index: int,
     following: Optional[list[Input]] = None,
   ) -> Optional[NotificationBatch]:
-    batch = self.inbox.drain()
+    batch = self.wake_queue.drain()
     if batch is None:
       return None
     input_items.append(Notification(batch.text))
@@ -348,7 +348,7 @@ class Loop(LLM):
       following=incoming_items,
     )
     if notification_turn and notification is None:
-      raise RuntimeError('notification turn started without inbox news')
+      raise RuntimeError('notification turn started without wake queue news')
     if notification is None:
       api_input.extend(incoming_items)
 

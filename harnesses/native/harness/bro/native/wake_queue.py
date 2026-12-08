@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bro.base.text_window import DEFAULT_LIMIT
-from bro.jobs import Job, Notification
+from bro.native.jobs import Job, Notification
 
 _OPENING_LINE = (
   "[notification: this run's background jobs reported; the lines below are their output]"
@@ -21,7 +21,7 @@ class NotificationBatch:
   job_ids: tuple[str, ...]
 
 
-class Inbox:
+class WakeQueue:
   """Wake waiters on job news and framework notices without consuming them."""
 
   def __init__(self):

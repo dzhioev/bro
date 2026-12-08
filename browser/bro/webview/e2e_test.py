@@ -328,7 +328,7 @@ class ScriptedLLM(LLM):
 class ScriptedRunner(Runner):
   def _create_llm(self, *, hold):
     servers = self.bro.assemble(harness='bro', hold='unattended', live_run=self)
-    return ScriptedLLM(self.inbox, servers)
+    return ScriptedLLM(self.wake_queue, servers)
 
 
 asyncio.run(
@@ -490,7 +490,7 @@ class ScriptedLLM(LLM):
     return history.awaiting[0] if history.awaiting else None
 
   async def wake(self, *, request_timeout=None):
-    self.inbox.drain()
+    self.wake_queue.drain()
     instruction = self.next_question()
     if instruction is None:
       return 'waiting for the owner'
@@ -600,7 +600,7 @@ class ScriptedRunner(Runner):
 
   def _create_llm(self, *, hold):
     servers = self.bro.assemble(harness='bro', hold='unattended', live_run=self)
-    return ScriptedLLM(self.inbox, servers)
+    return ScriptedLLM(self.wake_queue, servers)
 
 
 asyncio.run(

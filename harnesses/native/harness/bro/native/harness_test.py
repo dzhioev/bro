@@ -21,9 +21,6 @@ import ride.session as ride_session
 from bro import brash_policy, results
 from bro.brash import REFUSED_STATUS
 from bro.bro import AnswerDelivered, BaseBro, BroRaised
-from bro.inbox import Inbox
-from bro.jobs import Job, Registry
-from bro.jobs_test_helper import StalledSupervisor
 from bro.llm.mcp import MCPServer, Tool
 from bro.llm.tracker import RunFork
 from bro.monitor import (
@@ -34,8 +31,11 @@ from bro.monitor import (
   workspace_session_dir,
 )
 from bro.native import dev_mcp, recorder
+from bro.native.jobs import Job, Registry
+from bro.native.jobs_test_helper import StalledSupervisor
 from bro.native.run_log import RunLog
 from bro.native.run_log_test_helper import echo_call, open_log, session_environment
+from bro.native.wake_queue import WakeQueue
 from bro.openai.declaration import Recipe
 from bro.trails.store import default_store
 from bro.workspace.launch_facts import (
@@ -216,7 +216,7 @@ class TestNativeArgv:
     ]
 
   def test_a_prompt_that_reads_as_a_flag_reaches_bro_run_as_its_input(self, monkeypatch):
-    import bro.run as bro_run
+    import bro.native.run as bro_run
 
     argv = self._argv(_run(solo=True, hold='unattended', prompt='--hold=guided'), monkeypatch)
     runs: list[tuple[str, str]] = []
@@ -229,8 +229,8 @@ class TestNativeArgv:
         runs.append((text, options['hold']))
 
     monkeypatch.setattr('bro.registry.create_bro', lambda name: MagicMock())
-    monkeypatch.setattr('bro.launch.run._ask_observer', lambda name: None)
-    monkeypatch.setattr('bro.launch.run.Runner', _Runner)
+    monkeypatch.setattr('bro.native.launch.run._ask_observer', lambda name: None)
+    monkeypatch.setattr('bro.native.launch.run.Runner', _Runner)
     monkeypatch.setattr('bro.launch.broxy.session_broxy', contextlib.nullcontext)
     bro_run.main(argv)
 
@@ -576,8 +576,8 @@ class _NativeRun:
     self.trail_id = None
     self.resolved_recipe = None
     self.current_tool_step_id = None
-    self.inbox = Inbox()
-    self.registry = Registry(self.inbox)
+    self.wake_queue = WakeQueue()
+    self.registry = Registry(self.wake_queue)
     self.result_store: results.Store = MagicMock(spec=results.Store)
     self.brash_policy = brash_policy
 
@@ -698,16 +698,16 @@ class TestNativeServiceTools:
       assert isinstance(result, str)
       assert result.startswith('running\nearly')
       assert "continues in bg mode; read on with poll(id='job-1')" in result
-      first = run.inbox.drain()
+      first = run.wake_queue.drain()
       assert first is not None and 'job-2' in first.job_ids
 
       release.touch()
-      assert await asyncio.to_thread(run.inbox.wait, time.monotonic() + 5, threading.Event())
-      second = run.inbox.drain()
+      assert await asyncio.to_thread(run.wake_queue.wait, time.monotonic() + 5, threading.Event())
+      second = run.wake_queue.drain()
       assert second is not None
       assert f'[job-1 bg `{command}` exited (code 0)]' in second.text
       assert 'late' in second.text
-      assert run.inbox.drain() is None
+      assert run.wake_queue.drain() is None
 
   @pytest.mark.asyncio
   async def test_foreground_timeout_becomes_background_and_names_its_clamp(self, monkeypatch):
@@ -777,7 +777,7 @@ class TestNativeServiceTools:
       stack.callback(server.close)
       result = await tools['job'].call({'command': command, 'mode': 'fg', 'timeout_seconds': 0.01})
       assert result == 'exited (code 0)\ndone'
-      assert run.inbox.drain() is None
+      assert run.wake_queue.drain() is None
 
   @pytest.mark.asyncio
   async def test_cancelling_foreground_wait_leaves_a_background_job(self):
