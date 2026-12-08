@@ -13,7 +13,14 @@ from uuid import uuid4
 from bro.trails import directory
 from bro.trails.derivations import ProjectionError
 from bro.trails.directory import StoreDirectoryError
-from bro.trails.model import BuildStamp, StoredHeader, StoredRow, json_bytes, validate_search_stamp
+from bro.trails.model import (
+  BuildStamp,
+  InvalidRequest,
+  StoredHeader,
+  StoredRow,
+  json_bytes,
+  validate_search_stamp,
+)
 from bro.trails.projectors import MESSAGE_TYPES, Projector
 from bro.trails.search_text import SearchEntry, derive_entries, search_by
 
@@ -113,13 +120,44 @@ class SearchSnapshot:
   def stamp(self) -> BuildStamp | None:
     return None if self.commit is None else self.commit.stamp
 
-  def entries(self) -> Iterator[SearchEntry]:
+  def resolved_entries(self, offset: int) -> Iterator[tuple[SearchEntry, int]]:
+    calls: dict[str, str | None] = {}
+    prefix_loaded = offset == 0
+    for entry in self.entries(offset=offset):
+      assert self.stream is not None
+      end = self.stream.tell()
+      if (call := entry.get('call_id')) is not None:
+        if entry['type'] == 'tool_call':
+          calls[call] = entry.get('tool_name')
+        elif entry['type'] == 'tool_result' and 'tool_name' not in entry:
+          if call not in calls and not prefix_loaded:
+            prior_calls = {
+              prior['call_id']: prior.get('tool_name')
+              for prior in self.entries(stop=offset)
+              if prior['type'] == 'tool_call' and 'call_id' in prior
+            }
+            calls = prior_calls | calls
+            prefix_loaded = True
+            self.stream.seek(end)
+          if (name := calls.get(call)) is not None:
+            entry['tool_name'] = name
+      yield entry, end
+
+  def entries(self, *, offset: int = 0, stop: int | None = None) -> Iterator[SearchEntry]:
     if self.commit is None:
       return
     assert self.stream is not None
-    self.stream.seek(0)
+    length = self.commit.length if stop is None else stop
+    if offset > length:
+      raise InvalidRequest('search cursor is beyond the committed entries')
+    if offset:
+      self.stream.seek(offset - 1)
+      if self.stream.read(1) != b'\n':
+        raise InvalidRequest('search cursor does not name an entry boundary')
+    else:
+      self.stream.seek(0)
     previous = (-1, -1)
-    for value in directory.read_json_lines(self.stream, self.commit.length, self.commit.filename):
+    for value in directory.read_json_lines(self.stream, length - offset, self.commit.filename):
       entry = _validate_entry(value, self.header['id'], self.commit.stamp['through'])
       key = (entry['step'], entry['position'])
       if key <= previous:

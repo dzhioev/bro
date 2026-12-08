@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from bro.base.retry import RetryPolicy, retry
+from bro.base.retry import RetryPolicy, exponential_backoff, retry
 from bro.trails import wire
 from bro.trails.derivations import IndexReport
 from bro.trails.importing import require_digest
@@ -25,6 +25,7 @@ from bro.trails.model import (
   validate_exported_header,
 )
 from bro.trails.projectors import MessageType
+from bro.trails.search import SearchPage, SearchQuery
 from bro.trails.store import (
   ROW_PAGE_SIZE,
   Appended,
@@ -134,6 +135,22 @@ class NetworkStore(TrailsStore):
       )
     )
     return self._request('POST', '/list', payload, retries=_READ_RETRIES)
+
+  def search(
+    self, query: SearchQuery, cursor: str | None = None, limit: int | None = None
+  ) -> SearchPage:
+    page: SearchPage = self._request(
+      'POST',
+      '/search',
+      {'query': query, **dict(_query(cursor=cursor, limit=limit))},
+      retry_policy=RetryPolicy(
+        retryable=_search_refused, delay=exponential_backoff(0.1, 2.0), window=30
+      ),
+    )
+    for hit in page['hits']:
+      for line in hit['lines']:
+        line['spans'] = [(start, end) for start, end in line['spans']]
+    return page
 
   def get_rows(
     self, trail_id: str, *, after: int | None = None, limit: int | None = None
@@ -302,6 +319,7 @@ class NetworkStore(TrailsStore):
     *,
     query: list[tuple[str, Any]] | None = None,
     retries: tuple[float, ...] = (),
+    retry_policy: RetryPolicy | None = None,
     long: bool = False,
   ) -> Any:
     if method == 'GET':
@@ -327,12 +345,22 @@ class NetworkStore(TrailsStore):
 
     return retry(
       exchange,
-      RetryPolicy(
+      retry_policy
+      or RetryPolicy(
         retryable=lambda error: isinstance(error, TransientUnavailable),
         delay=lambda error, attempt: retries[attempt],
         attempts=len(retries) + 1,
       ),
     )
+
+
+def _search_refused(error: Exception) -> bool:
+  cause = error.__cause__
+  return (
+    isinstance(error, TransientUnavailable)
+    and isinstance(cause, HTTPStatusError)
+    and cause.status == 503
+  )
 
 
 def _query(**selectors: Any) -> list[tuple[str, Any]]:

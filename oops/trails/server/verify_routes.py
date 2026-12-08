@@ -108,7 +108,15 @@ def verify_current(base_url: str, token: str, fixtures: Path) -> None:
       base_url, token, '/v2/list', {'provider': recipe['type'], 'model': recipe['model']}, 200
     )
     assert trail_id in {header['id'] for header in listed['trails']}, listed
-    log.info('%s: v2 recording, projection and listing checks passed', case['name'])
+    page = _request(
+      base_url,
+      token,
+      '/v2/search',
+      {'query': {'pattern': case['reply'], 'trails': [trail_id], 'types': 'assistant'}},
+      200,
+    )
+    assert [line['text'] for hit in page['hits'] for line in hit['lines']] == replies, page
+    log.info('%s: v2 recording, projection, listing and search checks passed', case['name'])
 
 
 def cutover(base_url: str, token: str) -> None:

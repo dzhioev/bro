@@ -42,6 +42,7 @@ def mount(
   app.middlewares.append(_invalid_requests)
   app.router.add_post('/v2/trails', _start)
   app.router.add_post('/v2/list', _list)
+  app.router.add_post('/v2/search', _search)
   app.router.add_get('/v2/index', _index_report)
   app.router.add_get('/v2/trails/{trail_id}', _header)
   app.router.add_post('/v2/trails/{trail_id}/rows', _append)
@@ -177,9 +178,11 @@ async def _answer[Result](
   operation: Callable[[], Result],
   *,
   status: Callable[[Result], int] | None = None,
+  search: bool = False,
 ) -> web.Response:
   try:
-    result = await workers.dispatch(request.app, operation)
+    dispatch = workers.dispatch_search if search else workers.dispatch
+    result = await dispatch(request.app, operation)
   except Exception as error:
     reply = wire.error_reply(error)
     if reply is None:
@@ -298,6 +301,14 @@ async def _list(request: web.Request) -> web.Response:
     if name != 'limit' and value is not None and not isinstance(value, str):
       raise InvalidRequest(f'{name} must be a string')
   return await _answer(request, partial(request.app[_STORE].list_trails, **body))
+
+
+@requires(Permission.READ)
+async def _search(request: web.Request) -> web.Response:
+  body = await _payload(
+    request, required=frozenset({'query'}), optional=frozenset({'cursor', 'limit'})
+  )
+  return await _answer(request, partial(request.app[_STORE].search, **body), search=True)
 
 
 @requires(Permission.READ)

@@ -72,9 +72,10 @@ from bro.trails.projectors import (
   registry,
   stamp_index,
 )
+from bro.trails.search import Search, SearchPage, SearchQuery, Walk
 from bro.trails.search_text import derive_entries, failure_active, search_by
 from bro.trails.selectors import TimeRange, TrailSelectors
-from bro.trails.server import reindexer
+from bro.trails.server import postgres_search, reindexer
 from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions, read_revisions
 from bro.trails.store import (
   LIST_PAGE_SIZE,
@@ -392,6 +393,7 @@ class PostgresStore(TrailsStore):
     self._projection_workers = _ProjectionWorkers(workers)
     self._clock = clock
     self.workers = workers
+    self._search_slots = BoundedSemaphore(max(1, workers // 2))
     self.lock_timeout_seconds = _LOCK_TIMEOUT_MS / 1000
     self._conninfo = _login(connection, iam_region)
     self._pool = ConnectionPool[Connection[DictRow]](
@@ -1221,6 +1223,34 @@ class PostgresStore(TrailsStore):
             return {'trails': matches, 'next': list_cursor((last['started_at'], last['id']))}
           matches.append(header)
     return {'trails': matches, 'next': None}
+
+  @contextmanager
+  def _search_worker(self) -> Iterator[None]:
+    if not self._search_slots.acquire(blocking=False):
+      raise TransientUnavailable('all postgres search workers are busy')
+    try:
+      yield
+    finally:
+      self._search_slots.release()
+
+  def search(
+    self, query: SearchQuery, cursor: str | None = None, limit: int | None = None
+  ) -> SearchPage:
+    walk = Walk(Search(query), cursor, limit)
+    try:
+      with (
+        self._search_worker(),
+        self._connection(timeout=self.lock_timeout_seconds, dedicated=False) as database,
+      ):
+        return postgres_search.search(
+          database, walk, self._projector_for, timeout_ms=_STATEMENT_TIMEOUT_MS
+        )
+    except PoolTimeout as error:
+      raise TransientUnavailable('could not acquire a postgres connection') from error
+    except psycopg.Error as error:
+      if not _transient(error):
+        raise
+      raise TransientUnavailable('postgres is temporarily unavailable') from error
 
   def get_tool(self, digest: str) -> list:
     importing.require_digest(digest)

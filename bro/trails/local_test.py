@@ -749,3 +749,93 @@ def test_export_releases_snapshot_before_fetching_tools(tmp_path: Path) -> None:
   with LocalStore(tmp_path / 'copy') as destination:
     transfer.import_layout(output, destination)
     assert destination.get_tool(digest) == tools
+
+
+def test_search_commits_rebuild_chunks_before_its_budget_ends(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails import search
+
+  projection = Projection(installed=False)
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['target'] * 3)
+  projection.installed = True
+  query: search.SearchQuery = {'pattern': 'target'}
+  ticks = 0.0
+  chunk = store._build_chunk
+
+  def advance_chunk(*args, **kwargs):
+    nonlocal ticks
+    result = chunk(*args, **kwargs)
+    ticks += 6.0
+    return result
+
+  monkeypatch.setattr(local, 'BUILD_CHUNK_ROWS', 1)
+  monkeypatch.setattr(search, 'monotonic', lambda: ticks)
+  monkeypatch.setattr(local, 'monotonic', lambda: ticks)
+  monkeypatch.setattr(store, '_build_chunk', advance_chunk)
+  with LocalStore(tmp_path, read_only=True, projector_for=projection.get) as reader:
+    assert reader.search(query)['coverage']['absent'] == 1
+    first = store.search(query)
+    assert first['hits'] == [] and first['next'] is not None and first['reached'] is None
+    partial = reader.search(query)
+    assert [hit['step'] for hit in partial['hits']] == [0]
+    assert partial['coverage']['behind'] == 1 and partial['coverage']['rows_behind'] == 2
+    second = store.search(query, first['next'])
+    assert second['hits'] == [] and second['next'] is not None
+    assert [hit['step'] for hit in reader.search(query)['hits']] == [0, 1]
+  cursor = second['next']
+  hits = []
+  while cursor is not None:
+    page = store.search(query, cursor)
+    hits.extend(hit['step'] for hit in page['hits'])
+    cursor = page['next']
+  assert hits == [0, 1, 2]
+  assert store.search(query)['coverage']['current'] == 1
+
+
+def test_search_coverage_does_not_count_a_prefix_extended_during_matching(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  from bro.trails.search import Walk
+
+  projection = Projection()
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['target first'])
+  projection.fail_messages_at = 1
+  store.append_records(trail, 1, ['target second'])
+  projection.fail_messages_at = None
+  match = Walk.match
+
+  def extend_prefix(self, entry, pattern):
+    store._build(trail, 'search')
+    return match(self, entry, pattern)
+
+  with LocalStore(tmp_path, read_only=True, projector_for=projection.get) as reader:
+    with monkeypatch.context() as patch:
+      patch.setattr(Walk, 'match', extend_prefix)
+      page = reader.search({'pattern': 'target'})
+    assert [hit['step'] for hit in page['hits']] == [0]
+    assert page['next'] is None
+    assert page['coverage']['behind'] == 1 and page['coverage']['rows_behind'] == 1
+    assert [hit['step'] for hit in reader.search({'pattern': 'target'})['hits']] == [0, 1]
+
+
+def test_search_reads_an_older_stamp_when_the_directory_cannot_be_written(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  projection = Projection()
+  store = LocalStore(tmp_path, projector_for=projection.get)
+  trail = store.start_trail(start_request())['id']
+  store.append_records(trail, 0, ['target'])
+  projection.messages_revision += 1
+
+  def unwritable(path: Path, projector: Projector) -> local_search.SearchCommit:
+    raise PermissionError(errno.EACCES, 'readable directory denies writes', path)
+
+  monkeypatch.setattr(local_search, 'start_build', unwritable)
+  page = store.search({'pattern': 'target'})
+  assert [hit['trail_id'] for hit in page['hits']] == [trail]
+  assert page['coverage']['older'] == 1 and page['coverage']['current'] == 0

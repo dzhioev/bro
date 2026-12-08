@@ -11,6 +11,9 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   `validate_exported_header` reads an import's input without accepting served inferences or derivations.
 - `projectors.py` owns the lazy `bro.trail_projectors` registry, the fold, the index stamp and the message envelope.
   `search_text.py` owns the search revision and entry derivation.
+- `search.py` owns search queries, cursors, and coverage for completed trails.
+  `search_plan.py` resolves and orders named fork segments.
+  `server/postgres_search.py` walks indexed entry keys in batches, with texts read in the same snapshot.
 
 - `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
