@@ -259,7 +259,7 @@ def build_claude_launch(
     '--mcp-config',
     mcp_config,
     '--append-system-prompt',
-    session_append_prompt(spec.hold, spec.bro, interactive=not spec.solo),
+    session_append_prompt(spec.hold, spec.bro, interactive=not spec.solo, reach=reach),
   ]
   if plugin_dir is not None:
     argv += ['--plugin-dir', str(plugin_dir)]

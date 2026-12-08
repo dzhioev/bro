@@ -1,6 +1,9 @@
+from collections.abc import Iterable
 from pathlib import Path
 
 import bro.prompts as prompts
+from bro.claude import native_tools
+from bro.mcp import Reach
 
 _PROMPTS_DIR = Path(prompts.__file__).parent
 _BASE_PROMPT_DIRECTORIES = ['shared']
@@ -26,8 +29,48 @@ def _load_base_prompts() -> str:
   return '\n\n'.join(parts)
 
 
-def session_append_prompt(hold: str, bro_name: str, *, interactive: bool) -> str:
-  """--append-system-prompt text for a ride-session.
+def _tool_list(names: Iterable[str]) -> str:
+  return ', '.join(f'`{name}`' for name in names)
+
+
+def _native_tool_fragment(reach: Reach) -> str:
+  allowed = native_tools.allowlist(reach)
+  withheld = native_tools.known_withheld(allowed)
+  gated = native_tools.gated(reach)
+  lines = [
+    '## Claude Code native tools in this session',
+    '',
+    'When Claude Code’s default instructions or tool descriptions recommend a native tool '
+    'this session withholds or restricts, follow these session-specific instructions instead.',
+    f'Available native tools: {_tool_list(allowed)}.',
+  ]
+  if withheld:
+    lines.append(f'All other native tools are withheld, including {_tool_list(withheld)}.')
+  else:
+    lines.append('All other native tools are withheld.')
+  if native_tools.GATED_READ in gated:
+    lines.append(
+      f'`{native_tools.GATED_READ}` opens only Claude Code’s saved command output and tool '
+      'results, not workspace files.'
+    )
+    if native_tools.BASH in allowed:
+      lines.append(
+        f'Use `{native_tools.BASH}` to read, search, or edit workspace files '
+        'with the commands your session permits.'
+      )
+  if reach.brash is not None and native_tools.MONITOR not in allowed:
+    lines.append(
+      f'To wait for a condition or follow command output, use `bro::watch` instead of '
+      f'`{native_tools.MONITOR}`. End your turn to wait for the watch to wake the session.'
+    )
+  return '\n'.join(lines)
+
+
+def session_append_prompt(
+  hold: str, bro_name: str, *, interactive: bool, reach: Reach | None
+) -> str:
+  """the --append-system-prompt text, with native tool guidance where a reach
+  governs the native tools.
 
   base prompts plus the session bro's own persona prompts and spell
   instructions (`bro_name`, the `--bro` bro) — so a ride-session carries the
@@ -50,6 +93,8 @@ def session_append_prompt(hold: str, bro_name: str, *, interactive: bool) -> str
   spell_instructions = bro.spell_instructions()
   if len(spell_instructions) > 0:
     parts.append(spell_instructions)
+  if reach is not None:
+    parts.append(_native_tool_fragment(reach))
   rendered = mcp.render_text(
     '\n\n'.join(parts),
     harness=CLAUDE,

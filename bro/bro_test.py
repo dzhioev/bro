@@ -2212,7 +2212,9 @@ def test_selected_claude_composition_imports_no_other_harness():
     prompt = bro.composed_prompt(harness, hold='unattended')
     assert 'selected prompt' in prompt
     assert 'bro::skill' not in prompt
-    assert 'selected prompt' in session_append_prompt('unattended', 'selected-probe', interactive=False)
+    assert 'selected prompt' in session_append_prompt(
+        'unattended', bro.name, interactive=False, reach=bro.reach()
+    )
     assert 'bro.native.harness' not in sys.modules
   """)
   subprocess.run([sys.executable, '-c', probe], check=True, capture_output=True, text=True)
