@@ -14,7 +14,7 @@ The runner spawns `bro run|chat …` in the workspace and waits, forwarding SIGT
 It hands the bro and the prompt to `bro run|chat` past `--`, as the launcher hands them to `do-ride`, so a prompt that reads as a flag stays the prompt;
 a solo session runs `bro run` with the ask display preset.
 It passes `RIDE_RESOLVED_RECIPE` verbatim as `--resolved-recipe`, so the native loop runs exactly the recipe the launch admitted.
-The loop's prompt composes the hold's level text through `bro/bro.py:BaseBro.system_prompt_for`, from the hold its launch surface picks (`bro/launch/AGENTS.md`, "Display and holds").
+The loop's prompt composes the hold's level text through `bro/bro.py:BaseBro.system_prompt_for`, from the hold its launch surface picks (`harnesses/native/harness/AGENTS.md`, "Display and holds").
 Boxed sessions run the same `do-ride` command summoned children get;
 unboxed sessions provision the workspace clone and run the runtime snapshot's `do-ride` under the same broker-root supervision and scoped credential store.
 A resume continues the newest session run log, without reading a trail store.
@@ -31,17 +31,17 @@ The model has no native skill loader, so the harness's `Harness.own_tools` contr
 
 ## Watches and turn ends
 
-The native runner pumps each batch from the session's watch store into the LLM inbox as `watch_delivery` renders it.
+The native runner pumps each batch from the session's watch store into the LLM's wake queue as `watch_delivery` renders it.
 A managed session's runtime-owned `mission watch` therefore reaches the model without a watch-mode job;
 an in-process run keeps each `bro::watch` it starts in a temporary store its `Runner` owns, through the same path.
 Watch lines enter the model after tool results or wake an idle turn.
 
 At each one-shot turn end, the runner applies the shared end-of-turn rule over covered and uncovered missions, live and stalled model watches, pending waking watch lines, running jobs, and live session traffic.
-A notice reaches the LLM through the inbox as a user-role item recorded in a `notification` step.
-An end returns the last reply, while a wait idles on the inbox until job or watch news, a job's silence notice, or a stall wakes the next turn.
+A notice reaches the LLM through the wake queue as a user-role item recorded in a `notification` step.
+An end returns the last reply, while a wait idles on the wake queue until job or watch news, a job's silence notice, or a stall wakes the next turn.
 A foreground `job` wait ends on a silent job as a background one does, the job continuing in the background.
 Ending the run still closes every job and orphans every in-flight mission, while a delivered `answer` or a `raise` ends it at once.
-`bro chat` uses the same inbox to wake on watch lines while continuing to accept a human's message between turns.
+`bro chat` uses the same wake queue to wake on watch lines while continuing to accept a human's message between turns.
 
 ## Recording and usage
 

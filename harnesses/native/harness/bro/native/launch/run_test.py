@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bro.launch.run import run_main
+from bro.native.launch.run import run_main
 
 
 @pytest.fixture
@@ -12,12 +12,12 @@ def in_process_run(monkeypatch):
   bro.name = 'dev'
   runner = MagicMock(name='runner')
   runner.run = AsyncMock(return_value='done')
-  monkeypatch.setattr('bro.launch.run.launch_recipe', lambda name, args: None)
+  monkeypatch.setattr('bro.native.launch.run.launch_recipe', lambda name, args: None)
   monkeypatch.setattr('bro.registry.create_bro', lambda name: bro)
   monkeypatch.setattr(
-    'bro.launch.run.Runner', lambda declared, recipe, activity_file, run_log: runner
+    'bro.native.launch.run.Runner', lambda declared, recipe, activity_file, run_log: runner
   )
-  monkeypatch.setattr('bro.launch.run._ask_observer', lambda name: MagicMock())
+  monkeypatch.setattr('bro.native.launch.run._ask_observer', lambda name: MagicMock())
   monkeypatch.setattr('bro.launch.broxy.session_broxy', contextlib.nullcontext)
   return runner
 
@@ -31,7 +31,9 @@ def test_runs_in_the_calling_process(in_process_run):
 
 
 def test_a_malformed_resolved_recipe_is_refused(monkeypatch, caplog):
-  monkeypatch.setattr('bro.launch.run.Runner', lambda *args, **kwargs: pytest.fail('started'))
+  monkeypatch.setattr(
+    'bro.native.launch.run.Runner', lambda *args, **kwargs: pytest.fail('started')
+  )
   argv = ['bro', 'dev', 'hello', '--resolved-recipe', '{"type":']
   assert run_main(argv, program=['bro', 'run']) == 1
   assert 'invalid --resolved-recipe recipe' in caplog.text
@@ -52,17 +54,17 @@ def test_native_surfaces_refuse_an_absent_or_incomplete_recipe(
   surface, recipe, register_test_bros, monkeypatch, caplog
 ):
   from bro.bro import BaseBro
-  from bro.launch.call import chat_main
+  from bro.native.launch.call import chat_main
 
   class RecipeLess(BaseBro):
     name = 'recipe-less'
 
   register_test_bros(RecipeLess)
   monkeypatch.setattr(
-    'bro.launch.run.Runner', lambda *args, **kwargs: pytest.fail('started runner')
+    'bro.native.launch.run.Runner', lambda *args, **kwargs: pytest.fail('started runner')
   )
   monkeypatch.setattr(
-    'bro.launch.call.Runner', lambda *args, **kwargs: pytest.fail('started runner')
+    'bro.native.launch.call.Runner', lambda *args, **kwargs: pytest.fail('started runner')
   )
   arguments = ['bro', 'recipe-less', 'hello'] + ([] if recipe is None else ['--llm', recipe])
   main = run_main if surface == 'run' else chat_main
@@ -88,8 +90,8 @@ def test_bro_run_uses_the_live_installation_stack(monkeypatch, tmp_path, home_se
   import json
 
   from bro.base import host_config
-  from bro.launch.run import launch_recipe
   from bro.llm.providers import bind_recipe
+  from bro.native.launch.run import launch_recipe
 
   home_settings_file.write_text('[llm]\nbro = "openai:gpt-5.6-terra"\n')
   text = 'openai:gpt-6.1-sol,reasoning_effort=high,compact_threshold=12345'

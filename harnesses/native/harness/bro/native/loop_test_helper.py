@@ -1,11 +1,11 @@
 from pathlib import Path
 from typing import Optional
 
-from bro.inbox import Inbox
 from bro.llm.mcp import MCPServer
 from bro.llm.observer import Observer
 from bro.llm.tracker import Tracker
 from bro.native.loop import Loop
+from bro.native.wake_queue import WakeQueue
 from bro.openai.declaration import Recipe
 from bro.wire_responses.client import Responses
 
@@ -17,7 +17,7 @@ class ResponsesLoop(Loop):
 def make_loop(
   *,
   api_key='dummy',
-  inbox: Inbox,
+  wake_queue: WakeQueue,
   model=None,
   mcp_servers: Optional[list[MCPServer]] = None,
   reasoning_effort=None,
@@ -36,4 +36,4 @@ def make_loop(
     compact_threshold=compact_threshold,
   )
   wire = Responses(recipe, {'api_key': api_key})
-  return ResponsesLoop(wire, inbox, mcp_servers, observer, tracker, agent, activity_file)
+  return ResponsesLoop(wire, wake_queue, mcp_servers, observer, tracker, agent, activity_file)

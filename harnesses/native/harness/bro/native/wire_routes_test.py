@@ -8,14 +8,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from bro.base import credentials
-from bro.fork import fork, latest_fork_point
-from bro.launch.resume import resume
 from bro.llm import retry as llm_retry
 from bro.llm.llm import LLMStopped
 from bro.llm.mcp import FunctionTool, InProcessMCPServer, ToolRegistry
 from bro.llm.wire import Leg, SystemPrompt, Text, UserMessage, Wire
 from bro.native import loop as native_loop
 from bro.native.echo_declaration import Recipe as EchoSpec
+from bro.native.fork import fork, latest_fork_point
+from bro.native.launch.resume import resume
 from bro.native.recording_test_helper import record_run, recorded_steps
 from bro.native.run_log import read
 from bro.native.runner import Runner
@@ -266,7 +266,9 @@ async def test_run_capacity_attempts_are_all_recorded_and_counted(
   monkeypatch.setattr(llm_retry, 'asyncio_sleep', pause)
   store = LocalStore(tmp_path)
   monkeypatch.setattr(
-    native_loop, 'create', lambda spec, inbox, **kwargs: native_loop.Loop(wire, inbox, **kwargs)
+    native_loop,
+    'create',
+    lambda spec, wake_queue, **kwargs: native_loop.Loop(wire, wake_queue, **kwargs),
   )
   runner = Runner(create_bro('bro'), EchoSpec(model='echo'))
   if refusals == 3:

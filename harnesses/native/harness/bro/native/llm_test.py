@@ -5,9 +5,9 @@ from typing import Optional
 
 import pytest
 
-from bro.inbox import Inbox
 from bro.llm.wire import SystemPrompt, Text, UserMessage
 from bro.native.llm import LLM
+from bro.native.wake_queue import WakeQueue
 
 
 class _OneStepLLM(LLM):
@@ -29,7 +29,7 @@ async def test_a_step_touches_the_activity_file(tmp_path: Path):
   activity_file.touch()
   os.utime(activity_file, (1000.0, 1000.0))
 
-  await _OneStepLLM(Inbox(), activity_file=activity_file).send([UserMessage((Text('hi'),))])
+  await _OneStepLLM(WakeQueue(), activity_file=activity_file).send([UserMessage((Text('hi'),))])
 
   assert activity_file.stat().st_mtime > 1000.0
 

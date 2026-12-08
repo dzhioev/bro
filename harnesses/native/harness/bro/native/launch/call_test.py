@@ -16,14 +16,6 @@ import bro.native.echo_declaration as llm_llms_echo
 import bro.openai.declaration as llm_llms_openai
 from bro import turn_end
 from bro.bro import AnswerDelivered, BaseBro
-from bro.inbox import Inbox
-from bro.launch.call import (
-  _LineBuffer,
-  _next_idle_event,
-  _start_line_reader,
-  call_text,
-  chat_main,
-)
 from bro.llm.llm import Recipe
 from bro.llm.mcp import MCPServer
 from bro.llm.observer import (
@@ -34,8 +26,16 @@ from bro.llm.observer import (
   TurnStartedEvent,
 )
 from bro.llm.wire import SystemPrompt, Text, UserMessage
+from bro.native.launch.call import (
+  _LineBuffer,
+  _next_idle_event,
+  _start_line_reader,
+  call_text,
+  chat_main,
+)
 from bro.native.llm import LLM
 from bro.native.runner import Runner
+from bro.native.wake_queue import WakeQueue
 from bro.trails.display import (
   AssistantText,
   DisplayRecord,
@@ -57,7 +57,7 @@ from bros.bro import Bro
 
 class MockLLM(LLM):
   def __init__(self, response: str = 'mock', mcp_servers: Optional[list[MCPServer]] = None):
-    super().__init__(Inbox(), mcp_servers)
+    super().__init__(WakeQueue(), mcp_servers)
     self.response = response
     self.send_calls: list[Sequence[SystemPrompt | UserMessage]] = []
     self.wake_calls = 0
@@ -70,7 +70,7 @@ class MockLLM(LLM):
     return self.response
 
   async def wake(self, *, request_timeout: Optional[float] = None) -> str:
-    self.inbox.drain()
+    self.wake_queue.drain()
     self.wake_calls += 1
     self.woken.set()
     return self.response
@@ -108,7 +108,7 @@ class _MockRunner(Runner):
     self.mock_llm = MockLLM(response=response)
 
   def _create_llm(self, *, hold: str) -> LLM:
-    self.mock_llm.inbox = self.inbox
+    self.mock_llm.wake_queue = self.wake_queue
     return self.mock_llm
 
 
@@ -250,10 +250,10 @@ async def test_idle_race_gives_buffered_lines_the_turn_after_one_notification():
   lines.put(second)
   with runner:
     runner.watch_store.start('seq 1 201; sleep 30')
-    assert await asyncio.to_thread(runner.inbox.wait, time.monotonic() + 10, threading.Event())
+    assert await asyncio.to_thread(runner.wake_queue.wait, time.monotonic() + 10, threading.Event())
 
     first_kind, _ = await _next_idle_event(runner, lines)
-    batch = runner.inbox.drain(limit=100)
+    batch = runner.wake_queue.drain(limit=100)
     second_event = await _next_idle_event(runner, lines, prefer_lines=True)
 
     assert first_kind == 'notification'
@@ -291,11 +291,11 @@ async def test_text_answer_ends_with_a_stdin_read_pending(capsys):
   await asyncio.to_thread(reader.started.wait)
 
   async def deliver(*, request_timeout=None):
-    runner.inbox.drain()
+    runner.wake_queue.drain()
     raise AnswerDelivered('done')
 
   runner.mock_llm.wake = deliver
-  runner.inbox.post('[notification: news]')
+  runner.wake_queue.post('[notification: news]')
 
   with pytest.raises(AnswerDelivered, match='done'):
     await asyncio.wait_for(conversation, timeout=10)
@@ -322,7 +322,7 @@ def test_a_line_reader_outliving_its_loop_ends_quietly_without_reading_on(monkey
 
 @pytest.mark.asyncio
 async def test_tui_starts_a_turn_when_news_arrives_while_idle(monkeypatch):
-  from bro.launch.call_tui import ChatApp, MessageInput
+  from bro.native.launch.call_tui import ChatApp, MessageInput
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -363,7 +363,7 @@ class _OnceClock(turn_end.SilenceClock):
 async def test_tui_watchdog_stands_down_while_a_turn_runs_and_notices_overdue_work_on_idle(
   monkeypatch,
 ):
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -437,8 +437,8 @@ def test_bro_chat_default_builds_plain_spec(monkeypatch):
     built.append(runner)
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record', 'hi']) is None
   spec = built[0].recipe
@@ -453,8 +453,8 @@ def test_bro_chat_runs_explicit_service_tier(monkeypatch):
     built.append(runner)
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert (
     _chat(['bro', 'record', 'hi', '--llm', 'openai:gpt-5.6-terra,service_tier=priority']) is None
@@ -474,8 +474,8 @@ def test_bro_chat_runs_the_resolved_recipe(monkeypatch):
     model='gpt-6.1-sol', reasoning_effort='high', service_tier='priority'
   )
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert (
     _chat(
@@ -507,8 +507,8 @@ def test_chat_starts_an_empty_repl_and_defaults_to_guided(monkeypatch):
     captured.append((initial, hold))
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record']) is None
   assert captured == [(None, 'guided')]
@@ -520,9 +520,9 @@ def test_chat_relays_a_delivered_answer_to_the_summoner(monkeypatch):
 
   channel = MagicMock()
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', deliver)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
-  monkeypatch.setattr('bro.launch.call.RunLifecycle.from_env', staticmethod(lambda: channel))
+  monkeypatch.setattr('bro.native.launch.call.call_text', deliver)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.RunLifecycle.from_env', staticmethod(lambda: channel))
 
   assert _chat(['bro', 'record']) == 0
   channel.completed.assert_called_once_with('the verdict', 'ok')
@@ -534,9 +534,9 @@ def test_chat_fails_a_delivered_answer_without_a_channel(monkeypatch, capsys):
     raise AnswerDelivered('the verdict')
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.call.call_text', deliver)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
-  monkeypatch.setattr('bro.launch.call.RunLifecycle.from_env', staticmethod(lambda: None))
+  monkeypatch.setattr('bro.native.launch.call.call_text', deliver)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.RunLifecycle.from_env', staticmethod(lambda: None))
 
   assert _chat(['bro', 'record']) == 1
   assert 'cannot reach the summoner' in capsys.readouterr().err
@@ -557,7 +557,7 @@ def test_at_requires_fork(capsys):
 
 
 def test_fork_defaults_to_the_recorded_recipe(monkeypatch, capsys):
-  from bro.launch.resume import ResumedCall
+  from bro.native.launch.resume import ResumedCall
   from bro.trails.display import RecordedSource
 
   captured: dict = {}
@@ -595,10 +595,10 @@ def test_fork_defaults_to_the_recorded_recipe(monkeypatch, capsys):
     return ResumedCall(runner=forked_runner, history=history, run=Path('old-log.jsonl'))
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: _ChatBro)
-  monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
+  monkeypatch.setattr('bro.native.launch.resume.resume', fake_resume)
   monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record', '--fork', 'trail-1', '--at', '7']) is None
   assert captured['trail_ref'] == 'trail-1'
@@ -618,7 +618,7 @@ def test_a_resume_notice_requires_fork(capsys):
 
 
 def test_bare_fork_selects_the_newest_call(monkeypatch):
-  from bro.launch.resume import ResumedCall
+  from bro.native.launch.resume import ResumedCall
 
   captured: dict = {}
 
@@ -640,10 +640,10 @@ def test_bare_fork_selects_the_newest_call(monkeypatch):
     pass
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: RecordBro)
-  monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
+  monkeypatch.setattr('bro.native.launch.resume.resume', fake_resume)
   monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record', '--fork']) is None
   assert captured['trail_ref'] == 'latest'
@@ -653,9 +653,9 @@ def test_prints_run_log_path_when_a_conversation_was_saved(monkeypatch, capsys):
   async def fake_call_text(runner, initial, history=None, hold='guided'):
     await runner.send('hello', surface='test')
 
-  monkeypatch.setattr('bro.launch.call.Runner', lambda *args, **kwargs: _MockRunner())
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.Runner', lambda *args, **kwargs: _MockRunner())
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record', 'hi']) is None
   assert 'conversation saved to ' in capsys.readouterr().err
@@ -668,8 +668,8 @@ def test_initial_slash_invocation_passes_through_verbatim(monkeypatch):
     captured.append(initial)
 
   monkeypatch.setattr('bro.registry.get_class', lambda name: RecordBro)
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
 
   assert _chat(['bro', 'record', '/ask dev to ping']) is None
   assert captured == ['/ask dev to ping']
@@ -706,7 +706,7 @@ def test_message_bubble_selection_honors_offsets():
 
 @pytest.mark.asyncio
 async def test_tui_drag_inside_markdown_bubble_selects_rendered_text(monkeypatch):
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -754,7 +754,7 @@ async def test_tui_drag_inside_markdown_bubble_selects_rendered_text(monkeypatch
 async def test_tui_markdown_bubble_copy_reflows_to_logical_lines(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -798,7 +798,7 @@ async def test_tui_markdown_bubble_copy_reflows_to_logical_lines(monkeypatch):
 async def test_tui_survives_markup_like_text(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp, StatsScreen
+  from bro.native.launch.call_tui import ChatApp, StatsScreen
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -855,7 +855,7 @@ async def test_tui_survives_markup_like_text(monkeypatch):
 async def test_tui_turn_error_renders_as_error_bubble(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   async def fail(*args, **kwargs):
     raise RuntimeError("failed [status='down']")
@@ -885,7 +885,7 @@ async def test_tui_turn_error_renders_as_error_bubble(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tui_answer_delivered_exits_carrying_the_answer(monkeypatch):
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   async def deliver(*args, **kwargs):
     raise AnswerDelivered('the verdict')
@@ -910,7 +910,7 @@ async def test_tui_answer_delivered_exits_carrying_the_answer(monkeypatch):
 async def test_tui_thinking_renders_as_muted_bubble_above_typing(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -950,7 +950,7 @@ async def test_tui_thinking_renders_as_muted_bubble_above_typing(monkeypatch):
 async def test_tui_mid_turn_message_renders_as_bro_bubble_above_typing(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -978,7 +978,7 @@ async def test_tui_mid_turn_message_renders_as_bro_bubble_above_typing(monkeypat
 
 @pytest.mark.asyncio
 async def test_tui_timestamp_hugs_the_row_edge_with_seconds(monkeypatch):
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1027,7 +1027,7 @@ async def test_tui_copies_selection_to_clipboard_on_mouse_up(monkeypatch):
   from textual.events import TextSelected
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1053,7 +1053,7 @@ async def test_tui_copies_selection_to_clipboard_on_mouse_up(monkeypatch):
 async def test_tui_shift_enter_breaks_line_and_enter_submits(monkeypatch):
   from textual.selection import SELECT_ALL
 
-  from bro.launch.call_tui import ChatApp, MessageInput
+  from bro.native.launch.call_tui import ChatApp, MessageInput
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1079,7 +1079,7 @@ async def test_tui_shift_enter_breaks_line_and_enter_submits(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tui_enter_on_blank_input_submits_nothing(monkeypatch):
-  from bro.launch.call_tui import ChatApp, MessageInput
+  from bro.native.launch.call_tui import ChatApp, MessageInput
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1108,7 +1108,7 @@ def test_typing_status_text():
 async def test_tui_typing_indicator_tracks_run_state(monkeypatch):
   from textual.widgets import Static
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1172,7 +1172,7 @@ async def _start_turn(app, pilot, runner: '_BlockingRunner', text: str = 'work o
 
 @pytest.mark.asyncio
 async def test_tui_input_is_disabled_while_a_turn_runs(monkeypatch):
-  from bro.launch.call_tui import _BUSY_PLACEHOLDER, _IDLE_PLACEHOLDER, ChatApp, MessageInput
+  from bro.native.launch.call_tui import _BUSY_PLACEHOLDER, _IDLE_PLACEHOLDER, ChatApp, MessageInput
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1201,7 +1201,7 @@ async def test_tui_input_is_disabled_while_a_turn_runs(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tui_escape_interrupts_the_turn(monkeypatch):
-  from bro.launch.call_tui import (
+  from bro.native.launch.call_tui import (
     INTERRUPTED_NOTICE,
     ChatApp,
     MessageInput,
@@ -1234,7 +1234,7 @@ async def test_tui_escape_interrupts_the_turn(monkeypatch):
 async def test_tui_quit_takes_the_running_turn_with_it(monkeypatch):
   from textual.worker import WorkerState
 
-  from bro.launch.call_tui import ChatApp
+  from bro.native.launch.call_tui import ChatApp
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1255,7 +1255,7 @@ async def test_tui_quit_takes_the_running_turn_with_it(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_text_mode_ctrl_c_ends_the_turn_not_the_chat(capsys, monkeypatch):
-  from bro.launch.call import INTERRUPTED_NOTICE
+  from bro.native.launch.call import INTERRUPTED_NOTICE
 
   monkeypatch.setattr(
     'bro.workspace.banner.render_banner',
@@ -1301,7 +1301,7 @@ async def test_text_mode_ctrl_c_ends_the_turn_not_the_chat(capsys, monkeypatch):
 
 
 def test_managed_continuation_uses_the_recorded_recipe_and_hold(monkeypatch):
-  from bro.launch.resume import ResumedCall
+  from bro.native.launch.resume import ResumedCall
 
   captured: dict = {}
   resumed_runner = _MockRunner()
@@ -1332,10 +1332,10 @@ def test_managed_continuation_uses_the_recorded_recipe_and_hold(monkeypatch):
     captured.update(runner=runner, initial=initial, history=history, chat_hold=hold)
 
   monkeypatch.setenv('RIDE_IN_CONTAINER', '1')
-  monkeypatch.setattr('bro.launch.resume.resume', fake_resume)
+  monkeypatch.setattr('bro.native.launch.resume.resume', fake_resume)
   monkeypatch.setattr('bro.trails.store.default_store', lambda: MagicMock())
-  monkeypatch.setattr('bro.launch.call.call_text', fake_call_text)
-  monkeypatch.setattr('bro.launch.call._tty_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call.call_text', fake_call_text)
+  monkeypatch.setattr('bro.native.launch.call._tty_supported', lambda: False)
 
   code = chat_main(
     [
@@ -1368,7 +1368,7 @@ def test_managed_continuation_uses_the_recorded_recipe_and_hold(monkeypatch):
 
 
 def test_native_launch_without_a_recipe_is_refused(monkeypatch, register_test_bros):
-  from bro.launch.run import launch_recipe
+  from bro.native.launch.run import launch_recipe
 
   class NoRecipeBro(Bro):
     name = 'no-recipe'
@@ -1393,7 +1393,7 @@ def test_public_fork_runs_the_logs_recipe_without_a_configured_recipe(
   path = tmp_path / 'fork-source.jsonl'
   writer = conversation_log(path)
   writer.step('user_input', 'hello')
-  monkeypatch.setattr('bro.launch.call._tui_supported', lambda: False)
+  monkeypatch.setattr('bro.native.launch.call._tui_supported', lambda: False)
   Path(host_config.HOST_CONFIG_FILE).write_text('{}')
   monkeypatch.setenv(
     'RIDE_RESOLVED_RECIPE',
@@ -1407,7 +1407,7 @@ def test_public_fork_runs_the_logs_recipe_without_a_configured_recipe(
       plain=True, resolved_recipe=runner.resolved_recipe
     )
 
-  monkeypatch.setattr('bro.launch.call.call_text', inspect_runner)
+  monkeypatch.setattr('bro.native.launch.call.call_text', inspect_runner)
   flags = ['--llm', 'echo:echo'] if explicit else []
   assert _chat(['bro', 'bro', '--fork', str(path), *flags]) is None
   assert observed == [ResolvedRecipe(recorded, '--llm' if explicit else 'run log fork-source')]

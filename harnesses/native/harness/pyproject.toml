@@ -25,10 +25,10 @@ dependencies = [
 
 [project.scripts]
 # bro
-"bro" = "bro.native._entrypoints:bro_run"
+"bro" = "bro.native._entrypoints:bro_native_run"
 "bro.native.llm" = "bro.native._entrypoints:bro_native_llm"
+"bro.native.run" = "bro.native._entrypoints:bro_native_run"
 "bro.native.trail-recorder" = "bro.native._entrypoints:bro_native_trail_recorder"
-"bro.run" = "bro.native._entrypoints:bro_run"
 
 [project.entry-points."bro.llm.providers"]
 echo = "bro.native.echo_declaration"
@@ -43,7 +43,7 @@ echo = "bro.native.echo:Echo"
 bro = "bro.native.harness:BRO"
 
 [project.entry-points."bro.session_commands"]
-"bro" = "bro.native._entrypoints:bro_run"
+"bro" = "bro.native._entrypoints:bro_native_run"
 
 [tool.uv.sources]
 bro = { workspace = true }
@@ -60,8 +60,7 @@ DEP002 = ["bro-native-trails", "aiohttp", "humanize", "mcp", "rich", "trafilatur
 
 [tool.uv.build-backend]
 module-root = ""
-module-name = ["bro"]
-# this source root contains only native-owned leaves of package trees shared with `bro`
+module-name = ["bro.native"]
 namespace = true
 wheel-exclude = [
   "**/*_test.py",

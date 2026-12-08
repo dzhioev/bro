@@ -11,18 +11,18 @@ import pytest
 from pydantic import BaseModel
 
 import bro.native.harness as native_harness
-import bro.run as bro_run
+import bro.native.run as bro_run
 from bro.base import credentials
 from bro.bro import BaseBro
 from bro.deepseek.declaration import Recipe
-from bro.fork import fork, latest_fork_point
-from bro.launch.resume import resume
 from bro.llm.llm import Recipe as BaseRecipe
 from bro.llm.mcp import FunctionTool, InProcessMCPServer, ToolRegistry
 from bro.llm.mu import mu
 from bro.llm.observer import Observer, ReasoningEvent, ToolCallEvent
 from bro.llm.wire import Text
 from bro.native import loop as native_loop
+from bro.native.fork import fork, latest_fork_point
+from bro.native.launch.resume import resume
 from bro.native.recording_test_helper import record_run, recorded_steps
 from bro.native.run_log import read
 from bro.native.runner import Runner
@@ -419,7 +419,7 @@ async def test_rejected_completion_preserves_live_inputs_and_matches_resume(
   )
   store = LocalStore(tmp_path)
   runner = Runner(create_bro('bro'), Recipe(model='deepseek-v4-pro'))
-  runner.inbox.post('notice')
+  runner.wake_queue.post('notice')
   events = []
 
   class Observed(Observer):

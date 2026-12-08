@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from bro import jobs
 from bro.base.liveness_test_helper import Liveness
 from bro.base.text_window import BYTE_LIMIT
 from bro.brash import REFUSED_STATUS, Policy
-from bro.jobs import Job, Registry
-from bro.jobs_test_helper import StalledSupervisor
+from bro.native import jobs
+from bro.native.jobs import Job, Registry
+from bro.native.jobs_test_helper import StalledSupervisor
 
 
 def _wait_finished(job: Job, timeout: float = 10.0) -> None:
@@ -315,7 +315,7 @@ def test_supervisor_exits_when_the_process_that_started_the_job_dies(tmp_path, s
   with contextlib.closing(Liveness(tmp_path / 'liveness')) as liveness:
     command = liveness.holding(subject)
     script = (
-      'import os, sys; from bro.jobs import Job; '
+      'import os, sys; from bro.native.jobs import Job; '
       f'Job("job-1", {command!r}); print("started", flush=True); sys.stdin.read(); os._exit(0)'
     )
     with subprocess.Popen(

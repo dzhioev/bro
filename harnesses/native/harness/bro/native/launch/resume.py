@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from bro.fork import fork, latest_fork_point
 from bro.llm.llm import Recipe
 from bro.llm.resolved import ResolvedRecipe
+from bro.native.fork import fork, latest_fork_point
 from bro.native.run_log import Snapshot, chain, latest, read
 from bro.native.runner import Runner
 from bro.native_trails.projector import BRO_PROJECTOR

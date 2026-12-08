@@ -5,11 +5,11 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from bro.fork import replay_prefix
 from bro.llm import wires
 from bro.llm.records import Call
 from bro.llm.wire import File, SystemPrompt, Text, UserMessage
 from bro.native import run_log
+from bro.native.fork import replay_prefix
 from bro.native.wire_fixtures_test_helper import RESTORE_ITEMS, capture_requests, cases
 from bro.native_trails.format import BRO_FORMAT
 
@@ -100,12 +100,12 @@ async def test_record_restore_and_next_request(name, transport, tmp_path):
 def test_loop_and_fork_do_not_name_providers():
   import ast
 
-  import bro.fork
+  import bro.native.fork
   import bro.native.loop
   from bro.llm import providers
 
   names = set(providers.known_names())
-  for module in (bro.fork, bro.native.loop):
+  for module in (bro.native.fork, bro.native.loop):
     assert module.__file__ is not None
     tree = ast.parse(Path(module.__file__).read_text())
     for node in ast.walk(tree):

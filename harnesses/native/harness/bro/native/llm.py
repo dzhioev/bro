@@ -8,25 +8,25 @@ from typing import Optional
 
 import bro.base.args as base_args
 from bro.base.offload import off_loop
-from bro.inbox import Inbox
 from bro.llm import wires
 from bro.llm.mcp import MCPServer, ToolRegistry
 from bro.llm.observer import NullObserver, Observer
 from bro.llm.tracker import NullTracker, StepKind, Tracker
 from bro.llm.wire import File, Prefix, SystemPrompt, Text, UserMessage
+from bro.native.wake_queue import WakeQueue
 
 
 class LLM(ABC):
   def __init__(
     self,
-    inbox: Inbox,
+    wake_queue: WakeQueue,
     mcp_servers: Optional[list[MCPServer]] = None,
     observer: Optional[Observer] = None,
     tracker: Optional[Tracker] = None,
     agent: Optional[str] = None,
     activity_file: Optional[Path] = None,
   ):
-    self.inbox = inbox
+    self.wake_queue = wake_queue
     self.tools = ToolRegistry(mcp_servers if mcp_servers is not None else [])
     self.observer: Observer = observer if observer is not None else NullObserver()
     self.tracker: Tracker = tracker if tracker is not None else NullTracker()
@@ -72,7 +72,7 @@ async def llm_main(request: str, llm: str, attachments: list[str]):
   spec = bind_recipe(llm)
   if spec.WIRE not in wires.client_names():
     raise ValueError(f'provider {spec.TYPE!r} wire {spec.WIRE!r} has no client')
-  instance = loop.create(spec, Inbox())
+  instance = loop.create(spec, WakeQueue())
   inputs = [UserMessage((Text(request), *(File.from_path(path) for path in attachments)))]
   print(await instance.send(inputs))
 

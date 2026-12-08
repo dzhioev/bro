@@ -18,7 +18,7 @@ from textual.worker import Worker, WorkerCancelled, WorkerFailed
 
 from bro.base.offload import off_loop
 from bro.bro import AnswerDelivered
-from bro.launch.call import INTERRUPTED_NOTICE
+from bro.native.launch.call import INTERRUPTED_NOTICE
 from bro.native.runner import Runner
 from bro.show import format_card
 from bro.trails.display import (
@@ -126,10 +126,10 @@ class ChatApp(App):
     self._history = history if history is not None else []
     self._preset_name = preset_name
     self._turn: Worker | None = None
-    self._inbox_task: asyncio.Task | None = None
+    self._wake_queue_task: asyncio.Task | None = None
     self._idle = asyncio.Event()
     self._idle.set()
-    self._inbox_wait: threading.Event | None = None
+    self._wake_queue_wait: threading.Event | None = None
     self._display_lifetime = ExitStack()
     self._display_session: DisplaySession | None = None
     self._observer: LiveDisplayObserver | None = None
@@ -155,15 +155,15 @@ class ChatApp(App):
     )
     self._display_session.consume(self._history)
     self._display_session.consume(self._banner_notice())
-    self._inbox_task = asyncio.create_task(self._watch_inbox())
+    self._wake_queue_task = asyncio.create_task(self._watch_wake_queue())
     if self._initial is not None and len(self._initial) > 0:
       self._submit(self._initial)
 
   async def on_unmount(self) -> None:
-    if self._inbox_task is not None:
-      self._inbox_task.cancel()
+    if self._wake_queue_task is not None:
+      self._wake_queue_task.cancel()
       with contextlib.suppress(asyncio.CancelledError):
-        await self._inbox_task
+        await self._wake_queue_task
     self._display_lifetime.close()
 
   def on_text_selected(self) -> None:
@@ -201,8 +201,8 @@ class ChatApp(App):
 
   def _begin_turn(self) -> None:
     self._idle.clear()
-    if self._inbox_wait is not None:
-      self._runner.stand_down_watchdog(self._inbox_wait)
+    if self._wake_queue_wait is not None:
+      self._runner.stand_down_watchdog(self._wake_queue_wait)
     field = self.query_one('#input-bar', MessageInput)
     field.placeholder = _BUSY_PLACEHOLDER
     field.disabled = True
@@ -214,17 +214,17 @@ class ChatApp(App):
     field.placeholder = _IDLE_PLACEHOLDER
     field.focus()
     self._idle.set()
-    # the inbox waiter's deadline predates whatever this turn started
-    self._runner.inbox.notify()
+    # the wake queue waiter's deadline predates whatever this turn started
+    self._runner.wake_queue.notify()
 
-  async def _watch_inbox(self) -> None:
+  async def _watch_wake_queue(self) -> None:
     while True:
       await self._idle.wait()
-      with self._runner.inbox.waiter() as cancelled:
-        self._inbox_wait = cancelled
+      with self._runner.wake_queue.waiter() as cancelled:
+        self._wake_queue_wait = cancelled
         await off_loop(self._runner.wait_for_news, cancelled)
-      self._inbox_wait = None
-      if not self._idle.is_set() or not self._runner.inbox.has_news():
+      self._wake_queue_wait = None
+      if not self._idle.is_set() or not self._runner.wake_queue.has_news():
         continue
       self._begin_turn()
       self._turn = self._wake_from_news()

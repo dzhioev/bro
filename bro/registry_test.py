@@ -7,18 +7,18 @@ from unittest.mock import Mock
 import pytest
 
 import bro.registry
-from bro.inbox import Inbox
 from bro.llm.llm import Recipe
 from bro.llm.mcp import MCPServer
 from bro.llm.wire import SystemPrompt, UserMessage
 from bro.native.llm import LLM
+from bro.native.wake_queue import WakeQueue
 from bro.registry import _REGISTRY, create_bro, get_class, lineage, list_classes, register
 from bros.bro import Bro
 
 
 class MockLLM(LLM):
   def __init__(self, mcp_servers: Optional[list[MCPServer]] = None):
-    super().__init__(Inbox(), mcp_servers)
+    super().__init__(WakeQueue(), mcp_servers)
 
   async def send(
     self, inputs: Sequence[SystemPrompt | UserMessage], *, request_timeout: Optional[float] = None

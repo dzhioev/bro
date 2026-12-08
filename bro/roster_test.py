@@ -16,10 +16,10 @@ from bro import results
 from bro.base.template import _DIRECTIVE_RE
 from bro.bro import BaseBro
 from bro.harness import installed_harness_names
-from bro.inbox import Inbox
-from bro.jobs import Registry
 from bro.llm.mcp import MCPServer, Tool
 from bro.mcp import HOLDS, HarnessLike
+from bro.native.jobs import Registry
+from bro.native.wake_queue import WakeQueue
 from bro.registry import create_bro, declared_specs
 
 
@@ -30,8 +30,8 @@ class _NoRun:
   resolved_recipe = None
   trail_id = None
   current_tool_step_id = None
-  inbox = Inbox()
-  registry = Registry(inbox)
+  wake_queue = WakeQueue()
+  registry = Registry(wake_queue)
 
   @property
   def result_store(self) -> results.Store:

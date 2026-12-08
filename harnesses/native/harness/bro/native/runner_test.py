@@ -17,7 +17,6 @@ from bro.broker.client import Client
 from bro.broker.environment import BROKER_CHANNEL, BROKER_MISSION, BROKER_TALK, BROKER_UPSTREAM
 from bro.broker.transport import ClientTransport
 from bro.broker.transports.tcp import LOCAL_HOST
-from bro.inbox import Inbox
 from bro.launch.broxy import session_broxy
 from bro.llm.llm import Recipe
 from bro.llm.mcp import InProcessMCPServer, MCPServer
@@ -40,6 +39,7 @@ from bro.native.echo import Echo
 from bro.native.echo_declaration import Recipe as EchoSpec
 from bro.native.llm import LLM
 from bro.native.runner import Runner
+from bro.native.wake_queue import WakeQueue
 from bro.openai.declaration import Recipe as OpenAISpec
 from bro.quest_test_helper import TIMEOUT, running_live_broker
 from bro.run_lifecycle import MAX_ANSWER_BYTES, UNANSWERED, RunLifecycle
@@ -47,7 +47,7 @@ from bro.run_lifecycle import MAX_ANSWER_BYTES, UNANSWERED, RunLifecycle
 
 class MockLLM(LLM):
   def __init__(self, response: str = 'mock', mcp_servers: Optional[list[MCPServer]] = None):
-    super().__init__(Inbox(), mcp_servers)
+    super().__init__(WakeQueue(), mcp_servers)
     self.response = response
     self.send_calls: list[Sequence[SystemPrompt | UserMessage]] = []
     self.wake_calls = 0
@@ -59,7 +59,7 @@ class MockLLM(LLM):
     return self.response
 
   async def wake(self, *, request_timeout: Optional[float] = None) -> str:
-    self.inbox.drain()
+    self.wake_queue.drain()
     self.wake_calls += 1
     return self.response
 
@@ -103,7 +103,7 @@ class StubRunner(Runner):
     self.llm = llm if llm is not None else MockLLM()
 
   def _create_llm(self, *, hold: str) -> LLM:
-    self.llm.inbox = self.inbox
+    self.llm.wake_queue = self.wake_queue
     return self.llm
 
 
@@ -615,7 +615,7 @@ class TestSend:
 
   @pytest.mark.asyncio
   async def test_send_rebinds_observer_on_later_sends(self):
-    # a preseeded runner (bro.fork) builds its LLM before the interactive surface
+    # a preseeded runner (bro.native.fork) builds its LLM before the interactive surface
     # exists; the surface's renderer must take effect when attached later.
     class MarkerObserver(NullObserver):
       pass
@@ -666,7 +666,7 @@ class TestSend:
     llm = MockLLM(response='noticed')
     runner = StubRunner(llm)
     await runner.send('first', observer=observer, surface='test')
-    runner.inbox.post('[notification: news]')
+    runner.wake_queue.post('[notification: news]')
 
     assert await runner.wake() == 'noticed'
 
@@ -683,7 +683,7 @@ class _ScriptedLLM(MockLLM):
     self.drained: list[str] = []
 
   async def wake(self, *, request_timeout: Optional[float] = None) -> str:
-    batch = self.inbox.drain()
+    batch = self.wake_queue.drain()
     assert batch is not None
     self.drained.append(batch.text)
     self.wake_calls += 1
@@ -744,7 +744,7 @@ class TestNativeTurnEnd:
         return await super().send(inputs, request_timeout=request_timeout)
 
       async def wake(self, *, request_timeout=None):
-        batch = self.inbox.drain()
+        batch = self.wake_queue.drain()
         assert batch is not None
         self.drained.append(batch.text)
         self.wake_calls += 1
@@ -778,7 +778,7 @@ class TestNativeTurnEnd:
         return await super().send(inputs, request_timeout=request_timeout)
 
       async def wake(self, *, request_timeout=None):
-        batch = self.inbox.drain()
+        batch = self.wake_queue.drain()
         assert batch is not None
         self.drained.append(batch.text)
         self.wake_calls += 1
@@ -794,7 +794,7 @@ class TestNativeTurnEnd:
     [notice] = llm.drained
     assert 'is alive but has stopped beating' in notice
 
-  def test_a_job_started_while_the_inbox_waiter_idles_arms_its_silence_notice(self):
+  def test_a_job_started_while_the_wake_queue_waiter_idles_arms_its_silence_notice(self):
     runner = StubRunner()
     runner._silence_clock = turn_end.SilenceClock(patience=0.05)
     waiting = threading.Event()
@@ -813,7 +813,7 @@ class TestNativeTurnEnd:
       runner.registry.start('sleep 30', 'bg')
 
       assert woken.result(timeout=10) is True
-    drained = runner.inbox.drain()
+    drained = runner.wake_queue.drain()
     assert drained is not None and 'background work has been silent' in drained.text
 
   def test_standing_the_watchdog_down_waits_out_an_evaluation_already_past_its_check(
@@ -833,13 +833,13 @@ class TestNativeTurnEnd:
 
     monkeypatch.setattr(turn_end, 'silence_notice', held_notice)
     cancelled = threading.Event()
-    post = runner.inbox.post
+    post = runner.wake_queue.post
 
     def recording_post(notice: str) -> None:
       events.append('posted')
       post(notice)
 
-    monkeypatch.setattr(runner.inbox, 'post', recording_post)
+    monkeypatch.setattr(runner.wake_queue, 'post', recording_post)
 
     def watchdog() -> None:
       runner.wait_for_news(cancelled)
@@ -895,7 +895,7 @@ class TestNativeTurnEnd:
     runner = PumpRunner(store)
     with runner:
       assert delivered.wait(10), 'the pump waited for the model to drain'
-      drained = runner.inbox.drain()
+      drained = runner.wake_queue.drain()
       assert drained is not None and drained.text == 'first\nsecond'
 
   @pytest.mark.asyncio
@@ -906,7 +906,7 @@ class TestNativeTurnEnd:
     result = await runner.run('go', surface='test')
 
     assert result == 'the answer'
-    assert runner.inbox.drain() is None
+    assert runner.wake_queue.drain() is None
     assert job.process.wait(timeout=10) == -9
 
   @pytest.mark.asyncio
@@ -996,7 +996,7 @@ class TestCredentialGate:
 
 class _StubLLM(LLM):
   def __init__(self, response: str = 'ok', error: Optional[BaseException] = None):
-    super().__init__(Inbox(), mcp_servers=None)
+    super().__init__(WakeQueue(), mcp_servers=None)
     self._response = response
     self._error = error
 
