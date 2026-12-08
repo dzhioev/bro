@@ -5,6 +5,12 @@ import bro.prompts as prompts
 _PROMPTS_DIR = Path(prompts.__file__).parent
 _BASE_PROMPT_DIRECTORIES = ['shared']
 _BASE_PROMPT_FILES = ['tool_names.md']
+_APPEND_PROMPT_PREAMBLE = (
+  'Where the instructions below conflict with Claude Code’s default instructions above, '
+  'the instructions below govern; '
+  'this does not override refusals of harmful work or any procedure or platform gate, '
+  'including required approvals, credentials, and permissions.'
+)
 
 
 def _load_base_prompts() -> str:
@@ -40,7 +46,7 @@ def session_append_prompt(hold: str, bro_name: str) -> str:
   from bro.registry import create_bro
 
   bro = create_bro(bro_name)
-  parts = [_load_base_prompts(), bro.persona]
+  parts = [_APPEND_PROMPT_PREAMBLE, _load_base_prompts(), bro.persona]
   spell_instructions = bro.spell_instructions()
   if len(spell_instructions) > 0:
     parts.append(spell_instructions)
