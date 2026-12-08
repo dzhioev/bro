@@ -374,7 +374,10 @@ class TestRunSession:
     run.activity_file.touch()
     assert workspace.last_active() is not None
 
-  def test_arms_the_admitted_session_watch_before_the_harness(self, monkeypatch, tmp_path):
+  @pytest.mark.parametrize('solo', [False, True])
+  def test_arms_the_admitted_session_watch_before_the_harness(self, monkeypatch, tmp_path, solo):
+    from bro.prompts import take_deferred_contract
+
     monkeypatch.setattr(watches, 'session_watch_admitted', lambda: True)
     started: list[str] = []
     monkeypatch.setattr('bro.authority_view.capture_initial', lambda: started.append('snapshot'))
@@ -387,9 +390,13 @@ class TestRunSession:
 
     def capture(_run, _launch_facts):
       assert started == ['snapshot', watches.SESSION_WATCH_COMMAND]
+      contract = take_deferred_contract()
+      assert contract is not None
+      assert ('# Interactive turn end' in contract) is not solo
+      assert ('# One-shot turn end' in contract) is solo
       return 0
 
-    self._run(monkeypatch, tmp_path, harness_effect=capture)
+    self._run(monkeypatch, tmp_path, solo=solo, harness_effect=capture)
 
   def test_the_harness_runs_under_the_facts_of_its_launch(self, monkeypatch, tmp_path):
     monkeypatch.setattr(watches, 'session_watch_admitted', lambda: True)

@@ -315,7 +315,9 @@ def run_session(harness: 'SessionHarness', run: SessionRun) -> int:
       from bro.prompts import save_deferred_contract
 
       capture_initial()
-      save_deferred_contract(harness=get_harness(run.harness), hold=run.hold)
+      save_deferred_contract(
+        harness=get_harness(run.harness), hold=run.hold, interactive=not run.solo
+      )
       watch_owner.store.start(watches.SESSION_WATCH_COMMAND)
       session_scope.enter_context(watch_owner.store.kept_alive(watches.SESSION_WATCH_COMMAND))
     code = harness.run_session(run, _launch_facts(run))

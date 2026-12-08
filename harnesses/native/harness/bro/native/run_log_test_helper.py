@@ -30,7 +30,9 @@ def conversation_log(
   path: Path, *, parent=None, recipe=None, prompt=None, session_at=None, hold='guided'
 ):
   if prompt is None:
-    prompt, session_at = create_bro('bro').system_prompt_parts_for(hold=hold, harness=BRO)
+    prompt, session_at = create_bro('bro').system_prompt_parts_for(
+      hold=hold, harness=BRO, interactive=True
+    )
   writer = RunLog(path)
   writer.start(
     'bro',

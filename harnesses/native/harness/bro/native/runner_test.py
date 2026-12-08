@@ -328,6 +328,21 @@ class TestRun:
     assert captured == ['attended']
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interactive', [False, True])
+async def test_the_runner_renders_turn_end_text_for_its_launch_mode(monkeypatch, interactive):
+  publish(monkeypatch, targets=('bro',))
+  llm = MockLLM()
+  runner = StubRunner(llm)
+  drive = runner.send if interactive else runner.run
+  await drive('go', hold='attended', surface='test', tracker=NullTracker())
+
+  prompt = llm.send_calls[0][0]
+  assert isinstance(prompt, SystemPrompt)
+  assert ('# Interactive turn end' in prompt.text) is interactive
+  assert ('# One-shot turn end' in prompt.text) is not interactive
+
+
 async def _captured_holds(drive) -> list[str]:
   captured: list[str] = []
 

@@ -1484,7 +1484,7 @@ class TestAnswer:
 class TestSessionModePrompts:
   def test_non_interactive_runs_pin_the_unattended_hold(self):
     bro = EchoBro()
-    prompt = bro.system_prompt_for(hold='unattended', harness='bro')
+    prompt = bro.system_prompt_for(hold='unattended', harness='bro', interactive=False)
     assert '`bro::raise`' in prompt
     assert 'unclear' in prompt
     assert bro.composed_prompt('bro', hold='unattended') in prompt
@@ -1508,14 +1508,14 @@ class TestSessionModePrompts:
       def __init__(self):
         super().__init__(system_prompt='{{iff #hold = unattended}}ALONE{{else}}WATCHED{{end}}')
 
-    alone = HeldBro().system_prompt_for(hold='unattended', harness=harness)
-    watched = HeldBro().system_prompt_for(hold='attended', harness=harness)
+    alone = HeldBro().system_prompt_for(hold='unattended', harness=harness, interactive=False)
+    watched = HeldBro().system_prompt_for(hold='attended', harness=harness, interactive=True)
     assert 'ALONE' in alone and 'WATCHED' not in alone
     assert 'WATCHED' in watched and 'ALONE' not in watched
 
   def test_interactive_runs_pin_the_guided_hold(self):
     bro = EchoBro()
-    prompt = bro.system_prompt_for(hold='guided', harness='bro')
+    prompt = bro.system_prompt_for(hold='guided', harness='bro', interactive=True)
     assert 'clarifying question' in prompt
     assert bro.composed_prompt('bro', hold='guided') in prompt
     assert '# Guided session' in prompt
@@ -1524,7 +1524,7 @@ class TestSessionModePrompts:
   def test_native_system_prompt_passes_the_runs_talk_to_the_summoned_contract(self, monkeypatch):
     monkeypatch.setenv(SUMMONED_ENV, '1')
     monkeypatch.setenv(BROKER_TALK, 'worker.question')
-    prompt = EchoBro().system_prompt_for(hold='unattended', harness='bro')
+    prompt = EchoBro().system_prompt_for(hold='unattended', harness='bro', interactive=False)
     assert 'call `bro::quest_ask` on `self`' in prompt
     assert 'quest does not permit' not in prompt
 
@@ -2128,7 +2128,7 @@ def test_selected_claude_composition_imports_no_other_harness():
     prompt = bro.composed_prompt(harness, hold='unattended')
     assert 'selected prompt' in prompt
     assert 'bro::skill' not in prompt
-    assert 'selected prompt' in session_append_prompt('unattended', 'selected-probe')
+    assert 'selected prompt' in session_append_prompt('unattended', 'selected-probe', interactive=False)
     assert 'bro.native.harness' not in sys.modules
   """)
   subprocess.run([sys.executable, '-c', probe], check=True, capture_output=True, text=True)

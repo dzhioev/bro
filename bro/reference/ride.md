@@ -254,7 +254,7 @@ A handler that raises leaves the stack:
 the session hears a waking `watch handler <name> failed: …; removed` line, and the event goes on down.
 A restarted producer may offer an event its predecessor already offered, so a handler applies each mission and journal sequence once.
 
-A healthy wait costs no turn:
+In a one-shot session, a healthy wait costs no turn:
 only failed work gets a turn-end notice, and background work earns one when it stays silent.
 Background work is silent while it prints nothing and the model does not read it;
 a silent piece of work notices after `PATIENCE_SECONDS`, then after waits that double up to `PATIENCE_CAP_SECONDS` counted from each notice, and any output or read starts the count over.

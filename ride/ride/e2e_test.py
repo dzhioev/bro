@@ -4019,7 +4019,7 @@ class OverrideBro(BaseBro):
   system_prompt = 'observe authority changes'
 
 assert authority_view.initial()['may_summon'] == []
-assert '# Summoning session' not in session_fragment('unattended', harness=get_harness('bro'))
+assert '# Summoning session' not in session_fragment('unattended', harness=get_harness('bro'), interactive=False)
 notifications = []
 
 def receive(runner, marker):
@@ -4035,7 +4035,7 @@ def receive(runner, marker):
 with tempfile.TemporaryDirectory() as directory:
   os.environ[SESSION_DIR_ENV] = directory
   authority_view.capture_initial()
-  save_deferred_contract(harness=get_harness('bro'), hold='unattended')
+  save_deferred_contract(harness=get_harness('bro'), hold='unattended', interactive=False)
   with watches.Owner.for_session(), Runner(OverrideBro(), EchoSpec(model='echo')) as runner:
     runner.watch_store.start(watches.SESSION_WATCH_COMMAND)
     Path('/tree/.override-ready').touch()

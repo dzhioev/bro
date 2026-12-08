@@ -48,6 +48,7 @@ def session_fragment(
   hold: str,
   *,
   harness: 'Harness',
+  interactive: bool,
   creds: Optional['Iterable[str]'] = None,
   talk: Optional['Iterable[str]'] = None,
 ) -> str:
@@ -70,7 +71,10 @@ def session_fragment(
   if can_summon or is_summoned:
     contracts.append('turn_end.md')
   parts = [
-    render_contract(name, harness=harness, creds=creds, talk=talk, hold=hold) for name in contracts
+    _render_contract(
+      name, harness=harness, interactive=interactive, creds=creds, talk=talk, hold=hold
+    )
+    for name in contracts
   ]
   parts.append(hold_fragment(hold, harness=harness, creds=creds))
   return '\n\n'.join(part for part in parts if len(part) > 0)
@@ -91,7 +95,9 @@ def hold_fragment(
   return mcp.render_text(get_prompt('hold.md'), hold=hold, harness=harness, creds=creds).strip()
 
 
-def render_contract(name: str, *, harness: 'Harness', creds=None, talk=None, hold: str) -> str:
+def _render_contract(
+  name: str, *, harness: 'Harness', interactive: bool, creds=None, talk=None, hold: str
+) -> str:
   from bro import mcp, summon
   from bro.base.condition import SetVariable
 
@@ -102,11 +108,14 @@ def render_contract(name: str, *, harness: 'Harness', creds=None, talk=None, hol
     creds=creds,
     talk=talk,
     hold=hold,
-    extra={'tools': SetVariable(mounted, universe=frozenset({'quest_watch'}))},
+    extra={
+      'interactive': interactive,
+      'tools': SetVariable(mounted, universe=frozenset({'quest_watch'})),
+    },
   ).strip()
 
 
-def save_deferred_contract(*, harness: 'Harness', hold: str) -> None:
+def save_deferred_contract(*, harness: 'Harness', hold: str, interactive: bool) -> None:
   from bro import summon
   from bro.monitor import session_dir
 
@@ -122,7 +131,10 @@ def save_deferred_contract(*, harness: 'Harness', hold: str) -> None:
     names.append('turn_end.md')
   path.write_text(
     '\n\n'.join(
-      render_contract(name, harness=harness, hold=hold, talk=summon.talk()) for name in names
+      _render_contract(
+        name, harness=harness, interactive=interactive, hold=hold, talk=summon.talk()
+      )
+      for name in names
     )
   )
 

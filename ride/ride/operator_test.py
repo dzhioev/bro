@@ -471,7 +471,7 @@ def test_live_override_replays_before_watch_arm_and_changes_authority(tmp_path, 
     os.environ[SESSION_DIR_ENV] = sys.argv[2]
     with session_broxy():
       assert authority_view.initial()['may_summon'] == []
-      save_deferred_contract(harness=get_harness('bro'), hold='unattended')
+      save_deferred_contract(harness=get_harness('bro'), hold='unattended', interactive=False)
       first = operator._request('root', 'operator.override', {
         'id': operator.mission_rows('root')[0]['id'], 'changes': [['grant', '@bro']],
       })
@@ -538,7 +538,7 @@ def test_startup_snapshot_survives_override_before_harness_process_starts(
     print(json.dumps({
       'initial': authority_view.initial()['may_summon'],
       'live': authority_view.read()['may_summon'],
-      'fragment': session_fragment('unattended', harness=get_harness('bro')),
+      'fragment': session_fragment('unattended', harness=get_harness('bro'), interactive=False),
       'tools': [tool.name for tool in tools],
     }))
   """)
@@ -566,7 +566,7 @@ def test_startup_snapshot_survives_override_before_harness_process_starts(
     render, consume = sys.argv[4:6]
     with session_broxy():
       capture_initial()
-      save_deferred_contract(harness=get_harness('bro'), hold='unattended')
+      save_deferred_contract(harness=get_harness('bro'), hold='unattended', interactive=False)
       operator._request('root', 'operator.override', {
         'id': operator.mission_rows('root')[0]['id'], 'changes': [['revoke' if initially_granted else 'grant', '@bro']],
       })

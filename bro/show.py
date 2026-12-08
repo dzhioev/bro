@@ -58,7 +58,7 @@ async def format_card(bro: BaseBro, *, system_prompt_hold: Optional[str] = None)
           f'### {harness.name}',
           '',
           '```',
-          bro.system_prompt_for(harness=harness, hold=system_prompt_hold),
+          bro.system_prompt_for(harness=harness, hold=system_prompt_hold, interactive=False),
           '```',
         ]
       )

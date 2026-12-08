@@ -103,7 +103,9 @@ def fork(
         )
   bro = create_bro(log.opened['bro'])
   effective_hold = hold if hold is not None else 'guided'
-  composed, session_at = bro.system_prompt_parts_for(hold=effective_hold, harness=BRO)
+  composed, session_at = bro.system_prompt_parts_for(
+    hold=effective_hold, harness=BRO, interactive=True
+  )
   if system_prompt is not None:
     effective_prompt, session_at = system_prompt, len(system_prompt)
   elif composed[session_at:] == log.prompt[log.session_at :]:

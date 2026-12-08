@@ -1524,20 +1524,19 @@ class BaseBro(ABC):
       self._servers_with_spell_tools(servers, harness=harness, hold=hold), result_store
     )
 
-  def system_prompt_for(self, *, hold: str, harness: mcp.HarnessLike) -> str:
+  def system_prompt_for(self, *, hold: str, harness: mcp.HarnessLike, interactive: bool) -> str:
     """The selected harness's composed prompt plus the session fragments."""
-    return self.system_prompt_parts_for(hold=hold, harness=harness)[0]
+    return self.system_prompt_parts_for(hold=hold, harness=harness, interactive=interactive)[0]
 
-  def system_prompt_parts_for(self, *, hold: str, harness: mcp.HarnessLike) -> tuple[str, int]:
+  def system_prompt_parts_for(
+    self, *, hold: str, harness: mcp.HarnessLike, interactive: bool
+  ) -> tuple[str, int]:
     """The complete prompt and the offset of its session part."""
-    # the hold is pinned at run start, so the matching hold fragment is
-    # injected rather than detected by the agent — run() defaults unattended,
-    # send() guided, with the launch surfaces overriding per their --hold flag
-    # (the level files are documented in prompts/AGENTS.md).
     harness = _harness_object(harness)
     fragment = session_fragment(
       hold,
       harness=harness,
+      interactive=interactive,
       creds=credentials.known_names(),
       talk=summon.talk(),
     )

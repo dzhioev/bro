@@ -185,7 +185,7 @@ The composition renders with the registered harness object's own facts, the sess
 Construction loads no harness and renders no composed prompt.
 A managed Claude session runs under a prompt of its own;
 its append prompt injects `persona` beside the shared prompts with the registered Claude harness (`harnesses/claude/harness/bro/claude/reference.md`, "The append prompt").
-`system_prompt_for(hold=…, harness=…)` adds the hold and session fragments to the selected harness's composed prompt:
+`system_prompt_for` adds the hold and session fragments to the selected harness's composed prompt:
 the fragments and hold text are described in `bro/prompts/AGENTS.md`, "Session fragments".
 
 ### Kept results
