@@ -250,7 +250,6 @@ class PresetName(StrEnum):
   REWIND_STEPS = 'rewind-steps'
   REWIND_LIST = 'rewind-list'
   REWIND_TREE = 'rewind-tree'
-  REWIND_GREP = 'rewind-grep'
 
 
 def _filter_for(kinds: frozenset[RecordKind], *excluded: RecordKind) -> RecordFilter:
@@ -383,7 +382,6 @@ def _build_presets() -> Mapping[PresetName, DisplayConfig]:
         timestamps=TimestampPolicy.HIDDEN,
         paging=True,
       ),
-      PresetName.REWIND_GREP: rewind_show.override(color=ColorMode.NEVER),
     }
   )
 

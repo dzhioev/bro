@@ -1556,12 +1556,14 @@ def test_search_metadata_uses_remaining_budget_and_defers_coverage_without_losin
     assert first_hit['trail_id'] in trails
     assert first['coverage']['trails'] == 0 and first['next'] is not None
     assert first['reached'] is None
+    assert first['budget_exhausted']
     store.reindex(first_hit['trail_id'])
     monkeypatch.setattr(postgres_search, '_scan_batch', scan_batch)
     last = store.search(query, first['next'])
     assert {hit['trail_id'] for hit in last['hits']} == set(trails) - {first_hit['trail_id']}
     assert last['next'] is None
     assert last['reached'] is not None
+    assert not last['budget_exhausted']
     assert last['coverage']['current'] == last['coverage']['older'] == 1
     assert not last['skipped']
     assert len(budgets) >= 3
@@ -1755,3 +1757,44 @@ def test_search_keeps_header_progress_when_a_minimum_window_is_cancelled(
     assert cancelled
     assert pages[0]['hits'] == [] and pages[0]['next'] is not None
     assert [hit['trail_id'] for page in pages for hit in page['hits']] == [selected]
+
+
+def test_rewind_search_and_show_name_the_same_postgres_step_over_loopback(
+  postgres_database, tmp_path
+):
+  import os
+  import subprocess
+
+  from bro.base.spawn import console_script
+
+  request = start_request()
+  trail = request['id']
+  request['run']['harness'] = 'bro'
+  request['record'] = {'format': 'bro', 'version': 2, 'id': trail}
+  records = [
+    json.dumps({'at': '2026-11-30T12:00:00Z', 'kind': 'user_input', 'body': text})
+    for text in ('first message', 'found over loopback')
+  ]
+  with PostgresStore(postgres_database, workers=2) as store, serve_store(store) as url:
+    with NetworkStore(url, ALL_PERMISSIONS) as writer:
+      writer.start_trail(request)
+      writer.append_records(trail, 0, records)
+    secrets = tmp_path / 'creds'
+    secrets.mkdir()
+    (secrets / 'trails.cred').write_text(json.dumps({'base_url': url, 'token': ALL_PERMISSIONS}))
+    environment = {**os.environ, 'BRO_STORE': str(tmp_path)}
+
+    def rewind(*args: str) -> subprocess.CompletedProcess[str]:
+      return subprocess.run(
+        [console_script('rewind'), *args],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+      )
+
+    hit = rewind('search', 'loopback', trail)
+    assert hit.stdout == f'{trail}:1:user_input:found over loopback\n' and not hit.stderr
+    shown = rewind('show', trail)
+    assert '\n1 USER 2026-11-30 12:00:00\n  found over loopback\n' in shown.stdout

@@ -67,7 +67,8 @@ def verify_legacy(base_url: str, token: str, fixtures: Path) -> None:
 
 
 def verify_current(base_url: str, token: str, fixtures: Path) -> None:
-  for case in json.loads(fixtures.read_text()):
+  cases = json.loads(fixtures.read_text())
+  for case in cases:
     start = case['start']
     harness = start['harness']
     trail_id = lulid()
@@ -115,8 +116,17 @@ def verify_current(base_url: str, token: str, fixtures: Path) -> None:
       {'query': {'pattern': case['reply'], 'trails': [trail_id], 'types': 'assistant'}},
       200,
     )
-    assert [line['text'] for hit in page['hits'] for line in hit['lines']] == replies, page
+    [hit] = page['hits']
+    assert (hit['trail_id'], hit['step']) == (trail_id, case['reply_step']), page
+    assert [line['text'] for line in hit['lines'] if line['match']] == replies, page
+    assert page['next'] is None and page['coverage']['current'] == 1, page
     log.info('%s: v2 recording, projection, listing and search checks passed', case['name'])
+
+  report = _request(base_url, token, '/v2/index', None, 200)
+  for kind in ('index', 'search'):
+    assert report[kind]['current'] == len(cases), report
+    assert all(count == 0 for state, count in report[kind].items() if state != 'current'), report
+  log.info('v2 index coverage checks passed')
 
 
 def cutover(base_url: str, token: str) -> None:

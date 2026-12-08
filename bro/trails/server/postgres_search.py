@@ -326,7 +326,7 @@ def _run(
         exhausted = True
     except _MetadataDeferred:
       if not batch or ran_batch:
-        return walk.page()
+        return walk.page(budget_exhausted=True)
     if not batch:
       return walk.page(finished=exhausted)
     if ran_batch and walk.full():
@@ -345,7 +345,7 @@ def _run(
       walk.resize(grow=False)
     except _MetadataDeferred:
       walk.resume_single = True
-      return walk.page()
+      return walk.page(budget_exhausted=True)
     except _MetadataCancelled as error:
       if on_resume and not walk.progressed:
         raise TransientUnavailable('search stamp lookup timed out') from error
@@ -377,7 +377,7 @@ def search(
   try:
     return _run(database, walk, projector_for, timeout_ms=timeout_ms)
   except _MetadataDeferred:
-    return walk.page()
+    return walk.page(budget_exhausted=True)
   except _MetadataCancelled as error:
     if walk.header_size > 1:
       walk.header_size //= 2

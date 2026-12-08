@@ -293,7 +293,9 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 `search_text.py` owns the search entries derived from projected messages and matches them into line groups.
 It also owns the YAML renderer used by `display/`, where structured values use block form with literal scalars when a flow line does not fit.
-`display/` owns the display records, presets and renderers.
+`rewind_search.py` reads indexed text without projecting or rendering a conversation.
+`display/` owns the display records, presets and renderers;
+show reads recorded rows without depending on the search derivation.
 The recorded adapter takes launch context from `run.launch_context`, and projected messages and native lines from the store contract.
 Finite reads collect ordered row windows concurrently;
 follow reads only the rows beyond its cursor.

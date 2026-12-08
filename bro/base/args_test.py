@@ -848,13 +848,13 @@ class TestCommandSignature:
     assert positional.required is True
     assert positional.kind == 'value'
     assert positional.option is None
-    flag = {a.name: a for a in command_signature(('rewind', 'grep')).arguments}['ignore_case']
+    flag = {a.name: a for a in command_signature(('rewind', 'search')).arguments}['ignore_case']
     assert flag.kind == 'flag'
     assert flag.option == '--ignore-case'
     assert flag.required is False
 
   def test_choices_types_and_variadic_positionals_carry(self):
-    arguments = {a.name: a for a in command_signature(('rewind', 'grep')).arguments}
+    arguments = {a.name: a for a in command_signature(('rewind', 'search')).arguments}
     assert arguments['color'].choices == ('auto', 'always', 'never')
     assert arguments['after_context'].value_type == 'integer'
     assert arguments['after_context'].option == '--after-context'  # the long form, not -A

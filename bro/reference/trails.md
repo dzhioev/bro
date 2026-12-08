@@ -246,9 +246,9 @@ For the AWS deployment, see the repository's [trails service deployment guide](h
 | Command | Result |
 |---|---|
 | `rewind list` | Trails, newest start first, filtered by name selectors, lifetime and fork parent. |
-| `rewind show ID` | The conversation, including fork history up to each inclusive fork step. |
+| `rewind show ID [--chain]` | The trail's conversation, labeled by recorded step. |
 | `rewind steps ID` | The trail's original records, labeled with step, timestamp and kind when available. |
-| `rewind grep PATTERN [ID…]` | Search rendered conversations with a regular expression. |
+| `rewind search PATTERN [ID…]` | Search recorded messages and stream hits with their trail and step. |
 | `rewind tree ID` | The fork hierarchy, with edge kinds and steps. |
 
 For `rewind list`, `--harness`, `--bro`, `--provider` and `--model` match the names recorded on the trail;
@@ -263,7 +263,70 @@ A trail must start before `--end` and last at least until `--start`; when both b
 The lifetime ends at the recorded end time, or at the last liveness report for a trail inferred `unreported`.
 Live trails have no upper bound on their lifetime.
 
+`rewind show ID` renders the named trail's own rows.
+Headings name the row's step, starting at 0;
+a block combining a tool call and its result names both steps, as in `143–144 ASSISTANT`.
+`--chain` shows fork ancestors first, each through its inclusive fork step, with a boundary naming each trail.
+A missing parent, an out-of-range fork step or a cycle stops the chain there;
+a notice marks the break before the history that could be read.
 `rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
+
+### Searching recorded messages
+
+`rewind search` searches indexed message text, not the rendered transcript or the trail header.
+It searches newest trails first and each trail in step order;
+pass trail ids to restrict it to those trails, and `--chain` to include their fork ancestors in conversation order, each through its inclusive fork step.
+Ancestors of a selected trail need not match its trail selectors.
+When a chain breaks, the available history is still searched and the named trail counts as failed.
+
+Search takes the same `--harness`, `--bro`, `--provider` and `--model` selectors as list.
+Its `--start` and `--end` bound the messages' timestamps rather than the trail lifetime;
+messages without timestamps match only an unbounded range.
+Use `--type` to select message types and `--tool` to select calls and results by tool name.
+Each takes the same comma-separated selector syntax.
+User inputs, assistant text, reasoning, tool calls, tool results, errors and notifications are searched by default.
+Use `--system-prompts` to include system prompts, or `--type system_prompt` to select only prompts, including prompt snapshots.
+A call is searched by its arguments;
+other messages are searched by their content, with text blocks joined by newlines and structured values rendered as YAML.
+
+Matching lines print as `trail:step:label:text`.
+The label is the message type, with the tool name or notification event when present.
+Use `-A N` for trailing context, `-B N` for leading context or `-C N` for both, up to 20 lines each within the same message.
+`-A` and `-B` override `-C` on their respective sides.
+Context lines use hyphens instead of colons, and `--` separates hits when context is requested.
+`-m N` takes a positive limit and stops after N matching lines plus the context that follows the last one in its hit, before the next match.
+Long lines are shown through a window, and a message contributes at most 50 matching lines.
+
+Hits stream through a pager on a terminal; quitting the pager stops the search.
+Use `--no-pager` for direct output and `--color auto|always|never` to control highlighting.
+Outside the pager, pages that reach the store's time budget report progress to stderr.
+Coverage gaps, skipped locations and messages cut at the matching-line limit also go to stderr.
+The command exits 0 if it printed a match, 1 if it printed none, and 2 on an error such as an invalid pattern, a missing named trail or an unreachable store.
+Coverage gaps do not change the status.
+
+#### Patterns
+
+Patterns match anywhere in a message unless anchored.
+Each character is literal except the constructs below and their metacharacters, which can be escaped with a backslash to match literally.
+For example, `rewind search -i 'error\b'` finds `error` at a word boundary, ignoring case.
+
+| Pattern | Meaning |
+|---|---|
+| `.` | Any character except newline. |
+| `[abc]`, `[a-z]`, `[^a-z]` | One listed character or range member; a negated class excludes newlines as well as its members. |
+| `\t`, `\n`, `\r` | Tab, newline and carriage return. |
+| `\d`, `\w`, `\s` | ASCII digit, ASCII letter/digit/underscore, and space/tab/carriage return/form feed/vertical tab, respectively. |
+| `\D`, `\W`, `\S` | Complements of those sets, excluding newline. |
+| `^`, `$`, `\b` | Start or end of a line, and a boundary between a word and a non-word character or the edge of a line. |
+| `(…)`, `(?:…)`, <code>p\|q</code> | Non-capturing groups and alternation. |
+| `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` | Greedy repetitions, with explicit bounds from 0 to 255. |
+
+Line breaks match only when spelled out as `\n` or a literal line feed, including as a class member or range endpoint.
+`-i` uses Unicode simple case folding for literals and explicit class members, so `ж` matches `Ж` but `ß` does not match `ss`.
+It does not widen the fixed ASCII escapes or word boundary.
+Backreferences, lookaround, named groups, inline flags, lazy or possessive quantifiers, POSIX classes, unknown escapes and NUL are not accepted.
+
+### Administrating the store
 
 | Command | Result |
 |---|---|
