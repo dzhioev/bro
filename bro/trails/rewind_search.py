@@ -144,6 +144,10 @@ class _Output:
     return self.matches != maximum
 
 
+def _counted(count: int, noun: str) -> str:
+  return f'{count:,} {noun}{"" if count == 1 else "s"}'
+
+
 class _Report:
   def __init__(self) -> None:
     self.coverage: SearchCoverage = {**empty_coverage(), 'trails': 0}
@@ -159,11 +163,11 @@ class _Report:
     self.skipped.extend(page['skipped'])
 
   def progress(self) -> None:
-    count = self.coverage['trails']
+    searched = _counted(self.coverage['trails'], 'trail')
     if self.reached is None:
-      log.info('searched %s trails', f'{count:,}')
+      log.info('searched %s', searched)
     else:
-      log.info('searched %s trails, back to %s', f'{count:,}', self.reached[:10])
+      log.info('searched %s, back to %s', searched, self.reached[:10])
 
   def summarize(self) -> None:
     for skipped in self.skipped:
@@ -176,17 +180,15 @@ class _Report:
     if older := counts['older']:
       gaps.append(f'{older:,} with text from an older revision')
     if unindexed := counts['behind'] + counts['absent']:
-      label = 'trail' if unindexed == 1 else 'trails'
-      rows = 'row' if counts['rows_behind'] == 1 else 'rows'
-      gaps.append(f'{unindexed:,} {label} ({counts["rows_behind"]:,} {rows}) not yet indexed')
+      trails = _counted(unindexed, 'trail')
+      rows = _counted(counts['rows_behind'], 'row')
+      gaps.append(f'{trails} ({rows}) not yet indexed')
     if failed := counts['failed']:
-      label = 'trail' if failed == 1 else 'trails'
-      gaps.append(f'{failed:,} {label} failed')
+      gaps.append(f'{_counted(failed, "trail")} failed')
     if self.cut_messages:
-      label = 'message' if self.cut_messages == 1 else 'messages'
-      gaps.append(f'{self.cut_messages:,} {label} cut at the matching-line limit')
+      gaps.append(f'{_counted(self.cut_messages, "message")} cut at the matching-line limit')
     if gaps:
-      log.warning('searched %s trails; %s', f'{counts["trails"]:,}', '; '.join(gaps))
+      log.warning('searched %s; %s', _counted(counts['trails'], 'trail'), '; '.join(gaps))
 
 
 def _search(

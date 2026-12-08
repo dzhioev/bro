@@ -408,6 +408,32 @@ def test_search_reports_gaps_and_skipped_locations_without_changing_no_match_sta
   ) in diagnostic
 
 
+def test_search_reports_singular_trail_and_row_counts(tmp_path, capsys, monkeypatch):
+  store = LocalStore(tmp_path / 'store')
+  trail = _write(store, _native('no matching rows'))
+
+  def pages(query, cursor=None) -> SearchPage:
+    coverage: SearchCoverage = {**empty_coverage(), 'trails': 0}
+    if cursor is None:
+      coverage.update(trails=1, absent=1, rows_behind=1)
+    return {
+      'hits': [],
+      'next': 'continuation' if cursor is None else None,
+      'reached': '2026-11-30T12:00:00Z',
+      'budget_exhausted': cursor is None,
+      'skipped': [],
+      'coverage': coverage,
+    }
+
+  monkeypatch.setattr(store, 'search', pages)
+  monkeypatch.setattr(rewind, 'default_store', lambda: store)
+  assert run_cli('bro.trails.rewind', ['rewind', 'search', 'target', trail]) == 1
+  shown, diagnostic = capsys.readouterr()
+  assert not shown
+  assert 'searched 1 trail, back to 2026-11-30' in diagnostic
+  assert 'searched 1 trail; 1 trail (1 row) not yet indexed' in diagnostic
+
+
 def test_search_reports_store_line_truncation_on_a_hit(open_reader, capsys):
   store = open_reader()
   trail = _write(store, _native('target\n' * 100))
