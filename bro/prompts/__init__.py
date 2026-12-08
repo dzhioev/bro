@@ -53,9 +53,10 @@ def session_fragment(
   talk: Optional['Iterable[str]'] = None,
 ) -> str:
   """the per-session prompt text a launch surface appends after the composed
-  prompt: the summoner's watch when this run may summon, the summoned-delivery
-  contract when it owes a summoner an answer, their shared turn-end contract,
-  then the hold fragment last, where instruction recency is strongest.
+  prompt: the summoner's watch when this run may summon, and its inbox where
+  armed, the summoned-delivery contract when it owes a summoner an answer, their
+  shared turn-end contract, then the hold fragment last, where instruction
+  recency is strongest.
   """
   from bro import summon
 
@@ -65,7 +66,7 @@ def session_fragment(
   if summon.party_member() is not None:
     contracts.append('member.md')
   if can_summon:
-    contracts.append('summoner.md')
+    contracts.extend(_summoner_contracts())
   if is_summoned:
     contracts.append('summoned.md')
   if can_summon or is_summoned:
@@ -95,10 +96,16 @@ def hold_fragment(
   return mcp.render_text(get_prompt('hold.md'), hold=hold, harness=harness, creds=creds).strip()
 
 
+def _summoner_contracts() -> list[str]:
+  from bro import inbox
+
+  return ['summoner.md', 'inbox.md'] if inbox.armed_in_session() else ['summoner.md']
+
+
 def _render_contract(
   name: str, *, harness: 'Harness', interactive: bool, creds=None, talk=None, hold: str
 ) -> str:
-  from bro import mcp, summon
+  from bro import inbox, mcp, summon
   from bro.base.condition import SetVariable
 
   mounted = frozenset({'quest_watch'}) if summon.effective_may_summon() else frozenset()
@@ -111,6 +118,7 @@ def _render_contract(
     extra={
       'interactive': interactive,
       'tools': SetVariable(mounted, universe=frozenset({'quest_watch'})),
+      'inbox': inbox.armed_in_session(),
     },
   ).strip()
 
@@ -126,7 +134,7 @@ def save_deferred_contract(*, harness: 'Harness', hold: str, interactive: bool) 
   path.unlink(missing_ok=True)
   if summon.effective_may_summon():
     return
-  names = ['summoner.md']
+  names = _summoner_contracts()
   if not summon.summoned():
     names.append('turn_end.md')
   path.write_text(

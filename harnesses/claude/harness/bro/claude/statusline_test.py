@@ -67,6 +67,18 @@ def _render(monkeypatch, tmp_path, *, recording=None, quests=None, detached=Fals
   return statusline.render_statusline()
 
 
+def _stack(monkeypatch, tmp_path, stack: tuple[str, ...], **statuses: str) -> None:
+  from bro import watch_handlers, watches
+  from bro.monitor import SESSION_DIR_ENV
+
+  monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path / 'session'))
+  store = watches.Store.at(watches.watch_dir())
+  store.change_handler_stack(lambda current: stack)
+  for name, status in statuses.items():
+    (store.handler_state_root() / name).mkdir(parents=True)
+    (store.handler_state_root() / name / watch_handlers.STATUS_FILENAME).write_text(status)
+
+
 class TestRenderedStatusline:
   def test_failing_recording_is_red(self, monkeypatch, tmp_path):
     output = _render(monkeypatch, tmp_path, recording='error')
@@ -141,22 +153,31 @@ class TestRenderedStatusline:
     monkeypatch.delenv('RIDE_REPO', raising=False)
     assert 'no repository attached' in statusline.render_statusline()
 
-  def test_the_stacked_watch_handlers_show_the_statuses_they_keep(self, monkeypatch, tmp_path):
-    from bro import watch_handlers, watches
-    from bro.monitor import SESSION_DIR_ENV
+  def test_the_stacked_watch_handlers_lead_with_the_statuses_they_keep(self, monkeypatch, tmp_path):
+    _stack(monkeypatch, tmp_path, ('queue', 'silent'), queue='>2')
+    quest = _quest('R1', 'started', trail_id='T1')
 
-    monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path / 'session'))
-    store = watches.Store.at(watches.watch_dir())
-    store.change_handler_stack(lambda current: ('queue', 'silent'))
-    (store.handler_state_root() / 'queue').mkdir(parents=True)
-    (store.handler_state_root() / 'queue' / watch_handlers.STATUS_FILENAME).write_text(
-      'proxy: 2 queued'
-    )
+    output = _render(monkeypatch, tmp_path, quests=[quest])
+
+    assert output.startswith('\033[1;33m>2\033[0m · ')
+    assert '⚡ summoning reviewer' in output
+
+  def test_the_inbox_indicator_leads_a_handler_stacked_above_it(self, monkeypatch, tmp_path):
+    _stack(monkeypatch, tmp_path, ('busy', 'inbox', 'queue'), busy='busy', inbox='>2', queue='q')
 
     output = _render(monkeypatch, tmp_path)
 
-    assert 'proxy: 2 queued' in output
-    assert ' · ' not in output
+    assert output == ' · '.join(f'\033[1;33m{status}\033[0m' for status in ('>2', 'busy', 'q'))
+
+  def test_an_armed_inbox_drops_the_awaiting_reply_entry(self, monkeypatch, tmp_path):
+    _stack(monkeypatch, tmp_path, ('inbox',))
+    question = {'from': 'worker', 'id': 'Q1', 'head': {'text': 'approve?'}}
+    quest = _quest('R1', 'started', pending=[question])
+
+    output = _render(monkeypatch, tmp_path, quests=[quest])
+
+    assert '⚡ summoning reviewer' in output
+    assert 'awaiting your reply' not in output
 
   def test_sections_join_on_one_line(self, monkeypatch, tmp_path):
     quest = _quest('R1', 'started', trail_id='T1')

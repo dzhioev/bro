@@ -25,6 +25,11 @@ class WatchHandlerError(Exception):
   """A handler cannot be added, removed, or loaded."""
 
 
+def single_line(text: str) -> bool:
+  """Whether `text` fits in one watch line."""
+  return '\n' not in text and '\r' not in text
+
+
 @dataclass(frozen=True)
 class WatchLine:
   """One line the session watch emits, and whether it wakes the session."""
@@ -33,7 +38,7 @@ class WatchLine:
   wakes: bool
 
   def __post_init__(self) -> None:
-    if '\n' in self.text or '\r' in self.text:
+    if not single_line(self.text):
       raise ValueError('a watch line is a single line')
 
 
@@ -110,9 +115,9 @@ def stack(store: 'Store') -> tuple[str, ...]:
   return (*store.handler_stack(), DEFAULT_HANDLER)
 
 
-def statuses(store: 'Store') -> list[str]:
-  """The non-empty one-line statuses the stacked handlers keep, top first."""
-  found = []
+def statuses(store: 'Store') -> dict[str, str]:
+  """The non-empty one-line statuses the stacked handlers keep, by handler name, top first."""
+  found = {}
   for name in store.handler_stack():
     try:
       status = (store.handler_state_root() / name / STATUS_FILENAME).read_text().strip()
@@ -121,7 +126,7 @@ def statuses(store: 'Store') -> list[str]:
     if '\n' in status:
       raise WatchHandlerError(f'watch handler {name!r} keeps a status of more than one line')
     if len(status) > 0:
-      found.append(status)
+      found[name] = status
   return found
 
 

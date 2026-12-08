@@ -9,6 +9,14 @@ from bro.prompts import PromptLoader, get_prompt, get_prompt_path, hold_fragment
 from bro.summon import PARTY_MEMBER_ENV, SUMMONED_ENV
 
 
+def _arm_inbox(monkeypatch, directory: Path) -> None:
+  from bro import inbox, watch_handlers, watches
+  from bro.monitor import SESSION_DIR_ENV
+
+  monkeypatch.setenv(SESSION_DIR_ENV, str(directory))
+  watch_handlers.add(watches.Store.at(watches.watch_dir()), inbox.HANDLER_NAME)
+
+
 class TestContainment:
   def test_traversal_raises(self):
     with pytest.raises(ValueError, match='escapes the prompts directory'):
@@ -133,6 +141,32 @@ class TestSessionFragment:
     assert '{{' not in fragment
     assert fragment.endswith(hold_fragment('attended', harness=get_harness(harness)))
 
+  @pytest.mark.parametrize('hold', ['attended', 'unattended'])
+  def test_an_armed_inbox_follows_the_summoners_contract_and_takes_its_childrens_lines(
+    self, monkeypatch, tmp_path, hold
+  ):
+    monkeypatch.delenv(SUMMONED_ENV, raising=False)
+    publish(monkeypatch, targets=('reviewer',))
+    _arm_inbox(monkeypatch, tmp_path)
+    fragment = session_fragment(hold, harness=get_harness('claude'), interactive=True)
+    assert fragment.index('# Summoning session') < fragment.index('# Inbox')
+    assert fragment.index('# Inbox') < fragment.index('# Interactive turn end')
+    assert 'opens with `inbox (N)` belongs to the inbox' in fragment
+    assert 'on_behalf=true' in fragment
+    assert '{{' not in fragment
+
+  def test_a_summoner_without_an_armed_inbox_answers_its_children_itself(
+    self, monkeypatch, tmp_path
+  ):
+    from bro.monitor import SESSION_DIR_ENV
+
+    monkeypatch.delenv(SUMMONED_ENV, raising=False)
+    monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
+    publish(monkeypatch, targets=('reviewer',))
+    fragment = session_fragment('attended', harness=get_harness('claude'), interactive=True)
+    assert '# Inbox' not in fragment
+    assert 'inbox (N)' not in fragment
+
   @pytest.mark.parametrize('harness', ['bro', 'claude'])
   def test_a_summoned_run_has_one_turn_end_contract(self, monkeypatch, harness):
     monkeypatch.setenv(SUMMONED_ENV, '1')
@@ -252,6 +286,19 @@ def test_deferred_contract_renders_at_start_and_is_consumed_once(
   assert ('# Interactive turn end' in contract) is (not summoned and interactive)
   assert '{{' not in contract
   assert take_deferred_contract() is None
+
+
+def test_a_deferred_contract_carries_the_armed_inbox(monkeypatch, tmp_path):
+  from bro.prompts import save_deferred_contract, take_deferred_contract
+
+  publish(monkeypatch)
+  monkeypatch.delenv(SUMMONED_ENV, raising=False)
+  _arm_inbox(monkeypatch, tmp_path)
+  save_deferred_contract(harness=get_harness('claude'), hold='attended', interactive=True)
+  contract = take_deferred_contract()
+  assert contract is not None
+  assert contract.index('# Summoning session') < contract.index('# Inbox')
+  assert '{{' not in contract
 
 
 def test_initial_summoner_names_the_mounted_watch_tool_and_saves_no_contract(monkeypatch, tmp_path):

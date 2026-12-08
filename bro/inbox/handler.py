@@ -1,11 +1,11 @@
-"""The `proxy` session watch handler: it stops the chat and end events of
-tracked children, applies them to the queue, and wakes the session only when the
-open batch changes."""
+"""The `inbox` session watch handler: it applies the chat, ends and the session's
+own replies of tracked children to the queue, and emits a child's lines under
+the child's number and name."""
 
 from pathlib import Path
 from typing import Any
 
-from bro.proxy.state import ProxyError, QueueFile, caught
+from bro.inbox.state import InboxError, QueueFile, caught
 from bro.watch_handlers import OfferedEvent, Verdict, WatchLine
 
 
@@ -17,7 +17,7 @@ def outcome_of(event: dict[str, Any]) -> tuple[str, str]:
 
   outcome = event.get('outcome')
   if not isinstance(outcome, str):
-    raise ProxyError(f'end event {event.get("seq")} carried no outcome')
+    raise InboxError(f'end event {event.get("seq")} carried no outcome')
   quest_id = event['mission']
   try:
     with quest.open_client() as client:
@@ -29,7 +29,7 @@ def outcome_of(event: dict[str, Any]) -> tuple[str, str]:
   except quest.QuestError as error:
     return outcome, str(error)
   if answer is None:
-    raise ProxyError(f'quest {quest_id} reads as running after its end event')
+    raise InboxError(f'quest {quest_id} reads as running after its end event')
   return outcome, answer
 
 
@@ -42,14 +42,14 @@ class Handler:
     if not caught(event) or self._file.read().child_of_quest(event['mission']) is None:
       return Verdict()
     with self._file.changing() as queue:
-      wake = queue.apply(event, outcome_of=outcome_of)
-      batch = queue.open_batch()
-    if wake is None:
+      child = queue.apply(event, outcome_of=outcome_of)
+    if child is None or event.get('from') == 'owner':
       return Verdict(stop=True)
-    assert batch is not None
-    change = {'open': 'is open', 'reply': 'has a reply', 'updated': 'was updated'}[wake]
-    text = f'proxy: ({batch.child}) {change}'
-    return Verdict((WatchLine(text, wakes=True),), stop=True)
+    prefix = f'inbox ({child.number}) {child.name}: '
+    return Verdict(
+      tuple(WatchLine(prefix + line.text, wakes=line.wakes) for line in offered.default),
+      stop=True,
+    )
 
 
 def handler(directory: Path) -> Handler:

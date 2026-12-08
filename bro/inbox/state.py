@@ -9,28 +9,31 @@ import os
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from bro import watch_handlers
+from bro.inbox import HANDLER_NAME, armed
 from bro.quest import read_chat_payload
-from bro.watch_handlers import STATUS_FILENAME
 
-ItemKind = Literal['question', 'notice', 'reply', 'end']
-Wake = Literal['open', 'updated', 'reply']
-# an ended child's outcome, as its end event carries it, and the text the end item shows
+if TYPE_CHECKING:
+  from bro.watches import Store
+
+ItemKind = Literal['question', 'notice', 'reply', 'result', 'answered']
+# an ended child's outcome, as its end event carries it, and the text its result shows
 OutcomeReader = Callable[[dict[str, Any]], tuple[str, str]]
 
 _STATE_FILENAME = 'queue.json'
 _LOCK_FILENAME = 'queue.lock'
 
 
-class ProxyError(Exception):
-  """A proxy operation outside the queue's rules."""
+class InboxError(Exception):
+  """An inbox operation outside the queue's rules."""
 
 
 @dataclass
 class SideQuestion:
-  """a question the principal asked a child about an item, and what came back:
-  a reply, or a counter-question the principal answers in turn."""
+  """a question the session asked a child about an item for its principal, and
+  what came back: a reply, or a counter-question the principal answers in turn."""
 
   question_id: str
   text: str
@@ -50,6 +53,9 @@ class Item:
   side_questions: list[SideQuestion] = field(default_factory=list)
   replaced: list['Item'] = field(default_factory=list)
   original_answered: bool = False
+  # what the session answered on its principal's behalf, on an `answered` item
+  answer: Optional[str] = None
+  note: Optional[str] = None
 
   def pending_original(self) -> Optional[str]:
     return None if self.original_answered else self.question_id
@@ -70,10 +76,19 @@ class Batch:
   child: int
   items: list[Item]
   parked: bool = False
+  # the newest revision of the batch its principal has been shown
+  shown_through: int = 0
 
   @property
   def position(self) -> int:
     return self.items[0].position
+
+  @property
+  def through(self) -> int:
+    return max(item.revision for item in self.items)
+
+  def unseen(self) -> bool:
+    return self.through > self.shown_through
 
   def move(self, position: int) -> None:
     for item in self.items:
@@ -94,14 +109,16 @@ class Batch:
 class Child:
   number: int
   quest_id: str
-  label: str
+  target: str
+  label: Optional[str] = None
   url: Optional[str] = None
   latest_memo: Optional[str] = None
   # the end event's outcome once the child has ended
   outcome: Optional[str] = None
-  # the journal sequence `track` read the child's chat through: the import
-  # accounts for every chat event up to it, kept or not
-  tracked_through: int = 0
+
+  @property
+  def name(self) -> str:
+    return self.target if self.label is None else self.label
 
 
 @dataclass
@@ -115,7 +132,7 @@ class Queue:
     for child in self.children:
       if child.number == number:
         return child
-    raise ProxyError(f'no child ({number}) is tracked')
+    raise InboxError(f'no child ({number}) is tracked')
 
   def child_of_quest(self, quest_id: str) -> Optional[Child]:
     for child in self.children:
@@ -123,9 +140,10 @@ class Queue:
         return child
     return None
 
-  def open_batch(self) -> Optional[Batch]:
+  def first_ready(self, *, unseen: bool = False) -> Optional[Batch]:
+    """the first batch in queue order that is not parked, and has an unseen item when `unseen`."""
     return min(
-      (batch for batch in self.batches if not batch.parked),
+      (batch for batch in self.batches if not batch.parked and (not unseen or batch.unseen())),
       key=lambda batch: batch.position,
       default=None,
     )
@@ -136,21 +154,18 @@ class Queue:
   def batch_for(self, child: Optional[int], batch_id: Optional[int]) -> Batch:
     if batch_id is not None:
       if child is not None:
-        raise ProxyError('select a batch by batch_id or child, not both')
+        raise InboxError('select a batch by batch_id or child, not both')
       for batch in self.batches:
         if batch.id == batch_id:
           return batch
-      raise ProxyError(f'batch {batch_id} is no longer in the queue')
+      raise InboxError(f'batch {batch_id} is no longer in the inbox')
     if child is not None:
       self.child(child)
       batch = self.batch_for_child(child)
       if batch is None:
-        raise ProxyError(f'child ({child}) has no batch in the queue')
+        raise InboxError(f'child ({child}) has no batch in the inbox')
       return batch
-    batch = self.open_batch()
-    if batch is None:
-      raise ProxyError('there is no open batch' if self.batches else 'the queue is empty')
-    return batch
+    raise InboxError('select a batch by child or batch_id')
 
   def find_item(self, item_id: int, *, replaced: bool = False) -> Optional[tuple[Batch, Item]]:
     for batch in self.batches:
@@ -160,10 +175,16 @@ class Queue:
             return batch, candidate
     return None
 
-  def track(self, quest_id: str, label: str, url: Optional[str]) -> Child:
+  def item(self, item_id: int) -> tuple[Batch, Item]:
+    found = self.find_item(item_id)
+    if found is None:
+      raise InboxError(f'item {item_id} is not in the inbox')
+    return found
+
+  def track(self, quest_id: str, target: str, label: Optional[str], url: Optional[str]) -> Child:
     if self.child_of_quest(quest_id) is not None:
-      raise ProxyError(f'quest {quest_id} is already tracked')
-    child = Child(len(self.children) + 1, quest_id, label, url)
+      raise InboxError(f'quest {quest_id} is already tracked')
+    child = Child(len(self.children) + 1, quest_id, target, label, url)
     self.children.append(child)
     return child
 
@@ -171,6 +192,10 @@ class Queue:
     revision = self.next_revision
     self.next_revision += 1
     return revision
+
+  def revise(self, item: Item) -> None:
+    """give a changed item a new revision, so its principal has not seen it yet."""
+    item.revision = self._revision()
 
   def _new_item(self, kind: ItemKind, text: str, **fields: Any) -> Item:
     revision = self._revision()
@@ -184,79 +209,94 @@ class Queue:
     else:
       batch.items.append(item)
 
-  def settle(
-    self, batch: Batch, through: Optional[int], *, answered: Optional[Item] = None
-  ) -> list[Item]:
+  def _tidy(self, batch: Batch) -> None:
+    if not batch.items:
+      self.batches.remove(batch)
+    elif batch.parked and not batch.waiting_for_side_reply():
+      batch.parked = False
+
+  def settle(self, batch: Batch, through: int, *, answered: Optional[Item] = None) -> list[Item]:
+    """clear the batch's reports up to revision `through`, and `answered`, the
+    question just answered, when it carries no side exchange."""
     removed, kept = [], []
     for item in batch.items:
-      shown = through is None or item.revision <= through
+      shown = item.revision <= through
       answered_without_side_exchanges = item is answered and not item.side_questions
       if (shown or answered_without_side_exchanges) and not item.questions():
         removed.append(item)
       else:
         kept.append(item)
     batch.items = kept
-    if not batch.items:
-      self.batches.remove(batch)
-    elif batch.parked and not batch.waiting_for_side_reply():
-      batch.parked = False
+    self._tidy(batch)
     return removed
+
+  def dismiss(self, item_id: int) -> Item:
+    batch, item = self.item(item_id)
+    if item.questions():
+      raise InboxError(f'item {item_id} waits on an answer: answer it or cancel the child')
+    batch.items.remove(item)
+    self._tidy(batch)
+    return item
+
+  def answer_on_behalf(self, item: Item, answer: str) -> None:
+    item.kind = 'answered'
+    item.original_answered = True
+    item.answer = answer
+    self.revise(item)
+
+  def note(self, item_id: int, text: str) -> Item:
+    _, item = self.item(item_id)
+    item.note = text
+    self.revise(item)
+    return item
+
+  def show(self, batch: Batch) -> None:
+    batch.shown_through = batch.through
 
   def defer(self, child: int) -> None:
     self.batch_for(child, None).move(self._revision())
 
   def apply(
-    self,
-    event: dict[str, Any],
-    *,
-    import_only: bool = False,
-    outcome_of: Optional[OutcomeReader] = None,
-  ) -> Optional[Wake]:
+    self, event: dict[str, Any], *, outcome_of: Optional[OutcomeReader] = None
+  ) -> Optional[Child]:
+    """apply one event of a tracked child; the child, or None for an event
+    already applied."""
     mission = event['mission']
     child = self.child_of_quest(mission)
     if child is None:
-      raise ProxyError(f'mission {mission} is not a tracked child')
+      raise InboxError(f'mission {mission} is not a tracked child')
     key = f'{mission}:{event["seq"]}'
     if not caught(event):
-      raise ProxyError(f'event {key} is no chat or end of a child')
-    if key in self.applied or (not import_only and event['seq'] <= child.tracked_through):
+      raise InboxError(f'event {key} is no chat, end or reply to a child')
+    if key in self.applied:
       return None
     self.applied.append(key)
-    before = self.open_batch()
-    joined_reply = False
     if event['transition'] == 'ended':
       if outcome_of is None:
-        raise ProxyError('an end event needs the quest outcome reader')
+        raise InboxError('an end event needs the quest outcome reader')
       child.outcome, text = outcome_of(event)
-      self._apply_end(child, text)
+      self._apply_result(child, text)
+    elif event['from'] == 'owner':
+      self._apply_own_reply(child, event)
     else:
-      joined_reply = self._apply_message(child, event)
-    if import_only:
-      return None
-    if joined_reply:
-      return 'reply'
-    after = self.open_batch()
-    if after is not before:
-      return 'open'
-    if after is not None and after.child == child.number and event.get('role') != 'memo':
-      return 'updated'
-    return None
+      self._apply_message(child, event)
+    return child
 
-  def _apply_message(self, child: Child, event: dict[str, Any]) -> bool:
+  def _apply_message(self, child: Child, event: dict[str, Any]) -> None:
     role = event.get('role')
     text, _ = read_chat_payload(event.get('head'))
     if role == 'memo':
       child.latest_memo = text
-      return False
+      return
     if role == 'notice':
       self._enqueue(child, 'notice', text)
-      return False
+      return
     if role not in ('question', 'reply'):
-      raise ProxyError(f'a chat event carried an unknown role {role!r}')
+      raise InboxError(f'a chat event carried an unknown role {role!r}')
 
     question_id = event.get('id') if role == 'question' else None
     if role == 'question' and not isinstance(question_id, str):
-      raise ProxyError('a question event carried no id')
+      raise InboxError('a question event carried no id')
     reply_to = event.get('reply_to')
     batch = self.batch_for_child(child.number)
     if batch is not None and reply_to is not None:
@@ -267,22 +307,50 @@ class Queue:
           side.reply = text
           if question_id is not None:
             side.counter_question_id = question_id
-          item.revision = self._revision()
+          self.revise(item)
           batch.parked = False
           batch.move(-item.revision)
-          return True
+          return
     self._enqueue(child, role, text, question_id=question_id)
-    return False
 
-  def _apply_end(self, child: Child, text: str) -> None:
+  def _apply_own_reply(self, child: Child, event: dict[str, Any]) -> None:
+    reply_to = event.get('reply_to')
+    if not isinstance(reply_to, str):
+      raise InboxError('a reply event carried no reply_to')
     batch = self.batch_for_child(child.number)
     if batch is None:
-      self._enqueue(child, 'end', text)
       return
-    # An end that strands a side question must wake the proxy relaying it.
-    end = self._new_item('end', text, replaced=batch.items)
-    end.position = -end.revision if batch.waiting_for_side_reply() else batch.position
-    batch.items = [end]
+    for item in batch.items:
+      if item.pending_original() == reply_to:
+        item.original_answered = True
+      else:
+        counter = next(
+          (
+            side
+            for side in item.side_questions
+            if side.counter_question_id == reply_to and not side.counter_answered
+          ),
+          None,
+        )
+        if counter is None:
+          continue
+        counter.counter_answered = True
+      if item.side_questions:
+        self.revise(item)
+      else:
+        batch.items.remove(item)
+        self._tidy(batch)
+      return
+
+  def _apply_result(self, child: Child, text: str) -> None:
+    batch = self.batch_for_child(child.number)
+    if batch is None:
+      self._enqueue(child, 'result', text)
+      return
+    # a result that strands a side question must reach the principal who asked it
+    result = self._new_item('result', text, replaced=batch.items)
+    result.position = -result.revision if batch.waiting_for_side_reply() else batch.position
+    batch.items = [result]
     batch.parked = False
 
   def batch_view(self, batch: Batch) -> dict[str, Any]:
@@ -290,10 +358,13 @@ class Queue:
     view: dict[str, Any] = {
       'batch_id': batch.id,
       'child': child.number,
-      'label': child.label,
+      'label': child.name,
       'parked': batch.parked,
-      'through': max(item.revision for item in batch.items),
-      'items': [item_view(item) for item in batch.items],
+      'shown_through': batch.shown_through,
+      'through': batch.through,
+      'items': [
+        {**item_view(item), 'unseen': item.revision > batch.shown_through} for item in batch.items
+      ],
       'questions': [
         {'number': number, 'item_id': item.id, 'question_id': question_id}
         for number, (item, question_id, _) in enumerate(batch.questions(), start=1)
@@ -301,32 +372,39 @@ class Queue:
     }
     if child.url is not None:
       view['url'] = child.url
+    if child.outcome is not None:
+      view['outcome'] = child.outcome
     return view
-
-  def status_view(self) -> dict[str, Any]:
-    batch = self.open_batch()
-    return {
-      'open': None if batch is None else self.batch_view(batch),
-      'queue_size': len(self.batches),
-    }
 
 
 def item_view(item: Item) -> dict[str, Any]:
   view: dict[str, Any] = {'item_id': item.id, 'kind': item.kind, 'text': item.text}
   if item.question_id is not None:
     view['question_id'] = item.question_id
+  if item.kind == 'question' and item.original_answered:
+    view['answered'] = True
+  if item.answer is not None:
+    view['answer'] = item.answer
   if item.side_questions:
     view['side_questions'] = [_side_view(side) for side in item.side_questions]
   if item.replaced:
-    view['replaced'] = [{'kind': prior.kind, 'text': prior.text} for prior in item.replaced]
+    view['replaced'] = [item_view(prior) for prior in item.replaced]
+  if item.note is not None:
+    view['note'] = item.note
   return view
 
 
 def caught(event: dict[str, Any]) -> bool:
-  """whether the queue takes the event when its mission is a tracked child: the
-  child's chat or its end."""
+  """whether the inbox takes the event when its mission is a tracked child: the
+  child's chat, its end, or the session's reply to it."""
   transition = event.get('transition')
-  return (transition == 'message' and event.get('from') == 'worker') or transition == 'ended'
+  if transition == 'ended':
+    return True
+  if transition != 'message':
+    return False
+  return event.get('from') == 'worker' or (
+    event.get('from') == 'owner' and event.get('role') == 'reply'
+  )
 
 
 def _side_view(side: SideQuestion) -> dict[str, Any]:
@@ -367,9 +445,14 @@ class QueueFile:
   def __init__(self, directory: Path):
     self.directory = directory
 
+  @classmethod
+  def of(cls, store: 'Store') -> 'QueueFile':
+    """the queue file of the session watch whose store is `store`."""
+    return cls(watch_handlers.state_directory(store, HANDLER_NAME))
+
   @property
   def status_file(self) -> Path:
-    return self.directory / STATUS_FILENAME
+    return self.directory / watch_handlers.STATUS_FILENAME
 
   @property
   def lock_file(self) -> Path:
@@ -384,12 +467,12 @@ class QueueFile:
     try:
       return _decoded(json.loads(text))
     except (KeyError, TypeError, ValueError) as error:
-      raise ProxyError(f'{path} carries a malformed queue: {error}') from None
+      raise InboxError(f'{path} carries a malformed queue: {error}') from None
 
   def _write(self, queue: Queue) -> None:
     for name, text in (
       (_STATE_FILENAME, json.dumps(dataclasses.asdict(queue), ensure_ascii=False)),
-      (STATUS_FILENAME, '' if not queue.batches else f'proxy: {len(queue.batches)} queued'),
+      (watch_handlers.STATUS_FILENAME, f'>{len(queue.batches)}' if queue.batches else ''),
     ):
       path = self.directory / name
       staging = path.with_name(f'{path.name}.{os.getpid()}.tmp')
@@ -411,3 +494,28 @@ class QueueFile:
     with self.lock_file.open('a') as lock:
       fcntl.flock(lock, fcntl.LOCK_SH)
       return self._read()
+
+
+def launch_tracked(
+  store: Optional['Store'],
+  launch: Callable[[], str],
+  *,
+  target: str,
+  label: Optional[str],
+  url: Optional[str],
+) -> str:
+  """launch a child through `launch`, which returns its quest id, and track it
+  where the inbox is armed in the session watch's `store`, None for a process
+  that keeps no session watch. The queue stays locked from before the launch
+  until the child is tracked, so the handler, which waits on that lock, applies
+  no event of the child before it."""
+  if label is not None and (len(label.strip()) == 0 or not watch_handlers.single_line(label)):
+    raise InboxError('a label is one non-empty line')
+  if store is None or not armed(store):
+    if label is not None or url is not None:
+      raise InboxError('label and url name a child in the inbox, which this session has not armed')
+    return launch()
+  with QueueFile.of(store).changing() as queue:
+    quest_id = launch()
+    queue.track(quest_id, target, label, url)
+  return quest_id

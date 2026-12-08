@@ -31,7 +31,8 @@ def test_a_resume_with_nothing_changed_names_everything_unchanged():
   # §3.5's first example, word for word: the model reads this text as written
   assert resume_notice(FACTS, FACTS) == (
     '[notice: this run continues an earlier one, in a new process.\n'
-    'Jobs, watches and summoned children of the earlier run have ended.\n'
+    'Jobs, watches and summoned children of the earlier run have ended, '
+    'and nothing they sent is waiting in your inbox: its earlier batches are gone.\n'
     'The working directory may have changed since.\n'
     'Unchanged since then: the runtime; the recipe; your credentials; what you may summon; '
     'spell and reference texts.\n'
@@ -44,7 +45,8 @@ def test_a_resume_on_an_updated_runtime_with_a_grant_lists_both_changes():
   current = replace(FACTS, runtime='5d0c41aa90e2', may_summon=('@eyebro for bro{}',))
   assert resume_notice(current, FACTS) == (
     '[notice: this run continues an earlier one, in a new process.\n'
-    'Jobs, watches and summoned children of the earlier run have ended.\n'
+    'Jobs, watches and summoned children of the earlier run have ended, '
+    'and nothing they sent is waiting in your inbox: its earlier batches are gone.\n'
     'The working directory may have changed since.\n'
     'Changed since then:\n'
     '- the runtime was updated\n'

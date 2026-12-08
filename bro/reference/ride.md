@@ -264,6 +264,22 @@ An idle run wakes for a stall as it falls due, and the stall is reported once pe
 A summoned run left with nothing to wait on gets a turn-end notice too, naming the calls that deliver its result or wait for the summoner;
 ending the next turn without a tool call ends the run without an answer.
 
+### Inbox
+
+The inbox is the `inbox` handler (`bro/inbox/`), and it is armed while it is on the stack.
+`do-ride` arms it for every `along` session before the harness starts, and a `solo` session may arm it with `bro::quest_watch(add='inbox')`;
+`remove='inbox'` is refused, so only a failure takes it off.
+The `inbox::` tools mount wherever the inbox is armed at the start, so a session granted its first summon target later already holds them.
+While it is armed, `bro::summon` tracks each child it launches under the next number, with the summon's optional `label` and `url`, which it refuses where the inbox is not armed;
+the inbox's lock is held from before the launch request until the child is tracked, so the handler, which waits on it, sees every event of the child.
+The handler turns a tracked child's questions, notices, replies and end into items of the child's batch, keeps its latest memo,
+and emits the default line for each, prefixed `inbox (<number>) <label>:`.
+The session's own reply to a child's question, through any client, marks that question answered.
+Each batch carries the newest revision its principal has been shown, so an answer through `inbox::answer` settles only what was shown.
+The handler's status is `>K`, K the number of batches, which the Claude harness's status line shows first, dropping its awaiting-reply entry while the inbox is armed.
+The queue lives in the store like the stack, so a resumed session, whose store `do-ride` clears, starts with an empty inbox.
+How a session sorts, shows and answers the inbox is its prompt's inbox contract (`bro/prompts/inbox.md`).
+
 ## Boxed launches and Docker daemons
 
 `ride` can launch from a physical host or from inside another container.
@@ -1036,11 +1052,12 @@ underneath it are two client surfaces over the same request, each split into the
   Concurrent waiters and later reads see the same state.
   `quest list` walks the caller-scoped paginated `query {}` listing and prints retained bro summons live-first, including their talk and pending questions.
   `mission watch` first takes the current `events {}` head,
-  then replays retained own-mission messages and the open questions and notices of every mission this session launched whose journal sequence is no newer than that head, marked `before the watch`.
+  then replays retained own-mission messages, and the open questions, notices and this session's replies of every mission it launched, whose journal sequence is no newer than that head, marked `before the watch`.
   It then long-polls ordered lifecycle and chat events of those missions after the head, so chat committed between the head and replay queries arrives once through the stream.
   A mission launched by another session in the stream raises.
   A child mission is named `mission <id> (<type>[ to <target>])`, and its memos and notices (`sends memo`, `sends notice`), questions (with their id, and the id a counter-question answers) and replies (with the id they answer) follow the name;
-  on the session's own mission it renders the other end as `summoner` and never echoes the session's own messages or its own `listening` mark.
+  on the session's own mission it renders the other end as `summoner` and never echoes the session's own messages or its own `listening` mark,
+  and the session's replies to a child render no line but reach the session watch's handlers.
   A child's service marks (`accepted`, `started`, `trail`, `listening`) and either end's memos are quiet lines;
   notices, questions, replies, refusals, ends, denials, and watch-gap lines wake the session.
   An optional worker type narrows the child missions it streams.
@@ -1058,7 +1075,7 @@ underneath it are two client surfaces over the same request, each split into the
 - Every harness mounts the same service tools:
   `bro::summon`, then `bro::quest_check` / `quest_history` / `quest_memo` / `quest_notice` / `quest_reply` / `quest_ask` / `quest_share` / `quest_list` / `quest_cancel` on the `quest_id` it returns,
   and `bro::quest_watch(wake_on_quiet, add, remove)` where the session may summon, setting its runtime-owned session watch to wake on its quiet lines or not and changing its handler stack ("Session watches"),
-  beside the `proxy::` tools over the queue the `proxy` handler keeps (`bro/proxy/`).
+  beside the `inbox::` tools over the inbox ("Inbox").
   The summon tool's `passes` list is the CLI's repeatable `--pass` field.
   `summon` returns the accepted state after host acceptance;
   answers, questions, replies, refusals, and terminal states arrive through the session watch.

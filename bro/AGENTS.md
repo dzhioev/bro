@@ -65,10 +65,10 @@ A subpackage with a map of its own is pointed at, not described here.
   the `bro.watch_handlers` handler contract (`OfferedEvent`, `Verdict`, `WatchLine`),
   adding and removing installed handlers on the stack the watch store keeps,
   and the producer-side `Stack` that `mission watch` offers each event to, taking a failing handler off
-- `proxy/` — the proxy queue:
-  `state.py` holds the tracked children and their queued batches in one locked file under the `proxy` handler's state directory;
-  `handler.py` is the `proxy` session watch handler;
-  `tools.py` is the `proxy::` tools over it
+- `inbox/` — the inbox, armed where `inbox` is on the session watch's handler stack:
+  `state.py` holds the tracked children, their queued batches and shown boundaries in one locked file under the `inbox` handler's state directory, and tracks the child `bro::summon` launches under that lock;
+  `handler.py` is the `inbox` session watch handler;
+  `tools.py` is the `inbox::` tools over it
 - `turn_end.py` — `LineSink` and `TurnEnd`, the two harness ports for watch delivery and one-shot settlement,
   the shared verdict over missions, watches, undelivered waking lines, harness background work, and live session traffic,
   and the `SilenceClock` that times background work's silence notices.
@@ -159,7 +159,7 @@ A subpackage with a map of its own is pointed at, not described here.
   `spell::ask` — the summon UX:
   phrasing → target + self-contained prompt, least-authority talk rights, client pick (the `summon` and `quest` CLIs vs the `summon` and `quest_*` service tools), foreground-vs-background, the question/reply/check loop, and failure relay;
   protocol and enforcement live in `bro/summon.py`, `bro/mission.py`, `bro/quest.py`, `ride/ride/launch_control.py`, and `ride/ride/bro_worker.py`, not in the spell
-  — `spell::proxy` — standing in for the session's principal toward many children through the `proxy::` queue (`proxy/`), and passing every decision between them
+  — `spell::proxy` — standing in for the session's principal toward many children through the inbox (`inbox/`), and passing every decision between them
   — and `spell::watch` — keeping an admitted command's lines in view through `bro::watch`, ending turns while idle, and stopping it through `bro::unwatch`.
   Development personas ship from `bro-dev`;
   `dev/AGENTS.md` maps them.
@@ -233,9 +233,9 @@ the spell tools and `cast` render spell bodies under that hold and the call's ch
   when the process has broker intent (`BROKER_CHANNEL`, or `BROKER_UPSTREAM` left by a failed proxy launch),
   forwarding to `bro.summon` and `bro.quest` off-loop.
 - `quest_watch` when the session also has summon targets:
-  the session watch's wake-on-quiet setting and its handler stack (`bro/reference/ride.md`, "Session watches").
+  the session watch's wake-on-quiet setting and its handler stack (`bro/reference/ride.md`, "Session watches"), which keeps the inbox once it is armed.
 
-Where `quest_watch` mounts, the assembly also appends the `proxy` server of `proxy/tools.py` beside the service server.
+Where `quest_watch` mounts or the inbox is armed, the assembly also appends the `inbox` server of `inbox/tools.py` beside the service server.
 
 The quest tools have one shape on every harness and return at once:
 `summon` on host acceptance,

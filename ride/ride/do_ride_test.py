@@ -398,6 +398,23 @@ class TestRunSession:
 
     self._run(monkeypatch, tmp_path, solo=solo, harness_effect=capture)
 
+  @pytest.mark.parametrize('solo', [False, True])
+  def test_an_interactive_session_arms_its_inbox_before_its_contract_is_composed(
+    self, monkeypatch, tmp_path, solo
+  ):
+    monkeypatch.setattr(watches, 'session_watch_admitted', lambda: True)
+    monkeypatch.setattr('bro.authority_view.capture_initial', lambda: None)
+    monkeypatch.setattr(watches.Store, 'start', lambda store, command: MagicMock())
+    stacks: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+      'bro.prompts.save_deferred_contract',
+      lambda *, harness, hold, interactive: stacks.append(watches.session_store().handler_stack()),
+    )
+
+    self._run(monkeypatch, tmp_path, solo=solo)
+
+    assert stacks == [() if solo else ('inbox',)]
+
   def test_the_harness_runs_under_the_facts_of_its_launch(self, monkeypatch, tmp_path):
     monkeypatch.setattr(watches, 'session_watch_admitted', lambda: True)
     monkeypatch.setattr(watches.Store, 'start', lambda store, command: MagicMock())

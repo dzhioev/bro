@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from bro import watch_handlers, watches
+from bro import inbox, watch_handlers, watches
 from bro.base import log, spawn
 from bro.broker.client import Client
 from bro.broker.environment import BROKER_CHANNEL
@@ -131,7 +131,7 @@ def _question_awaiting_summoner(quest: dict[str, Any]) -> bool:
   return any(question.get('from') == 'worker' for question in pending)
 
 
-def _mission_parts(now: float) -> list[str]:
+def _mission_parts(now: float, *, awaiting: bool) -> list[str]:
   try:
     missions = _query_missions()
     parts = []
@@ -155,7 +155,7 @@ def _mission_parts(now: float) -> list[str]:
             f'{_YELLOW}⚡ summoning {_target(mission)} {age} '
             f'({_trail(trail_id if isinstance(trail_id, str) else None)}){_RESET}'
           )
-        if _question_awaiting_summoner(mission):
+        if awaiting and _question_awaiting_summoner(mission):
           parts.append(f'{_YELLOW}❓ {_target(mission)} is awaiting your reply{_RESET}')
       else:
         parts.append(f'{_YELLOW}⚡ {worker_type} {age}{_RESET}')
@@ -183,23 +183,27 @@ def _mission_parts(now: float) -> list[str]:
     return []
 
 
-def _handler_parts() -> list[str]:
+def _handler_parts() -> tuple[list[str], bool]:
+  """the statuses the stacked watch handlers keep, the inbox's first and the others in
+  stack order, and whether the inbox is armed."""
   try:
     store = watches.Store.at(watches.watch_dir())
-    return [f'{_YELLOW}{status}{_RESET}' for status in watch_handlers.statuses(store)]
+    statuses = watch_handlers.statuses(store)
+    ordered = sorted(statuses, key=lambda name: name != inbox.HANDLER_NAME)
+    return [f'{_YELLOW}{statuses[name]}{_RESET}' for name in ordered], inbox.armed(store)
   except (OSError, watches.WatchError, watch_handlers.WatchHandlerError):
-    return []
+    return [], False
 
 
 def render_statusline(now: Optional[float] = None) -> str:
-  parts = []
+  parts, inbox_armed = _handler_parts()
   if os.environ.get('RIDE_WORKSPACE') is not None and os.environ.get('RIDE_REPO') is None:
     parts.append(f'{_DIM}no repository attached{_RESET}')
   problem = health.problem()
   if problem is not None:
     parts.append(f'{_RED}⚠ session recording {problem}{_RESET}')
-  parts.extend(_mission_parts(time.time() if now is None else now))
-  parts.extend(_handler_parts())
+  # the inbox counts a child's waiting question among its batches
+  parts.extend(_mission_parts(time.time() if now is None else now, awaiting=not inbox_armed))
   return ' · '.join(parts)
 
 

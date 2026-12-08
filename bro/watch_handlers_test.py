@@ -198,19 +198,21 @@ def test_a_malformed_stack_file_fails_its_read(store):
     store.handler_stack()
 
 
-def test_a_watch_line_is_one_line():
+@pytest.mark.parametrize('text', ['first\nsecond', 'trailing\n', 'carriage\rreturn'])
+def test_a_watch_line_is_one_line(text):
+  assert not watch_handlers.single_line(text)
   with pytest.raises(ValueError, match='single line'):
-    WatchLine('first\nsecond', wakes=True)
+    WatchLine(text, wakes=True)
 
 
 def test_the_stacked_handlers_statuses_skip_an_empty_or_missing_one(store):
   store.change_handler_stack(lambda current: ('queue', 'idle', 'unstarted'))
-  for name, status in (('queue', 'proxy: 3 queued\n'), ('idle', '')):
+  for name, status in (('queue', '3 queued\n'), ('idle', '')):
     directory = store.handler_state_root() / name
     directory.mkdir(parents=True)
     (directory / watch_handlers.STATUS_FILENAME).write_text(status)
 
-  assert watch_handlers.statuses(store) == ['proxy: 3 queued']
+  assert watch_handlers.statuses(store) == {'queue': '3 queued'}
 
 
 def test_a_status_of_more_than_one_line_fails_its_read(store):

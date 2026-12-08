@@ -767,6 +767,106 @@ async def test_the_session_watch_offers_each_mission_event_to_its_handler_stack(
       ]
 
 
+def _catching_s1(monkeypatch, tmp_path) -> None:
+  """stack a handler that stops every event of mission S1 with a quiet line naming its
+  sequence and sender, on the store the watch's producer offers events through."""
+  from bro import watch_handlers
+  from bro.watch_handlers import Verdict, WatchLine
+
+  class CatchingS1:
+    def __init__(self, state):
+      pass
+
+    def handle(self, offered):
+      event = offered.event
+      if event['mission'] != 'S1':
+        return Verdict()
+      line = WatchLine(f'caught {event["seq"]} {event.get("from")}', wakes=False)
+      return Verdict((line,), stop=True)
+
+  class Entry:
+    name = 'catching'
+
+    @staticmethod
+    def load():
+      return CatchingS1
+
+  store = watches.Store(tmp_path / 'watch', tmp_path / 'watch' / '.owner')
+  monkeypatch.setattr(watch_handlers, '_entry_points', lambda: (Entry,))
+  watch_handlers.add(store, 'catching')
+  monkeypatch.setattr(watches, 'session_watch_store', lambda: store)
+
+
+def _own_reply(seq: int, mission_id: str) -> dict:
+  return {
+    **_DENIED_LAUNCH,
+    **entry(seq, 'owner', 'yes', reply_to='A1'),
+    'mission': mission_id,
+    'transition': 'message',
+  }
+
+
+@pytest.mark.asyncio
+async def test_the_sessions_replies_to_a_child_reach_its_handlers_without_a_line(
+  monkeypatch, tmp_path
+):
+  _catching_s1(monkeypatch, tmp_path)
+  monkeypatch.setattr(watches, 'resumed_journal_head', lambda: 7)
+  own_notice = {**_own_reply(10, 'S2'), 'role': 'notice'}
+  async with running_server(monkeypatch) as server:
+    with contextlib.closing(mission.watch(wait_seconds=0.05)) as watch:
+      assert await asyncio.to_thread(next, watch) == (
+        'mission watch resumed after a restart of the watch; reading on from 7'
+      )
+      lines = asyncio.create_task(asyncio.to_thread(lambda: [next(watch) for _ in range(2)]))
+      channel, poll = await next_message(server)
+      events = [
+        _own_reply(8, 'S1'),
+        _own_reply(9, 'S2'),
+        own_notice,
+        {**_DENIED_LAUNCH, 'mission': 'S2', 'seq': 11},
+      ]
+      await reply(server, channel, poll, outcome='ok', value={'head': 11, 'events': events})
+      assert await lines == [
+        watches.quiet('caught 8 owner'),
+        'mission S2 (bro to dev) denied not allowed',
+      ]
+
+
+@pytest.mark.asyncio
+async def test_the_arm_replays_the_sessions_replies_to_a_child(monkeypatch, tmp_path):
+  _catching_s1(monkeypatch, tmp_path)
+  async with running_server(monkeypatch) as server:
+    with contextlib.closing(mission.watch(wait_seconds=0.05)) as watch:
+      first_line = asyncio.create_task(asyncio.to_thread(next, watch))
+      channel, arm = await next_message(server)
+      await reply(server, channel, arm, outcome='ok', value={'head': 10, 'events': []})
+      channel, own_query = await next_message(server)
+      await reply(
+        server,
+        channel,
+        own_query,
+        outcome='ok',
+        value={'mission': quest_record('ROOT', 'started', kind='root')},
+      )
+      channel, listing = await next_message(server)
+      child = quest_record('S1', 'started', talk=['worker.question'], chat_seq=6)
+      await reply(
+        server, channel, listing, outcome='ok', value={'missions': [{**child, 'pending': []}]}
+      )
+      channel, child_query = await next_message(server)
+      answered = entry(5, 'worker', 'merge?', id='A1')
+      own = entry(6, 'owner', 'yes', reply_to='A1')
+      await reply(
+        server,
+        channel,
+        child_query,
+        outcome='ok',
+        value={'mission': {**child, 'messages': [answered, own]}},
+      )
+      assert await first_line == watches.quiet('caught 6 owner')
+
+
 def test_chat_watch_lines_show_the_other_end_and_every_refusal():
   child = {
     'kind': 'launch',
