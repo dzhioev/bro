@@ -8,15 +8,18 @@ import pytest
 
 import bro.claude.claude_argv as ride_claude_argv
 from bro.authority_view_test_helper import publish
+from bro.base import credentials
 from bro.base.spawn import console_script, module_argv
 from bro.bro import BaseBro
 from bro.claude import native_tools
 from bro.claude.assembly import persona_servers
+from bro.claude.harness import CLAUDE
 from bro.claude.mcp import MCPEndpoint
 from bro.claude.session_end_state import ANSWER_TOOL, RAISE_TOOL
 from bro.claude.statusline import statusline_command
 from bro.claude.watch_turn import NO_REPLY_TOOL
-from bro.mcp import HOLDS, ToolLayer, brash, files
+from bro.mcp import ANY, HOLDS, ToolLayer, brash, files
+from bro.prompts import hold_fragment
 from bro.workspace.launch_facts import LaunchFacts
 from bro.workspace.launch_facts_test_helper import FACTS
 from ride.session_test import _spec as _session_spec
@@ -73,6 +76,10 @@ def _tools(argv: list[str]) -> list[str]:
   return argv[argv.index('--tools') + 1].split(',')
 
 
+def _append_prompt(argv: list[str]) -> str:
+  return argv[argv.index('--append-system-prompt') + 1]
+
+
 def _declaring(*layers: ToolLayer) -> BaseBro:
   class Declaring(BaseBro):
     name = 'declaring'
@@ -98,10 +105,48 @@ class TestRideSessionLaunch:
   def test_turn_end_text_follows_the_launch_mode_not_the_hold(self, monkeypatch, solo):
     publish(monkeypatch, targets=('reviewer',))
     argv = _ride_session_launch(_spec(solo=solo, hold='attended', prompt='go')).argv
-    prompt = argv[argv.index('--append-system-prompt') + 1]
+    prompt = _append_prompt(argv)
 
     assert ('# Interactive turn end' in prompt) is not solo
     assert ('# One-shot turn end' in prompt) is solo
+
+  def test_prompt_ends_with_the_rendered_hold_after_the_tool_guidance(self):
+    spec = _spec(bro='bro', hold='guided')
+    prompt = _append_prompt(_ride_session_launch(spec).argv)
+    assert 'Available native tools:' in prompt
+    assert prompt.endswith(
+      hold_fragment(spec.hold, harness=CLAUDE, creds=credentials.known_names())
+    )
+
+  def test_prompt_names_the_launch_allowlist_and_keeps_unlisted_natives_off(self, monkeypatch):
+    monkeypatch.setattr('bro.registry.create_bro', lambda name: _declaring(files(write=False)))
+    argv = _ride_session_launch(_spec(bro='declaring')).argv
+    prompt = _append_prompt(argv)
+    available = next(line for line in prompt.splitlines() if line.startswith('Available native'))
+    assert available.split('`')[1::2] == _tools(argv)
+    withheld = next(line for line in prompt.splitlines() if line.startswith('All other native'))
+    assert set(withheld.split('`')[1::2]).isdisjoint(_tools(argv))
+    assert '`Edit`' in withheld
+    assert '`Monitor`' in withheld
+    assert 'opens only' not in prompt
+
+  def test_prompt_points_gated_read_to_output_and_routes_workspace_reads_and_waits(
+    self, monkeypatch
+  ):
+    monkeypatch.setattr('bro.registry.create_bro', lambda name: _declaring(brash(ANY)))
+    argv = _ride_session_launch(_spec(bro='declaring')).argv
+    prompt = _append_prompt(argv)
+    assert '`Read` opens only' in prompt
+    assert 'not workspace files' in prompt
+    assert 'Use `Bash` to read' in prompt
+    assert '`bro::watch` instead of `Monitor`' in prompt
+
+  def test_prompt_does_not_offer_shell_or_watch_to_a_persona_without_them(self, monkeypatch):
+    monkeypatch.setattr('bro.registry.create_bro', lambda name: _declaring())
+    prompt = _append_prompt(_ride_session_launch(_spec(bro='declaring')).argv)
+    assert '`Read` opens only' in prompt
+    assert 'Use `Bash`' not in prompt
+    assert '`bro::watch`' not in prompt
 
   def test_tools_carry_the_allowlist_the_personas_reach_maps_to(self):
     from bro.registry import create_bro
@@ -159,6 +204,7 @@ class TestRideSessionLaunch:
       _spec(bro='declaring'), brash_policy=tmp_path / 'brash-policy.json'
     ).argv
     assert 'Monitor' in _tools(argv)
+    assert '`bro::watch`' not in _append_prompt(argv)
     hooks = {entry['matcher']: entry['hooks'] for entry in _settings(argv)['hooks']['PreToolUse']}
     assert set(hooks) == {'Bash', 'Monitor'}
     assert hooks['Monitor'] == hooks['Bash']

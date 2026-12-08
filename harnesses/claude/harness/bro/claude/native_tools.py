@@ -11,21 +11,23 @@ stays off until mapped here.
 from bro.brash_policy import finite
 from bro.mcp import Reach
 
-READ = ('Read', 'Glob', 'Grep')
-WRITE = ('Write', 'Edit', 'NotebookEdit')
-# no group serves Monitor (`reference.md`, "The claude argv")
-SHELL = ('Bash', 'TaskStop')
-WEB = ('WebFetch', 'WebSearch')
-DELEGATION = ('Agent', 'Workflow', 'TaskStop')
 # served where the reach has no files, held by `bro.claude.read_gate` to the
 # session's own Claude folders
 GATED_READ = 'Read'
+BASH = 'Bash'
+MONITOR = 'Monitor'
+
+READ = (GATED_READ, 'Glob', 'Grep')
+WRITE = ('Write', 'Edit', 'NotebookEdit')
+SHELL = (BASH, 'TaskStop')
+WEB = ('WebFetch', 'WebSearch')
+DELEGATION = ('Agent', 'Workflow', 'TaskStop')
 # Claude's own skill loader, and the search that reaches the MCP tools
 # connecting after an interactive session's first turn has started
 LOOP = ('Skill', 'ToolSearch')
 # the shell tools that run a command line, which run it in brash under a finite
 # command list
-COMMAND_TOOLS = ('Bash', 'Monitor')
+COMMAND_TOOLS = (BASH, MONITOR)
 
 
 def allowlist(reach: Reach) -> tuple[str, ...]:
@@ -45,6 +47,11 @@ def allowlist(reach: Reach) -> tuple[str, ...]:
     names.extend(DELEGATION)
   names.extend(LOOP)
   return tuple(dict.fromkeys(names))
+
+
+def known_withheld(allowed: tuple[str, ...]) -> list[str]:
+  known = {*READ, *WRITE, *SHELL, *WEB, *DELEGATION, *LOOP, *COMMAND_TOOLS}
+  return sorted(known.difference(allowed))
 
 
 def gated(reach: Reach) -> tuple[str, ...]:

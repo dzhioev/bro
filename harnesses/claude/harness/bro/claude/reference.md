@@ -135,7 +135,8 @@ Without `files` a persona gets `Read` alone, behind a `PreToolUse` hook (`bro.cl
 and the `<session id>/` folder beside the transcript, whose `tool-results/` holds the whole of a result too large to inline.
 The gate names both from its hook input, with the transcript's folder as the project, and admits only an absolute path that resolves, symlinks followed, inside one of them;
 it denies every other path, and blocks the call when it cannot read its input.
-Such a persona thus reads its own output whole and no workspace file through a tool, while the repository's `CLAUDE.md`, or its `AGENTS.md` where it has none, and project skills still load as its instructions.
+Such a persona can read its own output whole but cannot use `Read` on workspace files.
+The repository's `CLAUDE.md`, or its `AGENTS.md` where it has none, and project skills still load as its instructions.
 `harnesses/claude/harness/bro/claude/read_gate_llm_test.py` holds both folders and the denials against the pinned release.
 No group serves `Monitor`: `bro::watch` follows a command's output on every harness.
 Under a finite command list a `PreToolUse` hook (`bro.claude.command_gate`) on each served native that runs a command line rewrites each call's command through `updatedInput` into one argv:
@@ -218,8 +219,8 @@ The append prompt opens by giving the session's instructions precedence over Cla
 without relaxing harm refusals or procedure and platform gates.
 `shared/` is also injected into every bro;
 the top-level reference docs are Claude-Code-specific and reach no other harness.
-The text also carries the hold fragment, rendered at launch by `bro.prompts.hold_fragment` from the session's `--hold` level (the level files live in `bro/prompts/holds/` — see `bro/prompts/AGENTS.md`, "Hold text"),
-and the Spells contract when the bro has spells.
+It includes the Spells contract when the bro has spells and guidance generated from the launch's native tool policy.
+The session fragments follow, ending with the hold fragment rendered from the session's `--hold` level (see `bro/prompts/AGENTS.md`, "Hold text").
 Claude's native third-party skill discovery stays on;
 bro spells are not copied into `.claude/skills/` and have no slash-command aliases.
 
