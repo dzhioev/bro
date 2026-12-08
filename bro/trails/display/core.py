@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
+from unicodedata import category
 
 from bro.llm.mcp import canonical_name
 from bro.trails.display.blocks import (
@@ -128,8 +129,6 @@ class DisplaySession:
     self._seen_calls: set[tuple[Origin, str, str]] = set()
     self._seen_results: set[tuple[Origin, str, str]] = set()
     self._active_transients: dict[str, str] = {}
-    self._turn_numbers: dict[tuple[str, int], int] = {}
-    self._next_turn = 1
     self._group: _GroupState | None = None
 
   def __enter__(self) -> 'DisplaySession':
@@ -176,6 +175,8 @@ class DisplaySession:
       raise DisplayDataError(f'duplicate display record key: {record.key}')
     self._record_keys.add(record.key)
     self._validate_order(record)
+    if isinstance(record, SegmentBoundary):
+      self._flush_tool_states()
     if isinstance(record, ToolCall):
       self._consume_tool_call(record)
       self._group = None
@@ -305,9 +306,11 @@ class DisplaySession:
     call = state.call
     arguments = None if call.arguments == {} else call.arguments
     items = [self._item(arguments, call.kind, label='arguments')]
+    steps = self._steps_for(call)
     style = StyleRole.TOOL
     if state.result is not None and state.result_visible:
       result_style = StyleRole.ERROR if state.result.is_error else StyleRole.SUCCESS
+      steps = tuple(dict.fromkeys((*steps, *self._steps_for(state.result))))
       items.append(
         self._item(
           state.result.result,
@@ -326,17 +329,17 @@ class DisplaySession:
       layout=self.configuration.layout,
       route=self.configuration.routes.trace,
       style=style,
-      label=sanitize_text(canonical_name(call.tool_name)),
+      label=sanitize_text(canonical_name(call.tool_name), newlines=False),
       timestamp=self._timestamp(call),
       calendar_date=self._calendar_date(call),
       items=tuple(items),
-      ordinal=self._ordinal_for(call),
+      steps=steps,
       pending=pending,
     )
 
   def _orphan_result_block(self, record: ToolResult, block_id: str) -> PresentationBlock:
     name = canonical_name(record.tool_name) if record.tool_name is not None else record.call_id
-    name = sanitize_text(name)
+    name = sanitize_text(name, newlines=False)
     style = StyleRole.ERROR if record.is_error else StyleRole.SUCCESS
     return PresentationBlock(
       id=block_id,
@@ -355,7 +358,7 @@ class DisplaySession:
           timestamp=self._timestamp(record),
         ),
       ),
-      ordinal=self._ordinal_for(record),
+      steps=self._steps_for(record),
     )
 
   def _block_for(self, record: DisplayRecord, *, block_id: str | None = None) -> PresentationBlock:
@@ -368,11 +371,11 @@ class DisplaySession:
       layout=self.configuration.layout,
       route=self._route_for(record),
       style=style,
-      label=sanitize_text(self._label_for(record)),
+      label=sanitize_text(self._label_for(record), newlines=False),
       timestamp=self._timestamp(record),
       calendar_date=self._calendar_date(record),
       items=items,
-      ordinal=self._ordinal_for(record),
+      steps=self._steps_for(record),
       depth=record.depth if isinstance(record, LineageNode) else 0,
       tree_last=record.is_last if isinstance(record, LineageNode) else False,
       tree_ancestor_last=record.ancestor_last if isinstance(record, LineageNode) else (),
@@ -404,10 +407,10 @@ class DisplaySession:
         self._item(value, record.kind, label=label, style=style) for label, value in record.fields
       )
     if isinstance(record, SegmentBoundary):
-      return (
-        BlockItem(record.trail_id, style=style, label='trail'),
-        BlockItem(record.edge_kind, style=style, label='kind'),
-      )
+      trail = BlockItem(record.trail_id, style=style, label='trail')
+      if record.edge_kind is None:
+        return (trail,)
+      return (trail, BlockItem(record.edge_kind, style=style, label='kind'))
     if isinstance(record, NativeStep):
       return (self._item(record.record, record.kind, label=record.step_kind, style=style),)
     if isinstance(record, TrailListRow):
@@ -572,31 +575,11 @@ class DisplaySession:
       arguments.append(f'{sanitize_text(str(name))}={sanitize_text(rendered)}')
     return ', '.join(arguments)
 
-  def _ordinal_for(self, record: DisplayRecord) -> int | None:
-    if self.configuration.appearance is not Appearance.REWIND or not isinstance(
-      record,
-      (
-        UserInput,
-        Reasoning,
-        InterimAssistantText,
-        AssistantText,
-        ToolCall,
-        ToolResult,
-        Error,
-        Notice,
-      ),
-    ):
-      return None
+  def _steps_for(self, record: DisplayRecord) -> tuple[int, ...]:
     source = record.source
-    if not isinstance(source, RecordedSource):
-      return None
-    source_group = (source.trail_id, source.step_id)
-    ordinal = self._turn_numbers.get(source_group)
-    if ordinal is None:
-      ordinal = self._next_turn
-      self._next_turn += 1
-      self._turn_numbers[source_group] = ordinal
-    return ordinal
+    if self.configuration.appearance is Appearance.REWIND and isinstance(source, RecordedSource):
+      return (source.step_id,)
+    return ()
 
   def _label_for(self, record: DisplayRecord) -> str:
     label = self.configuration.labels.for_kind(record.kind)
@@ -718,11 +701,9 @@ class DisplaySession:
     return None
 
 
-def sanitize_text(text: str) -> str:
-  """Neutralize terminal control bytes while preserving newlines and tabs."""
+def sanitize_text(text: str, *, newlines: bool = True) -> str:
+  """Neutralize terminal controls, preserving tabs and optionally line breaks."""
   return ''.join(
-    character
-    if character in {'\n', '\t'} or ord(character) >= 32 and ord(character) != 127
-    else '�'
+    character if character in ('\n\t' if newlines else '\t') or category(character) != 'Cc' else '�'
     for character in text
   )

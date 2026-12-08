@@ -46,7 +46,7 @@ a run named by description ("the last few assistant sessions") is located with `
 and when more than one trail plausibly matches and the choice changes the material, confirm the pick before reading.
 Several runs under one definition are read together:
 a long trail is rendered whole into a scratch file (`rewind show <trail-id> > <file>`) and read from there,
-and `rewind grep <pattern> <trail-id>…` finds one step's traces across them.
+and `rewind search <pattern> <trail-id>…` finds matching messages at their recorded steps.
 
 Read each run against the version of the definition in force during it, not the current files.
 The trail carries most of it:

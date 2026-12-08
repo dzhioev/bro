@@ -49,7 +49,6 @@ class _TerminalFormatter:
   def __init__(self, configuration: DisplayConfig, *, color: bool):
     self._configuration = configuration
     self._color = color
-    self._rewind_turns: set[int] = set()
     self._chat_date: str | None = None
 
   def block(self, block: PresentationBlock) -> str:
@@ -86,8 +85,9 @@ class _TerminalFormatter:
         return ''.join(self._chat_tool_result(current, item) for item in additions)
       return ''.join(self._chat_item(current, item) for item in additions)
     if current.kind is BlockKind.TOOL:
-      return ''.join(self._rewind_late_result(item) for item in additions)
-    continuation = replace(current, items=additions, ordinal=None)
+      heading = self._rewind_step_heading(current) if current.steps != previous.steps else ''
+      return heading + ''.join(self._rewind_late_result(item) for item in additions)
+    continuation = replace(current, items=additions, steps=())
     return self._rewind_conversation(continuation)
 
   def finish(self) -> str:
@@ -228,7 +228,7 @@ class _TerminalFormatter:
     if block.kind is BlockKind.LINEAGE_NODE:
       return self._rewind_lineage_node(block)
     if block.kind is BlockKind.TOOL_RESULT:
-      return self._rewind_turn_heading(block) + ''.join(
+      return self._rewind_step_heading(block) + ''.join(
         self._rewind_late_result(item) for item in block.items
       )
     return self._rewind_conversation(block)
@@ -249,11 +249,12 @@ class _TerminalFormatter:
   def _rewind_segment(self, block: PresentationBlock) -> str:
     fields = {item.label: item.text for item in block.items}
     timestamp = block.timestamp or '-'
-    text = f'── trail {fields["trail"]} ({fields["kind"]}) · {timestamp} ──'
+    edge = f' ({fields["kind"]})' if 'kind' in fields else ''
+    text = f'── trail {fields["trail"]}{edge} · {timestamp} ──'
     return '\n' + self._styled(text, StyleRole.MUTED) + '\n'
 
   def _rewind_conversation(self, block: PresentationBlock) -> str:
-    output = self._rewind_turn_heading(block)
+    output = self._rewind_step_heading(block)
     if block.kind is BlockKind.TOOL:
       output += self._rewind_tool_call(block.label, block.items[0])
       for item in block.items[1:]:
@@ -291,10 +292,9 @@ class _TerminalFormatter:
     suffix = self._rewind_omission(item)
     return '' if len(suffix) == 0 else self._styled(f'  {suffix}\n', StyleRole.MUTED)
 
-  def _rewind_turn_heading(self, block: PresentationBlock) -> str:
-    if block.ordinal is None or block.ordinal in self._rewind_turns:
+  def _rewind_step_heading(self, block: PresentationBlock) -> str:
+    if not block.steps:
       return ''
-    self._rewind_turns.add(block.ordinal)
     if block.style is StyleRole.USER:
       role_style = StyleRole.USER
       role = block.label
@@ -309,8 +309,9 @@ class _TerminalFormatter:
       kind = RecordKind.TOOL_CALL if block.kind is BlockKind.TOOL else RecordKind.ASSISTANT
       role = self._configuration.labels.for_kind(kind)
     timestamp = block.timestamp or '-'
+    steps = '–'.join(map(str, block.steps))
     return (
-      f'\n{self._styled(f"#{block.ordinal}", StyleRole.HEADING)} '
+      f'\n{self._styled(steps, StyleRole.HEADING)} '
       f'{self._styled(role, role_style)} {self._styled(timestamp, StyleRole.MUTED)}\n'
     )
 

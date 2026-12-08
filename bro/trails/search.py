@@ -82,6 +82,7 @@ class SearchPage(TypedDict):
   hits: list[SearchHit]
   next: str | None
   reached: str | None
+  budget_exhausted: bool
   skipped: list[SearchSkip]
   coverage: SearchCoverage
 
@@ -417,13 +418,14 @@ class Walk:
     del self.pending[1:]
     self._first_unsettled = None
 
-  def page(self, *, finished: bool = False) -> SearchPage:
+  def page(self, *, finished: bool = False, budget_exhausted: bool = False) -> SearchPage:
     self._restore_publishable_prefix()
     assert not finished or not self.pending
     return {
       'hits': self.hits,
       'next': None if finished else self._encode(),
       'reached': self.reached,
+      'budget_exhausted': not finished and (budget_exhausted or self.remaining_seconds() <= 0),
       'skipped': self.skipped,
       'coverage': self.coverage,
     }

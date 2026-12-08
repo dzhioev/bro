@@ -29,8 +29,16 @@ from bro.trails.display.records import (
   TrailMetadata,
   UserInput,
 )
-from bro.trails.lineage import fork_chain
-from bro.trails.model import BuildStamp, CallPointer, Header, NoProjector, Row, TrailPointer
+from bro.trails.lineage import ForkCycle, fork_ancestors
+from bro.trails.model import (
+  BuildStamp,
+  CallPointer,
+  Header,
+  NoProjector,
+  Row,
+  TrailNotFound,
+  TrailPointer,
+)
 from bro.trails.projectors import MESSAGE_TYPES, Projector, registry
 from bro.trails.store import TrailsStore
 
@@ -288,26 +296,38 @@ class RecordedAdapter(MessageAdapter):
     self._raw_notices: set[str] = set()
     super().__init__()
 
-  def conversation_records(self, header: Header) -> Iterator[DisplayRecord]:
+  def conversation_records(self, header: Header, *, chain: bool = False) -> Iterator[DisplayRecord]:
     with _trail_provenance(header['id']):
       yield self.trail_metadata(header)
-      for segment, bound in fork_chain(header, self.client.get_trail):
-        segment_id = segment['id']
-        if 'forked_from' in segment:
-          yield SegmentBoundary(
-            key=f'recorded:{segment_id}:segment-boundary',
-            origin=Origin.RECORDED,
-            timestamp=segment['started_at'],
-            trail_id=segment_id,
-            edge_kind=segment['forked_from']['kind'],
-          )
-        extent = segment['extent']
-        if bound is not None:
-          if bound >= extent:
-            raise ValueError(
-              f'fork step {bound} lies past the {extent} rows trail {segment_id} holds'
-            )
-          extent = bound + 1
+      if not chain or 'forked_from' not in header:
+        yield from self.segment_records(header, extent=header['extent'])
+        return
+      segments: list[tuple[Header, int]] = []
+      broken: str | None = None
+      try:
+        for segment, bound in fork_ancestors(header, self.client.get_trail):
+          extent = segment['extent']
+          segments.append((segment, extent if bound is None else min(extent, bound + 1)))
+          if bound is not None and bound >= extent:
+            broken = f'fork step {bound} lies past the {extent} rows trail {segment["id"]} holds'
+            break
+      except (TrailNotFound, ForkCycle) as error:
+        broken = str(error)
+      if broken is not None:
+        yield Notice(
+          key=f'recorded:{header["id"]}:broken-chain',
+          origin=Origin.RECORDED,
+          content=f'fork chain breaks: {broken}',
+        )
+      for segment, extent in reversed(segments):
+        edge = segment.get('forked_from')
+        yield SegmentBoundary(
+          key=f'recorded:{segment["id"]}:segment-boundary',
+          origin=Origin.RECORDED,
+          timestamp=segment['started_at'],
+          trail_id=segment['id'],
+          edge_kind=None if edge is None else edge['kind'],
+        )
         yield from self.segment_records(segment, extent=extent)
 
   def segment_records(
@@ -414,7 +434,7 @@ class RecordedAdapter(MessageAdapter):
     )
 
   def lineage_records(self, trail_id: str) -> Iterator[LineageNode]:
-    root = fork_chain(self.client.get_trail(trail_id), self.client.get_trail)[0][0]
+    root, _ = list(fork_ancestors(self.client.get_trail(trail_id), self.client.get_trail))[-1]
     seen: set[str] = set()
 
     def collect(

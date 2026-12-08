@@ -209,7 +209,7 @@ def test_chat_preserves_only_explicitly_trusted_visual_ansi():
   assert '�[31mplain�[0m' in stream.getvalue()
 
 
-def test_rewind_preset_uses_numbered_conversation_turns():
+def test_rewind_labels_each_block_with_its_recorded_steps():
   renderer = RetainedRenderer()
   configuration = preset('rewind-show', color=ColorMode.NEVER)
   with DisplaySession(configuration, renderer) as session:
@@ -264,12 +264,14 @@ def test_rewind_preset_uses_numbered_conversation_turns():
     'trail   T1\n'
     'harness bro\n'
     '──────────────────────────────────────────────────────────────────────────────\n'
-    '\n#1 USER 2026-01-01 00:00:01\n'
+    '\n1 USER 2026-01-01 00:00:01\n'
     '  hello\n'
-    '\n#2 ASSISTANT 2026-01-01 00:00:02\n'
+    '\n2 ASSISTANT 2026-01-01 00:00:02\n'
     '  [thinking]\n'
     '    think\n'
+    '\n2 ASSISTANT 2026-01-01 00:00:02\n'
     '  working\n'
+    '\n2–3 ASSISTANT 2026-01-01 00:00:02\n'
     '  → search {query: x}\n'
     '    found\n'
   )
@@ -301,7 +303,7 @@ def test_rewind_lays_a_wide_tool_call_out_under_its_name():
       ]
     )
   assert renderer.document() == (
-    '\n#1 ASSISTANT 2026-01-01 00:00:01\n'
+    '\n1–2 ASSISTANT 2026-01-01 00:00:01\n'
     '  → edit_file\n'
     '      path: /tree/bro.py\n'
     '      text: |\n'
@@ -337,7 +339,7 @@ def test_rewind_shows_a_call_without_arguments_as_its_name_alone():
       ]
     )
   assert renderer.document() == (
-    '\n#1 ASSISTANT 2026-01-01 00:00:01\n  → dev::read_reference\n    reference\n'
+    '\n1–2 ASSISTANT 2026-01-01 00:00:01\n  → dev::read_reference\n    reference\n'
   )
 
 

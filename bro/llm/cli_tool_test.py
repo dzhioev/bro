@@ -80,10 +80,10 @@ class TestGeneratedSurface:
     parameters = _tool('bro show').parameters
     assert parameters['required'] == ['name']
     assert parameters['properties']['name'] == {'type': 'string', 'description': 'bro name'}
-    assert _tool('rewind grep').parameters['properties']['ignore_case']['type'] == 'boolean'
+    assert _tool('rewind search').parameters['properties']['ignore_case']['type'] == 'boolean'
 
   def test_choices_become_an_enum_and_int_type_carries(self):
-    properties = _tool('rewind grep').parameters['properties']
+    properties = _tool('rewind search').parameters['properties']
     assert properties['color']['enum'] == ['auto', 'always', 'never']
     assert properties['after_context']['type'] == 'integer'
     assert properties['trails'] == {
@@ -101,10 +101,10 @@ class TestGeneratedSurface:
       _synthetic(_argument(TIMEOUT))
 
   def test_exposure_keeps_the_commands_own_argument_order(self):
-    tool = _tool('rewind grep', 'trails', 'color', 'pattern')
+    tool = _tool('rewind search', 'trails', 'color', 'pattern')
     assert tool._argv({'pattern': 'p', 'trails': ['a'], 'color': 'never'}) == [
       'rewind',
-      'grep',
+      'search',
       '--color=never',
       '--',
       'p',
