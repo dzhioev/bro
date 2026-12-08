@@ -23,8 +23,14 @@ from bro.trails.derivations import (
   BUILD_CHUNK_BYTES,
   BUILD_CHUNK_ROWS,
   Derivation,
+  IndexReport,
   ProjectionError,
+  count_coverage,
   derivation_state,
+  empty_report,
+  register_revisions,
+  should_build,
+  stamp_state,
 )
 from bro.trails.model import (
   SCHEMA,
@@ -68,6 +74,7 @@ from bro.trails.projectors import (
 )
 from bro.trails.search_text import derive_entries, failure_active, search_by
 from bro.trails.selectors import TimeRange, TrailSelectors
+from bro.trails.server import reindexer
 from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions, read_revisions
 from bro.trails.store import (
   LIST_PAGE_SIZE,
@@ -103,7 +110,6 @@ from bro.trails.store import (
 type WriteKind = Literal['recording', 'administration']
 type DerivedParameters = tuple[str, int, *tuple[Any, ...]]
 
-REINDEX_CHANNEL = 'trails_reindex'
 _STAMP_TABLE: dict[Derivation, sql.Identifier] = {
   'index': sql.Identifier('trail_index'),
   'search': sql.Identifier('search_stamps'),
@@ -141,6 +147,27 @@ _HEADER_SELECT = sql.SQL("""
   FROM trails AS t LEFT JOIN trail_index AS i ON i.trail_id = t.id
   LEFT JOIN search_stamps AS s ON s.trail_id = t.id
 """)
+
+
+_INVENTORY_SELECT = sql.SQL("""
+  SELECT t.id, t.record_format, t.record_version, t.record_id, t.extent,
+    i.by, i.through, i.build::text AS build, i.failed,
+    s.by AS search_by, s.through AS search_through, s.build::text AS search_build,
+    s.failed AS search_failed, {}
+  FROM trails AS t LEFT JOIN trail_index AS i ON i.trail_id = t.id
+  LEFT JOIN search_stamps AS s ON s.trail_id = t.id
+  ORDER BY t.started_at DESC, t.id DESC
+""")
+_EARLIER_SEARCH_ENTRIES = sql.SQL("""
+  s.through < t.extent AND EXISTS (
+    SELECT 1 FROM search_entries AS e WHERE e.trail_id = t.id AND e.step >= s.through
+  ) AS earlier_search_entries
+""")
+
+
+def _inventory_stamp(row: DictRow, derivation: Derivation) -> BuildStamp | None:
+  prefix = '' if derivation == 'index' else 'search_'
+  return None if row[prefix + 'by'] is None else _stamp(row, prefix)
 
 
 class _IndexDeadline(TimeoutError):
@@ -360,6 +387,8 @@ class PostgresStore(TrailsStore):
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
   ):
     self._projector_for = projector_for
+    self._reindexer = ExitStack()
+    self._reindexer_started = False
     self._projection_workers = _ProjectionWorkers(workers)
     self._clock = clock
     self.workers = workers
@@ -398,8 +427,18 @@ class PostgresStore(TrailsStore):
       raise InvalidRequest('postgres iam_region must be non-empty text')
     return cls(connection, iam_region=config.get('iam_region'))
 
+  def start_reindexer(self) -> None:
+    if self._reindexer_started:
+      raise RuntimeError('the trails reindexer is already started')
+    self._reindexer.enter_context(
+      reindexer.running(lambda: self._connection(timeout=None, dedicated=True), self._scan_reindex)
+    )
+    self._reindexer_started = True
+
   def close(self) -> None:
-    self._pool.close()
+    with ExitStack() as cleanup:
+      cleanup.callback(self._pool.close)
+      self._reindexer.close()
 
   @contextmanager
   def _transaction(
@@ -410,10 +449,16 @@ class PostgresStore(TrailsStore):
     dedicated: bool = False,
     write: WriteKind | None = None,
     deadline: float | None = None,
+    connection: Connection[DictRow] | None = None,
   ) -> Iterator[Connection[DictRow]]:
     timeout = None if deadline is None else min(_remaining(deadline), self.lock_timeout_seconds)
     try:
-      with self._connection(timeout=timeout, dedicated=dedicated) as database:
+      context = (
+        self._connection(timeout=timeout, dedicated=dedicated)
+        if connection is None
+        else nullcontext(connection)
+      )
+      with context as database:
         try:
           with database.transaction():
             database.execute(
@@ -429,7 +474,7 @@ class PostgresStore(TrailsStore):
               self._admit_write(database, write)
             yield database
         except psycopg.Error as error:
-          if _transient(error):
+          if connection is None and _transient(error):
             database.close()
           raise
     except PoolTimeout as error:
@@ -683,7 +728,7 @@ class PostgresStore(TrailsStore):
       indexed = self._advance_on_append(database, header, projector, 'index', index, search, rows)
       searched = self._advance_on_append(database, header, projector, 'search', index, search, rows)
       if not indexed or not searched:
-        database.execute('SELECT pg_notify(%s, %s)', (REINDEX_CHANNEL, trail_id))
+        database.execute('SELECT pg_notify(%s, %s)', (reindexer.REINDEX_CHANNEL, trail_id))
     return appended(new_extent, len(rows))
 
   def _advance_on_append(
@@ -901,9 +946,17 @@ class PostgresStore(TrailsStore):
     return [_stored_row(row) for row in batch]
 
   def _prepare_build(
-    self, trail_id: str, derivation: Derivation, *, force: bool, deadline: float | None
+    self,
+    trail_id: str,
+    derivation: Derivation,
+    *,
+    force: bool,
+    deadline: float | None,
+    connection: Connection[DictRow] | None,
   ) -> str | None:
-    with self._transaction(write='administration', deadline=deadline) as database:
+    with self._transaction(
+      write='administration', deadline=deadline, connection=connection
+    ) as database:
       self._lock(database, trail_id)
       if deadline is not None:
         self._bound_index(database, deadline)
@@ -923,26 +976,34 @@ class PostgresStore(TrailsStore):
           database, trail_id, derivation, projector, replace=stamp is not None
         )
       assert stamp is not None
-      return stamp['build'] if state == 'behind' and not failure_active(stamp) else None
+      return stamp['build'] if should_build(state, stamp) else None
 
   def _build_chunk(
-    self, trail_id: str, derivation: Derivation, build: str, deadline: float | None
-  ) -> bool:
-    with self._transaction(write='administration', deadline=deadline) as database:
+    self,
+    trail_id: str,
+    derivation: Derivation,
+    build: str,
+    deadline: float | None,
+    connection: Connection[DictRow] | None,
+  ) -> tuple[int, bool] | None:
+    with self._transaction(
+      write='administration', deadline=deadline, connection=connection
+    ) as database:
       self._lock(database, trail_id)
       if deadline is not None:
         self._bound_index(database, deadline)
       header, index, search = self._header(database, trail_id)
       stamp = index if derivation == 'index' else search
       if stamp is None or stamp['build'] != build:
-        return False
+        return None
       projector = self._projector_for(header['record'])
-      if (
-        projector is None
-        or derivation_state(header, projector, derivation, index, search) != 'behind'
-        or failure_active(stamp)
-      ):
-        return False
+      state = derivation_state(header, projector, derivation, index, search)
+      if projector is None or failure_active(stamp):
+        return None
+      if state == 'current':
+        return 0, True
+      if state != 'behind':
+        return None
       start = stamp['through']
       rows = self._chunk_rows(database, trail_id, start, header['extent'])
       try:
@@ -959,8 +1020,8 @@ class PostgresStore(TrailsStore):
           )
       except ProjectionError as error:
         self._fail_build(database, trail_id, derivation, error)
-        return False
-      return rows[-1]['step'] + 1 < header['extent']
+        return None
+      return len(rows), rows[-1]['step'] + 1 == header['extent']
 
   @staticmethod
   def _fail_build(
@@ -981,11 +1042,24 @@ class PostgresStore(TrailsStore):
     *,
     force: bool = False,
     deadline: float | None = None,
-  ) -> None:
-    build = self._prepare_build(trail_id, derivation, force=force, deadline=deadline)
-    if build is not None:
-      while self._build_chunk(trail_id, derivation, build, deadline):
-        pass
+    session: reindexer.ReindexSession | None = None,
+  ) -> bool:
+    connection = None if session is None else session.database
+    build = self._prepare_build(
+      trail_id, derivation, force=force, deadline=deadline, connection=connection
+    )
+    if build is None:
+      return False
+    while session is None or session.scanning():
+      chunk = self._build_chunk(trail_id, derivation, build, deadline, connection)
+      if chunk is None:
+        return False
+      rows, current = chunk
+      if session is not None:
+        session.rows_processed += rows
+      if current:
+        return True
+    return False
 
   def _refresh_index(self, trail_id: str, deadline: float) -> None:
     self._build(trail_id, 'index', deadline=deadline)
@@ -1247,6 +1321,68 @@ class PostgresStore(TrailsStore):
     ).fetchone()
     assert deleted is not None
     return {'trail_id': trail_id, 'extent': deleted['extent']}
+
+  def _inventory_projector(self, row: DictRow) -> Projector | None:
+    record: Record = {
+      'format': row['record_format'],
+      'version': int(row['record_version']),
+      'id': row['record_id'].decode('utf-8'),
+    }
+    return self._projector_for(record)
+
+  def _scan_reindex(self, session: reindexer.ReindexSession) -> None:
+    query = _INVENTORY_SELECT.format(sql.SQL('false AS earlier_search_entries'))
+    candidates = session.database.execute(query).fetchall()
+    for row in candidates:
+      if not session.scanning():
+        return
+      projector = self._inventory_projector(row)
+      if projector is None:
+        continue
+      trail_id = row['id']
+      attempted = rebuilt = False
+      for derivation in _STAMP_TABLE:
+        if not session.scanning():
+          break
+        stamp = _inventory_stamp(row, derivation)
+        state = stamp_state(derivation, stamp, trail_id, row['extent'], projector)
+        if not should_build(state, stamp):
+          continue
+        attempted = True
+        try:
+          current = self._build(trail_id, derivation, session=session)
+        except TrailNotFound:
+          break
+        except TransientUnavailable:
+          if session.database.closed:
+            raise
+          log.exception('could not rebuild trail %s for %s', derivation, trail_id)
+        else:
+          rebuilt |= current
+      if attempted:
+        session.record(trail_id, rebuilt=rebuilt)
+
+  def index_report(self) -> IndexReport:
+    report = empty_report()
+    query = _INVENTORY_SELECT.format(_EARLIER_SEARCH_ENTRIES)
+    with self._transaction(read=True) as database:
+      for row in database.execute(query):
+        projector = self._inventory_projector(row)
+        if projector is not None:
+          register_revisions(report, projector)
+        for derivation in _STAMP_TABLE:
+          stamp = _inventory_stamp(row, derivation)
+          state = stamp_state(derivation, stamp, row['id'], row['extent'], projector)
+          counts = report['index'] if derivation == 'index' else report['search']
+          count_coverage(
+            counts,
+            state,
+            stamp,
+            row['extent'],
+            earlier_entries=derivation == 'search' and row['earlier_search_entries'] is True,
+          )
+      report['reindexer'] = reindexer.progress(database)
+    return report
 
   def reindex(self, trail_id: str) -> Reindexed:
     for derivation in _STAMP_TABLE:

@@ -4,8 +4,13 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from itertools import product
+from multiprocessing import get_context
+from os import getpid
 from pathlib import Path
+from queue import Queue
+from selectors import DefaultSelector
 from shutil import copytree
 from threading import Barrier, Event
 from types import SimpleNamespace
@@ -33,10 +38,10 @@ from bro.trails.contract_test_helper import (
   transfer_between,
 )
 from bro.trails.local import LocalStore
-from bro.trails.model import Fold, Record, RowEntry, StoredHeader, trail_sha256
+from bro.trails.model import Fold, PermissionDenied, Record, RowEntry, StoredHeader, trail_sha256
 from bro.trails.network import NetworkStore
 from bro.trails.projectors import Message, Projector, empty_fold, message
-from bro.trails.server import postgres
+from bro.trails.server import postgres, reindexer
 from bro.trails.server.loopback_test_helper import ALL_PERMISSIONS, NetworkFactory, serve_store
 from bro.trails.server.postgres import PostgresStore
 from bro.trails.server.postgres_schema import apply_revisions, read_revisions
@@ -176,33 +181,45 @@ def test_two_stores_migrate_the_same_empty_database(
   monkeypatch.setattr(postgres, 'apply_revisions', together)
   with postgres_cluster.database(empty=True) as config, ThreadPoolExecutor(2) as workers:
     list(workers.map(open_store, [config, config]))
-    assert _ledger(config) == [(1, 1), (2, 1)]
+    assert _ledger(config) == [
+      (change.number, change.floor) for change in read_revisions(postgres.SCHEMA_DIRECTORY)
+    ]
 
 
-@pytest.mark.parametrize('floor', [2, 3])
+@pytest.mark.parametrize('backward_compatible', [True, False])
 def test_schema_revision_and_compatibility_floor(
   postgres_database: dict[str, str],
   tmp_path: Path,
   monkeypatch: pytest.MonkeyPatch,
-  floor: int,
+  backward_compatible: bool,
 ) -> None:
   original = postgres.SCHEMA_DIRECTORY
+  revisions = read_revisions(original)
+  latest = revisions[-1].number
+  following = latest + 1
+  floor = latest if backward_compatible else following
   newer = tmp_path / 'schema'
   copytree(original, newer)
   statement = (
-    'CREATE TABLE added (a integer)' if floor == 2 else 'ALTER TABLE trails DROP record_id'
+    'CREATE TABLE added (a integer)' if backward_compatible else 'ALTER TABLE trails DROP record_id'
   )
-  (newer / '0003_change.sql').write_text(f'-- floor: {floor}\n{statement};\n')
+  (newer / f'{following:04d}_change.sql').write_text(f'-- floor: {floor}\n{statement};\n')
   with monkeypatch.context() as patch:
     patch.setattr(postgres, 'SCHEMA_DIRECTORY', newer)
     for _ in range(2):
       with PostgresStore(postgres_database, workers=1):
-        assert _ledger(postgres_database) == [(1, 1), (2, 1), (3, floor)]
-  if floor == 2:
+        assert _ledger(postgres_database) == [
+          *((change.number, change.floor) for change in revisions),
+          (following, floor),
+        ]
+  if backward_compatible:
     with PostgresStore(postgres_database, workers=1) as older:
       assert older.start_trail(start_request())['created']
   else:
-    with pytest.raises(ValueError, match='server schema revision 2.*database revision 3.*floor 3'):
+    with pytest.raises(
+      ValueError,
+      match=rf'server schema revision {latest}.*database revision {following}.*floor {floor}',
+    ):
       PostgresStore(postgres_database, workers=1)
 
 
@@ -215,7 +232,9 @@ def test_existing_empty_schema_ledger_is_revision_zero(postgres_cluster: Postgre
       """)
     with PostgresStore(config, workers=1) as store:
       assert store.start_trail(start_request())['created']
-    assert _ledger(config) == [(1, 1), (2, 1)]
+    assert _ledger(config) == [
+      (change.number, change.floor) for change in read_revisions(postgres.SCHEMA_DIRECTORY)
+    ]
 
 
 def test_bytewise_listing_and_exact_json(postgres_database: dict[str, str], clock: Clock) -> None:
@@ -598,7 +617,8 @@ def test_live_prepared_queries_survive_an_additive_revision(
 ) -> None:
   newer = tmp_path / 'schema'
   copytree(postgres.SCHEMA_DIRECTORY, newer)
-  (newer / '0003_added.sql').write_text("""-- floor: 2
+  latest = read_revisions(newer)[-1].number
+  (newer / f'{latest + 1:04d}_added.sql').write_text(f"""-- floor: {latest}
   ALTER TABLE trails ADD COLUMN spare text;
   ALTER TABLE rows ADD COLUMN spare text;
   """)
@@ -699,7 +719,7 @@ def test_database_refusal_rolls_back_only_the_affected_append_derivation(
   ):
     trail_id = store.start_trail(start_request())['id']
     observer.execute(sql.SQL('ALTER TABLE {} ADD CHECK (step = 0)').format(sql.Identifier(table)))
-    observer.execute(sql.SQL('LISTEN {}').format(sql.Identifier(postgres.REINDEX_CHANNEL)))
+    observer.execute(sql.SQL('LISTEN {}').format(sql.Identifier(reindexer.REINDEX_CHANNEL)))
     assert store.append_records(trail_id, 0, ['first', 'second'])['extent'] == 2
     with closing(observer.notifies(timeout=2, stop_after=1)) as notifications:
       assert next(notifications).payload == trail_id
@@ -928,7 +948,7 @@ def test_decoder_availability_unblocks_the_same_search_build(
     assert not attempts
     monkeypatch.setattr(postgres, 'BUILD_CHUNK_ROWS', 1)
     decoder_present = True
-    assert store._build_chunk(trail_id, 'search', failed['build'], None)
+    assert store._build_chunk(trail_id, 'search', failed['build'], None, None) == (1, False)
     intermediate = store.get_trail(trail_id)['search']
     assert intermediate == {
       'by': failed['by'],
@@ -1047,3 +1067,251 @@ def test_check_detects_corruption_and_missing_steps(postgres_database: dict[str,
       database.execute('DELETE FROM rows WHERE step = 1')
     [damaged] = store.check(trail_id)
     assert not damaged['ok'] and damaged['digest'] != original['digest']
+
+
+def _completed_scans(store: PostgresStore, monkeypatch: pytest.MonkeyPatch) -> Queue[None]:
+  completed: Queue[None] = Queue()
+  scan = store._scan_reindex
+
+  def observe(session: reindexer.ReindexSession) -> None:
+    scan(session)
+    completed.put(None)
+
+  monkeypatch.setattr(store, '_scan_reindex', observe)
+  return completed
+
+
+def test_reindexer_catches_up_both_derivations_newest_first_and_reports_over_v2(
+  postgres_database: dict[str, str],
+  monkeypatch: pytest.MonkeyPatch,
+  capsys: pytest.CaptureFixture[str],
+) -> None:
+  older = Projection(fold_revision=1, messages_revision=1)
+  clock = Clock()
+  newer = Projection(fold_revision=2, messages_revision=2)
+  entered, release = Event(), Event()
+  visited: list[str] = []
+  record = reindexer.ReindexSession.record
+
+  def observe(session: reindexer.ReindexSession, trail_id: str, *, rebuilt: bool) -> None:
+    record(session, trail_id, rebuilt=rebuilt)
+    visited.append(trail_id)
+    if len(visited) == 1:
+      entered.set()
+      assert release.wait(10), 'test did not release the reindexer'
+
+  monkeypatch.setattr(reindexer.ReindexSession, 'record', observe)
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=older.get, clock=clock) as writer,
+    PostgresStore(postgres_database, workers=1, projector_for=newer.get) as store,
+  ):
+    oldest = writer.start_trail(start_request())['id']
+    clock.now += timedelta(seconds=1)
+    newest = writer.start_trail(start_request())['id']
+    for trail_id in (oldest, newest):
+      writer.append_records(trail_id, 0, ['first'])
+    before = store.index_report()
+    assert before['index']['older'] == before['search']['older'] == 2
+    assert before['reindexer'] is None
+    completed = _completed_scans(store, monkeypatch)
+    with (
+      serve_store(store, background_reindex=True) as url,
+      ExitStack() as cleanup,
+      NetworkStore(url, 'read') as reader,
+    ):
+      cleanup.callback(release.set)
+      assert entered.wait(10), 'reindexer did not publish its first trail'
+      monkeypatch.setattr('bro.trails.admin.default_store', lambda: NetworkStore(url, 'read'))
+      assert trails_main(['trails', 'index']) == 0
+      during = json.loads(capsys.readouterr().out)
+      for derivation in ('index', 'search'):
+        assert during[derivation]['current'] == during[derivation]['older'] == 1
+      assert during['reindexer']['trail'] == newest
+      assert during['reindexer']['rebuilt'] == 1
+      assert during['reindexer']['holder'].endswith(f'/pid {getpid()}')
+      assert during['reindexer']['rows_per_second'] > 0
+      with NetworkStore(url, 'admin') as admin, pytest.raises(PermissionDenied):
+        admin.index_report()
+      release.set()
+      completed.get(timeout=10)
+      after = reader.index_report()
+      assert visited == [newest, oldest]
+      assert after['index']['current'] == after['search']['current'] == 2
+      assert after['reindexer'] is not None and after['reindexer']['rebuilt'] == 2
+    assert writer.index_report()['reindexer'] is None
+
+
+@pytest.mark.parametrize('wake', ['socket', 'pending', 'interval'])
+def test_reindexer_finds_appends_with_and_without_notification(
+  postgres_database: dict[str, str],
+  monkeypatch: pytest.MonkeyPatch,
+  wake: Literal['socket', 'pending', 'interval'],
+) -> None:
+  projection = Projection()
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=projection.get) as store,
+    PostgresStore(postgres_database, workers=1, projector_for=lambda _: None) as writer,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    waiting, appended, interval_elapsed = Event(), Event(), Event()
+    wait_for_scan = reindexer._wait_for_scan
+
+    def wait(database, wakeup, deadline):
+      waiting.set()
+      assert appended.wait(10), 'test did not append against the idle reindexer'
+      wait_for_scan(database, wakeup, deadline)
+
+    class ObservedSelector(DefaultSelector):
+      def select(self, timeout=None):
+        waiting.set()
+        return super().select(timeout)
+
+    if wake == 'socket':
+      monkeypatch.setattr(reindexer, 'DefaultSelector', ObservedSelector)
+    else:
+      monkeypatch.setattr(reindexer, '_wait_for_scan', wait)
+    if wake == 'interval':
+      monkeypatch.setattr(
+        reindexer,
+        'monotonic',
+        lambda: reindexer._SCAN_SECONDS if interval_elapsed.is_set() else 0.0,
+      )
+    completed = _completed_scans(store, monkeypatch)
+    with serve_store(store, background_reindex=True), ExitStack() as cleanup:
+      cleanup.callback(appended.set)
+      completed.get(timeout=10)
+      assert waiting.wait(10), 'reindexer did not enter its wait for another scan'
+      if wake == 'interval':
+        monkeypatch.setattr(reindexer, 'REINDEX_CHANNEL', 'unheard_test_append')
+      writer.append_records(trail_id, 0, ['record left behind'])
+      if wake != 'socket':
+        assert store.index_report()['index']['behind'] == 1
+        interval_elapsed.set()
+        appended.set()
+      completed.get(timeout=10)
+      after = store.index_report()
+      assert after['index']['current'] == after['search']['current'] == 1
+
+
+def test_reindexer_skips_active_failure_until_revisions_change(
+  postgres_database: dict[str, str],
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  projection = Projection(failing=True)
+  fold = projection.fold
+  attempts: list[str] = []
+
+  def observe(state: Fold, step: int, record: str):
+    attempts.append(record)
+    return fold(state, step, record)
+
+  monkeypatch.setattr(projection, 'fold', observe)
+  with (
+    PostgresStore(postgres_database, workers=1, projector_for=projection.get) as store,
+    PostgresStore(postgres_database, workers=1, projector_for=lambda _: None) as writer,
+  ):
+    trail_id = store.start_trail(start_request())['id']
+    writer.append_records(trail_id, 0, ['first'])
+    completed = _completed_scans(store, monkeypatch)
+    with serve_store(store, background_reindex=True):
+      completed.get(timeout=10)
+      failed = store.index_report()
+      assert failed['index']['failed'] == 1 and failed['search']['current'] == 1
+      assert attempts == ['first']
+      writer.append_records(trail_id, 1, ['second'])
+      completed.get(timeout=10)
+      assert store.index_report()['index']['failed'] == 1
+      assert attempts == ['first']
+      projection.fold_revision += 1
+      projection.failing = False
+      writer.append_records(trail_id, 2, ['third'])
+      completed.get(timeout=10)
+      report = store.index_report()
+      assert report['index']['current'] == report['search']['current'] == 1
+      assert report['index']['failed'] == 0
+      assert attempts == ['first', 'first', 'second', 'third']
+
+
+def _reindexer_contender(config, events, retry, stop) -> None:
+  acquire = reindexer._acquire
+  reindexer._RETRY_SECONDS = 0.0
+
+  def observe(database):
+    acquired = acquire(database)
+    if not acquired:
+      events.send(('waiting', database.info.backend_pid))
+      assert retry.wait(10), 'test did not release the contender to retry'
+    return acquired
+
+  def scan(session):
+    scan_store(session)
+    events.send(('scanned', session.database.info.backend_pid))
+
+  reindexer._acquire = observe
+  projection = Projection()
+  with PostgresStore(config, workers=1, projector_for=projection.get) as store:
+    scan_store = store._scan_reindex
+    store._scan_reindex = scan
+    with serve_store(store, background_reindex=True):
+      assert stop.wait(20), 'test did not stop the contender'
+
+
+def test_another_server_process_takes_over_without_waiting_on_a_snapshot(
+  postgres_database: dict[str, str],
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  context = get_context('spawn')
+  events, outgoing = context.Pipe(duplex=False)
+  retry, stop = context.Event(), context.Event()
+  contender = context.Process(
+    target=_reindexer_contender, args=(postgres_database, outgoing, retry, stop)
+  )
+  projection = Projection()
+
+  def join() -> None:
+    retry.set()
+    stop.set()
+    contender.join(10)
+    if contender.is_alive():
+      contender.kill()
+      contender.join()
+      pytest.fail('reindexer contender did not stop')
+
+  with events, outgoing, ExitStack() as cleanup:
+    with PostgresStore(postgres_database, workers=1, projector_for=projection.get) as holder:
+      completed = _completed_scans(holder, monkeypatch)
+      with serve_store(holder, background_reindex=True):
+        completed.get(timeout=10)
+        contender.start()
+        cleanup.callback(join)
+        assert events.poll(10), 'second server did not return from trying the lock'
+        state, backend_pid = events.recv()
+        assert state == 'waiting'
+        with psycopg.connect(make_conninfo(**postgres_database)) as database:
+          assert database.execute(
+            'SELECT state, backend_xmin FROM pg_stat_activity WHERE pid = %s', (backend_pid,)
+          ).fetchone() == ('idle', None)
+    retry.set()
+    assert events.poll(10), 'second server did not start reindexing'
+    assert events.recv() == ('scanned', backend_pid)
+    with PostgresStore(postgres_database, workers=1) as observer:
+      progress = observer.index_report()['reindexer']
+      assert progress is not None and progress['holder'].endswith(f'/pid {contender.pid}')
+  assert contender.exitcode == 0
+
+
+def test_index_report_counts_retained_search_entries_as_older_until_replaced(
+  postgres_database: dict[str, str],
+  projection: Projection,
+) -> None:
+  with PostgresStore(postgres_database, workers=1, projector_for=projection.get) as store:
+    trail_id = store.start_trail(start_request())['id']
+    store.append_records(trail_id, 0, ['first', 'second'])
+    projection.messages_revision += 1
+    build = store._prepare_build(trail_id, 'search', force=False, deadline=None, connection=None)
+    assert build is not None
+    report = store.index_report()
+    assert report['index']['current'] == 1
+    assert report['search']['older'] == 1 and report['search']['rows_behind'] == 0
+    assert store._build_chunk(trail_id, 'search', build, None, None) == (2, True)
+    assert store.index_report()['search']['current'] == 1

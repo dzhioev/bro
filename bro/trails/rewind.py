@@ -138,7 +138,14 @@ def _command_show(client: TrailsStore, args: dict[str, Any]) -> int:
         current, extent=current['extent'], tail_from=cursor
       ),
     )
-  _emit_document(_retained_document(records, configuration), args, configuration)
+  renderer = RetainedRenderer(target=sys.stdout)
+  try:
+    with DisplaySession(configuration, renderer) as session:
+      session.consume(records)
+  except Exception:
+    _emit_document(renderer.document(configuration.routes.metadata), args, configuration)
+    raise
+  _emit_document(renderer.document(), args, configuration)
   return 0
 
 

@@ -3,7 +3,7 @@
 import importlib.metadata
 import json
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property, wraps
 from typing import Any, Literal, NoReturn, NotRequired, TypedDict, cast, get_args
@@ -17,6 +17,7 @@ from bro.trails.model import (
   FoldIndex,
   Record,
   RowEntry,
+  Stamp,
   StoredRow,
   canonical_json_bytes,
   is_record_format,
@@ -137,6 +138,9 @@ class ProjectorRegistry:
       raise ValueError(f'no installed trail projector named {name!r}')
     return self._load(name)
 
+  def projectors(self) -> Iterator[Projector]:
+    return (self._load(name) for name in self._entries)
+
   def get(self, record: Record) -> Projector | None:
     name = record['format']
     if name not in self._entries:
@@ -160,7 +164,7 @@ def fold_summary(index: FoldIndex) -> Fold:
   return cast(Fold, {name: value for name, value in index.items() if name in Fold.__annotations__})
 
 
-def index_state(index: FoldIndex | None, extent: int, projector: Projector | None) -> IndexState:
+def index_state(index: Stamp | None, extent: int, projector: Projector | None) -> IndexState:
   if index is None:
     return 'absent'
   if projector is None:

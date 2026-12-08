@@ -22,8 +22,12 @@ from bro.trails.derivations import (
   BUILD_CHUNK_BYTES,
   BUILD_CHUNK_ROWS,
   Derivation,
+  IndexReport,
   ProjectionError,
+  count_coverage,
   derivation_state,
+  empty_report,
+  register_revisions,
 )
 from bro.trails.directory import Boundary, StoreDirectory
 from bro.trails.model import (
@@ -726,6 +730,22 @@ class LocalStore(TrailsStore):
       with TemporaryDirectory(dir=self._layout.staging) as staging:
         path.rename(Path(staging) / 'deleted')
       return {'trail_id': trail_id, 'extent': header['extent']}
+
+  def index_report(self) -> IndexReport:
+    report = empty_report()
+    for state in self._headers(derived=True):
+      projector = self._projector_for(state.header['record'])
+      if projector is not None:
+        register_revisions(report, projector)
+      for derivation in _DERIVATIONS:
+        counts = report['index'] if derivation == 'index' else report['search']
+        count_coverage(
+          counts,
+          state.status(derivation, projector),
+          state.stamp(derivation),
+          state.header['extent'],
+        )
+    return report
 
   def reindex(self, trail_id: str) -> Reindexed:
     for derivation in _DERIVATIONS:

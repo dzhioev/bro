@@ -42,6 +42,7 @@ but never overwrites a newer index or retries an active build failure.
 The local and PostgreSQL stores also keep search entries derived from projected messages.
 The header's `search` stamp tracks their revision and coverage separately from `index`.
 Both stamps carry a build identifier and, for a failed build, the step and error.
+`rewind show` reports both stamps against the reader's installed revisions, including the step and error of any failure.
 Messages are projected directly from records and do not need an index.
 Each record holding a decoded model response yields an `llm_call` message, with `response_id` when recorded, but without usage.
 `service_tier` on a message or credited call names a response-level tier;
@@ -151,12 +152,23 @@ Token permissions are independent:
 
 | Permission | Allows |
 |---|---|
-| `read` | List trails and fetch headers, rows, messages and tool lists. |
+| `read` | List trails, fetch headers, rows, messages and tool lists, and read index coverage. |
 | `write` | Start trails, append records, report ends and keep trails alive. |
 | `admin` | Import trails, delete them, rebuild indexes and check integrity. |
 
 Grant a token only the permissions its holder needs.
 A recorder can use a write-only token; an operator who exports as well as administers needs both `read` and `admin`.
+
+### Background reindexing
+
+One PostgreSQL-backed server at a time brings both derivations up to date, newest trails first.
+It checks for work at startup, after an append leaves a derivation behind, and at least every five minutes so lost notifications do not strand work.
+It leaves newer stamps untouched and skips builds with active failures until their revisions change, a missing decoder becomes available, or `trails reindex` forces a rebuild.
+
+`trails index` prints JSON with the store's installed revisions and separate coverage counts for the index and search entries.
+The counts include failures and the rows not covered by behind or absent stamps.
+On PostgreSQL it also reports the active reindexer's holder, last processed trail, count of rebuilt trails and average rows per second;
+without an active reindexer that field is `null`.
 
 ### Running your own PostgreSQL store
 
@@ -249,11 +261,12 @@ Live trails have no upper bound on their lifetime.
 | `trails export [--jobs N] -o DIR ID…` | Write the selected trails and their fork ancestors to an empty store directory, without derived indexes. Use `--all` instead of ids to export the whole store. |
 | `trails import [--jobs N] [--replace] DIR` | Import a store directory into the service, in fork order. The destination computes its own indexes. |
 | `trails delete ID…` | Delete the selected trails. A trail with remaining forks cannot be deleted. |
+| `trails index` | Report index and search coverage and background reindexer progress as JSON. |
 | `trails reindex [ID…]` | Rebuild each selected trail's index and search entries from the start, or omit IDs for the whole store. Prints one JSON outcome per trail and exits 1 unless both derivations of every trail ended current. |
 | `trails check [--against DIR] [ID…]` | Check steps, extents and record digests. With `--against`, also compare each trail's extent and aggregate digest with the directory; when no ids are given, require matching inventories. |
 
-Export uses the read permission on a service, while import, delete, reindex and check use administer permission.
-Export and delete also work directly on a local store.
+Export and `trails index` use the read permission on a service, while import, delete, reindex and check use administer permission.
+Export, delete and `trails index` also work directly on a local store.
 Import, reindex and check require a service credential.
 A service export fetches each trail's header and rows separately:
 a delete followed by a re-import under the same id can mix lifetimes during the export.

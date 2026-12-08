@@ -349,3 +349,48 @@ def test_pager_is_only_used_for_a_finite_retained_tty_document(monkeypatch):
 
   assert paged == ['finite']
   assert target.getvalue() == 'follow'
+
+
+@pytest.mark.parametrize('can_project', [True, False], ids=['readable', 'broken'])
+@pytest.mark.parametrize('follow', [False, True], ids=['finite', 'follow'])
+def test_show_names_both_stamp_states_and_the_failed_step(
+  tmp_path,
+  open_reader,
+  capsys,
+  can_project,
+  follow,
+):
+  fail_search = True
+
+  def broken_messages(step: int, record: str):
+    raise ValueError('cannot derive search text')
+
+  def projector_for(record: Record):
+    projector = registry.get(record)
+    if projector is not None and fail_search:
+      return replace(projector, messages=broken_messages)
+    return projector
+
+  backing = LocalStore(tmp_path / 'backing', projector_for=projector_for)
+  trail = _write(backing, _native('still readable'))
+  backing.reindex(trail)
+  backing.end_trail(trail, 'ok')
+  fail_search = not can_project
+  client = open_reader(backing)
+  argv = ['rewind', 'show', trail] + (['--follow'] if follow else [])
+
+  assert run_cli('bro.trails.rewind', argv) == (0 if can_project else 1)
+  shown, diagnostic = capsys.readouterr()
+  fields = dict(
+    line.split(maxsplit=1)
+    for line in shown.splitlines()
+    if line.split()[:1] in (['index'], ['search'])
+  )
+  assert fields['index'].startswith('current')
+  assert fields['search'].startswith('behind')
+  assert 'failed at step 0: cannot derive search text' in fields['search']
+  assert ('still readable' in shown) == can_project
+  if not can_project:
+    assert (
+      'HTTP 500' if isinstance(client, NetworkStore) else 'malformed recorded trail'
+    ) in diagnostic

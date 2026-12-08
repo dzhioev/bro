@@ -117,6 +117,11 @@ def _report_corruption(results: Iterable[Checked], *, source: str) -> bool:
   return ok
 
 
+def _command_index(client: TrailsStore) -> int:
+  print(json.dumps(client.index_report(), ensure_ascii=False))
+  return 0
+
+
 def _command_reindex(client: NetworkStore, *, trail_ids: list[str]) -> int:
   ids = dict.fromkeys(trail_ids) if trail_ids else (item['trail_id'] for item in client.check())
   ok = True
@@ -273,6 +278,9 @@ def main(argv: list[str]) -> Optional[int]:
   check_parser.set_handler(
     lambda **args: _dispatch_service(lambda client: _command_check(client, **args))
   )
+
+  index_parser = subparsers.add_parser('index', help='report index and search coverage')
+  index_parser.set_handler(lambda: _dispatch(_command_index, open_store=default_store))
 
   reindex_parser = subparsers.add_parser('reindex', help='rebuild the index and search entries')
   reindex_parser.add_argument('trail_ids', nargs='*', help='trail ids to reindex; default: all')

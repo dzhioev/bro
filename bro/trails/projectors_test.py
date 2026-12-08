@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from bro.trails.model import Record, RowEntry, StoredRow, record_sha256
+from bro.trails.model import Record, RowEntry, Stamp, StoredRow, record_sha256
 from bro.trails.projectors import (
   Projector,
   ProjectorRegistry,
@@ -146,5 +146,6 @@ def test_index_state_depends_on_revision_version_and_extent():
   assert index_state(index, 1, _PROJECTOR) == 'behind'
   assert index_state(index, 0, replace(_PROJECTOR, fold_revision=2)) == 'older'
   assert index_state(index, 0, None) == 'newer'
-  assert index_state({**index, 'by': 'example@10'}, 0, _PROJECTOR) == 'newer'
+  newer: Stamp = {'by': replace(_PROJECTOR, fold_revision=10).by, 'through': index['through']}
+  assert index_state(newer, 0, _PROJECTOR) == 'newer'
   assert index_state(index, 0, replace(_PROJECTOR, messages_revision=2)) == 'current'

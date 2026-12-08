@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 
 from bro.base.retry import RetryPolicy, retry
 from bro.trails import wire
+from bro.trails.derivations import IndexReport
 from bro.trails.importing import require_digest
 from bro.trails.model import (
   Header,
@@ -201,6 +202,9 @@ class NetworkStore(TrailsStore):
 
   def delete_trail(self, trail_id: str) -> TrailExtent:
     return self._long('DELETE', _trail_path(trail_id, admin=True))
+
+  def index_report(self) -> IndexReport:
+    return self._request('GET', '/index', retries=_READ_RETRIES)
 
   def reindex(self, trail_id: str) -> Reindexed:
     return self._long('POST', _trail_path(trail_id, admin=True) + '/rebuild')
