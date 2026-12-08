@@ -26,7 +26,7 @@ def _load_base_prompts() -> str:
   return '\n\n'.join(parts)
 
 
-def session_append_prompt(hold: str, bro_name: str) -> str:
+def session_append_prompt(hold: str, bro_name: str, *, interactive: bool) -> str:
   """--append-system-prompt text for a ride-session.
 
   base prompts plus the session bro's own persona prompts and spell
@@ -61,6 +61,7 @@ def session_append_prompt(hold: str, bro_name: str) -> str:
   fragment = prompts.session_fragment(
     hold,
     harness=CLAUDE,
+    interactive=interactive,
     creds=credentials.known_names(),
     talk=summon.talk(),
   )

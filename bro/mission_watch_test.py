@@ -897,7 +897,7 @@ async def test_operator_overrides_deliver_the_contract_once_without_hiding_worke
 
   monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
   publish(monkeypatch)
-  save_deferred_contract(harness=get_harness('bro'), hold='unattended')
+  save_deferred_contract(harness=get_harness('bro'), hold='unattended', interactive=False)
   overrides = [
     {
       'seq': sequence,

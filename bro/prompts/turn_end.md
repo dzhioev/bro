@@ -1,4 +1,9 @@
-# One-shot turn end
+{{iff #interactive = #true}}# Interactive turn end
+
+When nothing else remains, end the turn.
+The session stays open:
+watch notifications and background-work updates can start another turn, as can a new message if a user is present.
+{{else}}# One-shot turn end
 
 Whenever nothing else remains, end the turn:
 the run idles until work completes or new traffic wakes it.
@@ -18,3 +23,4 @@ Start work that may outlast a short wait in the background and end the turn;
 its exit wakes you.
 Background work that prints nothing for a while wakes you with a line naming it, and again after longer silences.
 Read its output, stop it, or end the turn again to keep waiting.
+{{end}}

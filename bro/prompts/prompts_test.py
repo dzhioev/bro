@@ -111,13 +111,13 @@ class TestSessionFragment:
     monkeypatch.delenv(SUMMONED_ENV, raising=False)
     publish(monkeypatch)
     monkeypatch.delenv(PARTY_MEMBER_ENV, raising=False)
-    assert session_fragment('attended', harness=get_harness('claude')) == hold_fragment(
-      'attended', harness=get_harness('claude')
-    )
+    assert session_fragment(
+      'attended', harness=get_harness('claude'), interactive=False
+    ) == hold_fragment('attended', harness=get_harness('claude'))
 
   def test_a_party_member_is_told_the_tree_is_shared(self, monkeypatch):
     monkeypatch.setenv(PARTY_MEMBER_ENV, 'broker-CH')
-    fragment = session_fragment('unattended', harness=get_harness('bro'))
+    fragment = session_fragment('unattended', harness=get_harness('bro'), interactive=False)
     assert fragment.startswith('# Party member')
     assert 'shares the summoner’s working tree' in fragment
 
@@ -125,7 +125,7 @@ class TestSessionFragment:
   def test_a_summoning_run_uses_the_runtime_owned_watch(self, monkeypatch, harness):
     monkeypatch.delenv(SUMMONED_ENV, raising=False)
     publish(monkeypatch, targets=('reviewer',))
-    fragment = session_fragment('attended', harness=get_harness(harness))
+    fragment = session_fragment('attended', harness=get_harness(harness), interactive=False)
     assert fragment.startswith('# Summoning session')
     assert 'session keeps a session watch' in fragment
     assert 'end the turn' in fragment
@@ -136,7 +136,9 @@ class TestSessionFragment:
   @pytest.mark.parametrize('harness', ['bro', 'claude'])
   def test_a_summoned_run_has_one_turn_end_contract(self, monkeypatch, harness):
     monkeypatch.setenv(SUMMONED_ENV, '1')
-    fragment = session_fragment('unattended', harness=get_harness(harness), talk=('worker.say',))
+    fragment = session_fragment(
+      'unattended', harness=get_harness(harness), interactive=False, talk=('worker.say',)
+    )
     assert fragment.count('# One-shot turn end') == 1
     assert 'watch-next' not in fragment
 
@@ -144,21 +146,29 @@ class TestSessionFragment:
     monkeypatch.setenv(SUMMONED_ENV, '1')
     monkeypatch.setenv(BROKER_TALK, 'worker.say')
     publish(monkeypatch, targets=('reviewer',))
-    fragment = session_fragment('attended', harness=get_harness('claude'), talk=('worker.say',))
+    fragment = session_fragment(
+      'attended', harness=get_harness('claude'), interactive=True, talk=('worker.say',)
+    )
     assert fragment.index('# Summoning session') < fragment.index('# Summoned session')
-    assert fragment.count('# One-shot turn end') == 1
+    assert fragment.count('# Interactive turn end') == 1
+    assert '# One-shot turn end' not in fragment
+    assert 'ends the run' not in fragment
 
   def test_a_summoned_run_carries_the_delivery_contract_at_every_hold(self, monkeypatch):
     monkeypatch.setenv(SUMMONED_ENV, '1')
     for hold in ('unattended', 'detached', 'attended', 'guided'):
-      fragment = session_fragment(hold, harness=get_harness('claude'), talk=('worker.say',))
+      fragment = session_fragment(
+        hold, harness=get_harness('claude'), interactive=False, talk=('worker.say',)
+      )
       assert fragment.startswith('# Summoned session')
       assert '{{' not in fragment
 
   def test_the_hold_fragment_stays_the_suffix(self, monkeypatch):
     # the resumed-hold swap in `harnesses/native/harness/bro/native/fork.py` replaces it there
     monkeypatch.setenv(SUMMONED_ENV, '1')
-    fragment = session_fragment('guided', harness=get_harness('claude'), talk=('worker.say',))
+    fragment = session_fragment(
+      'guided', harness=get_harness('claude'), interactive=True, talk=('worker.say',)
+    )
     assert fragment.endswith(hold_fragment('guided', harness=get_harness('claude')))
 
   @pytest.mark.parametrize('harness', ['bro', 'claude'])
@@ -167,7 +177,7 @@ class TestSessionFragment:
   ):
     monkeypatch.setenv(SUMMONED_ENV, '1')
     fragment = session_fragment(
-      'attended', harness=get_harness(harness), talk=('owner.say', 'worker.say')
+      'attended', harness=get_harness(harness), interactive=False, talk=('owner.say', 'worker.say')
     )
     assert 'session keeps a session watch' in fragment
     assert 'arrive as notifications' in fragment
@@ -176,7 +186,10 @@ class TestSessionFragment:
   def test_a_questioning_child_asks_once_and_waits_on_the_session_watch(self, monkeypatch, harness):
     monkeypatch.setenv(SUMMONED_ENV, '1')
     fragment = session_fragment(
-      'unattended', harness=get_harness(harness), talk=('worker.say', 'worker.question')
+      'unattended',
+      harness=get_harness(harness),
+      interactive=False,
+      talk=('worker.say', 'worker.question'),
     )
     assert 'call `bro::quest_ask` on `self`' in fragment
     assert 'reply arrives through the session watch' in fragment
@@ -184,13 +197,15 @@ class TestSessionFragment:
 
   def test_a_silent_child_is_told_to_raise_instead_of_asking(self, monkeypatch):
     monkeypatch.setenv(SUMMONED_ENV, '1')
-    fragment = session_fragment('unattended', harness=get_harness('bro'), talk=())
+    fragment = session_fragment(
+      'unattended', harness=get_harness('bro'), interactive=False, talk=()
+    )
     assert 'quest does not permit' in fragment
 
   def test_a_summoned_contract_requires_the_talk_fact(self, monkeypatch):
     monkeypatch.setenv(SUMMONED_ENV, '1')
     with pytest.raises(ValueError, match='unknown variable #talk'):
-      session_fragment('attended', harness=get_harness('claude'))
+      session_fragment('attended', harness=get_harness('claude'), interactive=False)
 
 
 def test_the_session_texts_cast_no_spell(monkeypatch):
@@ -207,14 +222,17 @@ def test_the_session_texts_cast_no_spell(monkeypatch):
       monkeypatch.delenv(SUMMONED_ENV, raising=False)
     for harness in ('claude', 'bro'):
       for talk in talks:
-        fragment = session_fragment('unattended', harness=get_harness(harness), talk=talk)
+        fragment = session_fragment(
+          'unattended', harness=get_harness(harness), interactive=False, talk=talk
+        )
         assert '[[' not in fragment, (summoning, summoned, harness, talk)
 
 
 @pytest.mark.parametrize('harness', ['bro', 'claude'])
 @pytest.mark.parametrize('summoned', [False, True])
+@pytest.mark.parametrize('interactive', [False, True])
 def test_deferred_contract_renders_at_start_and_is_consumed_once(
-  monkeypatch, tmp_path, harness, summoned
+  monkeypatch, tmp_path, harness, summoned, interactive
 ):
   from bro.monitor import SESSION_DIR_ENV
   from bro.prompts import save_deferred_contract, take_deferred_contract
@@ -225,12 +243,13 @@ def test_deferred_contract_renders_at_start_and_is_consumed_once(
     monkeypatch.setenv(SUMMONED_ENV, '1')
   else:
     monkeypatch.delenv(SUMMONED_ENV, raising=False)
-  save_deferred_contract(harness=get_harness(harness), hold='unattended')
+  save_deferred_contract(harness=get_harness(harness), hold='attended', interactive=interactive)
   publish(monkeypatch, targets=('bro',))
   contract = take_deferred_contract()
   assert contract is not None and '# Summoning session' in contract
   assert 'bro::quest_watch' not in contract
-  assert ('# One-shot turn end' in contract) is not summoned
+  assert ('# One-shot turn end' in contract) is (not summoned and not interactive)
+  assert ('# Interactive turn end' in contract) is (not summoned and interactive)
   assert '{{' not in contract
   assert take_deferred_contract() is None
 
@@ -241,6 +260,8 @@ def test_initial_summoner_names_the_mounted_watch_tool_and_saves_no_contract(mon
 
   monkeypatch.setenv(SESSION_DIR_ENV, str(tmp_path))
   publish(monkeypatch, targets=('bro',))
-  save_deferred_contract(harness=get_harness('bro'), hold='unattended')
+  save_deferred_contract(harness=get_harness('bro'), hold='unattended', interactive=False)
   assert take_deferred_contract() is None
-  assert 'bro::quest_watch' in session_fragment('unattended', harness=get_harness('bro'))
+  assert 'bro::quest_watch' in session_fragment(
+    'unattended', harness=get_harness('bro'), interactive=False
+  )

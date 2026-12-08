@@ -169,15 +169,19 @@ def test_new_log_must_be_beside_the_origin(tmp_path):
 
 
 @pytest.mark.parametrize(
-  'change', ['persona', 'hold', 'summoned', 'no-longer-summoned', 'summoner']
+  'change', ['persona', 'hold', 'summoned', 'no-longer-summoned', 'summoner', 'interactive']
 )
 def test_prompt_rule_compares_the_session_part(tmp_path, monkeypatch, change):
   bro = create_bro('bro')
+  if change == 'interactive':
+    monkeypatch.setattr('bro.summon.effective_may_summon', lambda: ('bro',))
   with monkeypatch.context() as initial:
     if change == 'no-longer-summoned':
       initial.setenv('RIDE_SUMMONED', '1')
       initial.setattr('bro.summon.talk', lambda: ())
-    original, offset = bro.system_prompt_parts_for(hold='guided', harness=BRO)
+    original, offset = bro.system_prompt_parts_for(
+      hold='guided', harness=BRO, interactive=change != 'interactive'
+    )
   recorded = 'recorded persona\n\n' + original[offset:]
   writer = log(tmp_path / 'root.jsonl', prompt=recorded, session_at=len('recorded persona\n\n'))
   writer.step('user_input', 'hello')
@@ -196,9 +200,16 @@ def test_prompt_rule_compares_the_session_part(tmp_path, monkeypatch, change):
     assert used.prompt == recorded
   else:
     assert used.prompt != recorded
-    assert used.prompt == create_bro('bro').system_prompt_for(hold=hold, harness=BRO)
-  expected, expected_offset = create_bro('bro').system_prompt_parts_for(hold=hold, harness=BRO)
+    assert used.prompt == create_bro('bro').system_prompt_for(
+      hold=hold, harness=BRO, interactive=True
+    )
+  expected, expected_offset = create_bro('bro').system_prompt_parts_for(
+    hold=hold, harness=BRO, interactive=True
+  )
   assert used.prompt[used.session_at :] == expected[expected_offset:]
+  if change == 'interactive':
+    assert '# Interactive turn end' in used.prompt
+    assert '# One-shot turn end' not in used.prompt
   runner.end()
 
 

@@ -227,7 +227,9 @@ class Runner:
     self._tracker = tracker if tracker is not None else self._make_tracker()
     llm = self._create_llm(hold=hold)
     self._conversation = llm
-    system_prompt, session_at = self.bro.system_prompt_parts_for(hold=hold, harness=BRO)
+    system_prompt, session_at = self.bro.system_prompt_parts_for(
+      hold=hold, harness=BRO, interactive=interactive
+    )
     self._tracker.start(
       bro=self.bro.name,
       recipe=self.recipe.dump(),

@@ -3,7 +3,6 @@ import shlex
 import subprocess
 from pathlib import Path
 from typing import ClassVar
-from unittest.mock import patch
 
 import pytest
 
@@ -59,8 +58,7 @@ def _ride_session_launch(spec, **kwargs) -> ride_claude_argv.ClaudeLaunch:
   kwargs.setdefault('plugin_dir', None)
   kwargs.setdefault('launch_facts', FACTS)
   kwargs.setdefault('earlier_launches', 0)
-  with patch('bro.claude.claude_argv.session_append_prompt', return_value='append text'):
-    return ride_claude_argv.build_claude_launch(spec, **kwargs)
+  return ride_claude_argv.build_claude_launch(spec, **kwargs)
 
 
 def _settings(argv: list[str]) -> dict:
@@ -94,7 +92,16 @@ class TestRideSessionLaunch:
     assert '--effort' not in argv
     assert '--bare' not in argv and '--resume' not in argv
     assert argv[argv.index('--disallowed-tools') + 1] == 'mcp__claude_ai_*'
-    assert argv[argv.index('--append-system-prompt') + 1] == 'append text'
+    assert '--append-system-prompt' in argv
+
+  @pytest.mark.parametrize('solo', [False, True])
+  def test_turn_end_text_follows_the_launch_mode_not_the_hold(self, monkeypatch, solo):
+    publish(monkeypatch, targets=('reviewer',))
+    argv = _ride_session_launch(_spec(solo=solo, hold='attended', prompt='go')).argv
+    prompt = argv[argv.index('--append-system-prompt') + 1]
+
+    assert ('# Interactive turn end' in prompt) is not solo
+    assert ('# One-shot turn end' in prompt) is solo
 
   def test_tools_carry_the_allowlist_the_personas_reach_maps_to(self):
     from bro.registry import create_bro

@@ -157,7 +157,7 @@ def _recorded_messages(
     '--mcp-config',
     json.dumps(mcp_config, separators=(',', ':')),
     '--append-system-prompt',
-    session_append_prompt('unattended', 'bro'),
+    session_append_prompt('unattended', 'bro', interactive=False),
     *STREAM_JSON_ARGS,
   ]
   with watched_session(root / 'session') as (watch_store, waiters):
@@ -274,7 +274,7 @@ def test_claude_trail_records_every_model_input_channel(
       for item in _objects(content)
     )
   )
-  appended_prompt = session_append_prompt('unattended', 'bro')
+  appended_prompt = session_append_prompt('unattended', 'bro', interactive=False)
   assert _contains(snapshot, appended_prompt)
   system_prompts = [item['systemPrompt'] for item in _objects(snapshot) if 'systemPrompt' in item]
   assert any(

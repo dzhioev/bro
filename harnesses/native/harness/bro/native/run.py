@@ -69,7 +69,7 @@ def main(argv: list[str]) -> Optional[int]:
     '--system-prompt',
     choices=HOLDS,
     metavar='HOLD',
-    help=f'also include the full system prompt the bro runs under HOLD ({", ".join(HOLDS)})',
+    help=f'also include the one-shot system prompt under HOLD ({", ".join(HOLDS)})',
   )
   show_parser.set_handler(_command_show)
 

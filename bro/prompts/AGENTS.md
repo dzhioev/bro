@@ -105,9 +105,10 @@ Its `#talk` branches admit only the quest's live moves:
 a speaking summoner reaches the child through the runtime-owned session watch.
 `worker.say` enables progress, `worker.question` asks once and receives the reply through the watch, and a child without that right raises instead of asking.
 
-### One-shot turn-end contract
+### Turn-end contract
 
-`turn_end.md` is the one shared end-of-turn contract appended when either the summoner or summoned contract applies.
+`turn_end.md` renders when either the summoner or summoned contract applies.
+Its `#interactive` fact comes from the launch mode, independently of the hold, including when the contract is saved for a later target grant.
 
 ### Hold text
 
