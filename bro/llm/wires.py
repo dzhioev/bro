@@ -137,7 +137,7 @@ def load_client(name: str) -> type[Wire]:
   return client
 
 
-def open(recipe: Recipe, secrets: dict) -> Wire:
+def open(recipe: Recipe, secrets: dict | None) -> Wire:
   from bro.llm.providers import require_admitted
 
   require_admitted(recipe)

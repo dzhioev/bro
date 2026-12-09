@@ -245,6 +245,7 @@ PYTEST_FILES = [
   'local/bro/local/tool_files_test.py',
   'bro/run_lifecycle_test.py',
   'harnesses/native/harness/bro/native/fork_test.py',
+  'harnesses/native/harness/bro/native/restoring_test.py',
   'harnesses/native/harness/bro/native/llm_test.py',
   'harnesses/native/harness/bro/native/loop_test.py',
   'harnesses/native/harness/bro/native/wire_test.py',

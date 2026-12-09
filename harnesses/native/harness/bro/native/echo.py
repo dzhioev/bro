@@ -1,9 +1,12 @@
 """The diagnostic echo protocol and its client."""
 
+from collections.abc import Iterator
+
 from bro.llm.llm import Recipe, UnsupportedContent
 from bro.llm.mcp import Tool
 from bro.llm.records import Chaining, DecodedCall, Message
 from bro.llm.wire import (
+  HistoryStep,
   Input,
   Leg,
   Notification,
@@ -33,7 +36,7 @@ class Echo(Wire):
   CHAINING = CHAINING
   OWNED = frozenset({'model', 'input', 'tools'})
 
-  def __init__(self, recipe: Recipe, secrets: dict):
+  def __init__(self, recipe: Recipe, secrets: dict | None):
     self.recipe = recipe
     self.history: list[dict] = []
 
@@ -68,10 +71,14 @@ class Echo(Wire):
     text = '\n'.join(part.text for part in item.content if isinstance(part, Text))
     return {'role': 'user', 'text': text}
 
+  def _replay(self, step: HistoryStep) -> Iterator[dict]:
+    if step.kind in {'user_input', 'notification'}:
+      yield self._encode(UserMessage((Text(step.body),)))
+    elif step.kind == 'llm_call' and 'stopped' not in step.extras:
+      yield {'role': 'assistant', 'text': step.body['response']['text']}
+
   def restore(self, prefix: Prefix) -> None:
-    self.history = [self._encode(SystemPrompt(prefix.system_prompt))]
-    for step in prefix.steps:
-      if step.kind in {'user_input', 'notification'}:
-        self.history.append(self._encode(UserMessage((Text(step.body),))))
-      elif step.kind == 'llm_call' and 'stopped' not in step.extras:
-        self.history.append({'role': 'assistant', 'text': step.body['response']['text']})
+    self.history = [
+      self._encode(SystemPrompt(prefix.system_prompt)),
+      *prefix.replay_items(self._replay),
+    ]

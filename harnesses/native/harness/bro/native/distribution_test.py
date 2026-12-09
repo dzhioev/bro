@@ -45,6 +45,7 @@ _NATIVE_DOMAIN = {
   'bro/native/loop.py',
   'bro/native/recorder.py',
   'bro/native/references.py',
+  'bro/native/restoring.py',
   'bro/native/run.py',
   'bro/native/run_log.py',
   'bro/native/runner.py',

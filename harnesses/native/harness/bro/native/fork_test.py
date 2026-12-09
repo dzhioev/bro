@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -142,6 +143,53 @@ async def test_a_notice_leads_the_first_exchange_without_starting_a_turn(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_one_shot_fork_replays_history_and_records_its_notice(tmp_path, monkeypatch):
+  from bro.native.wire_fixtures_test_helper import capture_requests
+
+  monkeypatch.setattr('bro.summon.effective_may_summon', lambda: ('bro',))
+  writer = log(tmp_path / 'root.jsonl', hold='unattended')
+  writer.step('user_input', 'earlier')
+  call(writer, text='earlier answer')
+  sent: list[dict] = []
+  capture_requests(monkeypatch, sent)
+
+  runner = fork(writer.path, surface='ask', notice='[notice: resumed]', interactive=False)
+  assert runner.run_log is None
+  assert await runner.run('again', surface='ask') == 'again'
+  assert [item['text'] for item in sent[0]['input'][1:]] == [
+    'earlier',
+    'earlier answer',
+    '[notice: resumed]',
+    'again',
+  ]
+  assert runner.run_log is not None
+  continued = read(runner.run_log)
+  assert continued.opened['interactive'] is False
+  assert '# Interactive turn end' in read(writer.path).prompt
+  assert '# One-shot turn end' in continued.prompt
+  assert [(step.kind, step.body) for step in continued.steps[1:3]] == [
+    ('notification', '[notice: resumed]'),
+    ('user_input', 'again'),
+  ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_one_shot_fork_keeps_its_history_on_retry(tmp_path):
+  from bro.native.runner import ForkStartError
+
+  writer = log(tmp_path / 'root.jsonl')
+  writer.step('user_input', 'earlier')
+  bound = writer.step('llm_call', {'request': {'tools': []}, 'response': {}}, wire='echo')
+  runner = fork(writer.path, bound, surface='ask', interactive=False)
+
+  for message in ('first attempt', 'retry'):
+    with pytest.raises(ForkStartError, match=f"step {bound}: 'text'"):
+      await runner.run(message, surface='ask')
+    assert runner.run_log is None
+  assert list(tmp_path.glob('*.jsonl')) == [writer.path]
+
+
+@pytest.mark.asyncio
 async def test_a_notice_leads_news_that_wakes_the_conversation_first(tmp_path):
   writer = log(tmp_path / 'root.jsonl')
   writer.step('user_input', 'earlier')
@@ -213,7 +261,9 @@ def test_prompt_rule_compares_the_session_part(tmp_path, monkeypatch, change):
   runner.end()
 
 
-@pytest.mark.parametrize('reason', ['same', 'model', 'prompt', 'input', 'stopped', 'wire'])
+@pytest.mark.parametrize(
+  'reason', ['same', 'model', 'prompt', 'input', 'stopped', 'wire', 'restored']
+)
 def test_server_chaining_eligibility(tmp_path, monkeypatch, reason):
   recipe = EchoRecipe(model='echo') if reason == 'wire' else OpenAIRecipe(model='gpt-6.1-sol')
   writer = log(tmp_path / 'root.jsonl', recipe=recipe)
@@ -225,6 +275,11 @@ def test_server_chaining_eligibility(tmp_path, monkeypatch, reason):
     response_id='response',
     **({'stopped': 'failed'} if reason == 'stopped' else {}),
   )
+  if reason == 'restored':
+    opened, *entries = writer.path.read_text().splitlines()
+    writer.path.write_text(
+      '\n'.join([json.dumps({**json.loads(opened), 'restored': True}), *entries, ''])
+    )
   wire = Mock()
   monkeypatch.setattr('bro.native.runner.Runner._create_llm', lambda self, **kwargs: wire)
   options = {}

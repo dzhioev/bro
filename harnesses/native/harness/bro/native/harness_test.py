@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import ClassVar, Optional
 from unittest.mock import MagicMock, Mock
@@ -33,8 +34,8 @@ from bro.monitor import (
 from bro.native import dev_mcp, recorder
 from bro.native.jobs import Job, Registry
 from bro.native.jobs_test_helper import StalledSupervisor
-from bro.native.run_log import RunLog
-from bro.native.run_log_test_helper import echo_call, open_log, session_environment
+from bro.native.run_log import RunLog, new_path
+from bro.native.run_log_test_helper import echo_call, history_trail, open_log, session_environment
 from bro.native.wake_queue import WakeQueue
 from bro.openai.declaration import Recipe
 from bro.trails.store import default_store
@@ -43,6 +44,7 @@ from bro.workspace.launch_facts import (
   Launch,
   Launches,
   resume_notice,
+  trail_resume_notice,
 )
 from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.paths import CONTAINER_PARTY_DIR, CONTAINER_SESSION_DIR
@@ -236,15 +238,41 @@ class TestNativeArgv:
 
     assert runs == [('--hold=guided', 'unattended')]
 
-  def test_resume_carries_the_local_log_and_recorded_recipe(self, monkeypatch, tmp_path):
+  @pytest.mark.parametrize('solo,verb,prompt', [(False, 'chat', None), (True, 'run', 'next')])
+  def test_resume_carries_the_local_log_and_recorded_recipe(
+    self, monkeypatch, tmp_path, solo, verb, prompt
+  ):
     session = self._session_dir(monkeypatch, tmp_path)
-    previous = session / 'bro' / 'runs' / 'previous.jsonl'
+    previous = new_path(session / 'bro' / 'runs')
     open_log(previous).step('user_input', 'earlier')
-    run = _run(resume=True, prompt=None)
+    run = _run(resume=True, solo=solo, prompt=prompt)
     argv = self._argv(run, monkeypatch)
-    assert argv[:2] == ['/venv/bin/bro', 'chat'] and argv[-2:] == ['--', 'dev']
+    assert argv[:2] == ['/venv/bin/bro', verb]
+    assert argv[argv.index('--') + 1 :] == (['dev'] if prompt is None else ['dev', prompt])
     assert argv[argv.index('--fork') + 1] == str(previous)
+    assert '--at' not in argv
     assert json.loads(argv[argv.index('--resolved-recipe') + 1]) == run.resolved_recipe
+
+  def test_resume_refuses_a_new_log_name_that_would_hide_the_continuation(
+    self, monkeypatch, tmp_path, caplog
+  ):
+    directory = self._session_dir(monkeypatch, tmp_path) / 'bro' / 'runs'
+    previous = directory / '02.jsonl'
+    target = directory / '01.jsonl'
+    open_log(previous).step('user_input', 'first')
+    monkeypatch.setattr(bro_harness, 'new_path', lambda directory: target)
+    recorder = Mock()
+    monkeypatch.setattr(bro_harness, 'session_recorder', recorder)
+    agent = Mock()
+    monkeypatch.setattr('ride.do_ride.run_agent', agent)
+    assert bro_harness.BRO.run_session(_run(resume=True), FACTS) == 1
+    assert (
+      f'cannot continue run log {previous}: the new run log {target} would not sort after it'
+      in caplog.text
+    )
+    assert not (directory.parent.parent / LAUNCH_FACTS_FILENAME).exists()
+    recorder.assert_not_called()
+    agent.assert_not_called()
 
   def test_resume_without_a_local_log_fails(self, monkeypatch, tmp_path, caplog):
     self._session_dir(monkeypatch, tmp_path)
@@ -332,6 +360,38 @@ class TestResumeNotice:
     expected = resume_notice(facts, baseline)
     assert notice == expected
     assert ('- the runtime was updated' in expected.splitlines()) == (facts != baseline)
+
+  @pytest.mark.parametrize('adds_history', [False, True])
+  def test_restored_notice_follows_the_newest_log_that_contributed_history(
+    self, monkeypatch, adds_history
+  ):
+    from bro.trails.record.restoring import restore_records
+    from ride.workspace.metadata import WorkspaceMetadata
+    from ride.workspace.model import UnboxedWorkspace
+
+    writer = open_log(self.directory.parent / 'original.jsonl', interactive=True)
+    writer.step('user_input', 'the restored request')
+    echo_call(writer)
+    workspace = UnboxedWorkspace('restored-notice', WorkspaceMetadata(Isolation.UNBOXED))
+    [record] = bro_harness.BRO.restored_records(
+      workspace, (history_trail(writer.path, 'original'),)
+    )
+    restore_records(self.directory.parent, (record,))
+
+    next_log, notice = self._launch(monkeypatch, self.EARLIER, resume=True)
+    assert notice == trail_resume_notice()
+    continued = RunLog(next_log)
+    continued.start(
+      'dev', {'type': 'echo', 'model': 'echo'}, 'system', RunFork(record.path.stem, 2), True, 'test'
+    )
+    if adds_history:
+      continued.step('user_input', 'a request in this workspace')
+    continued.end('ok')
+
+    _, notice = self._launch(monkeypatch, self.UPDATED, resume=True)
+    assert notice == (
+      resume_notice(self.UPDATED, self.EARLIER) if adds_history else trail_resume_notice()
+    )
 
   def test_a_history_whose_lifetime_registered_nothing_has_no_baseline(self, monkeypatch):
     runs = self.directory / 'bro' / 'runs'
@@ -874,7 +934,7 @@ def test_resume_records_the_named_log_and_settles_the_pointer(
   pointer = trail_pointer.path()
   assert pointer is not None
   trail_pointer.write(pointer, 'stale')
-  previous = session / 'bro' / 'runs' / 'previous.jsonl'
+  previous = new_path(session / 'bro' / 'runs')
   open_log(previous).step('user_input', 'earlier')
   monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id":"parent","step":7,"call_id":"call-7"}')
   paths = []
@@ -1020,6 +1080,50 @@ def operator_ride(runtime, *arguments, input=''):
     env=environment,
     timeout=120,
   )
+
+
+@pytest.mark.parametrize('explicit_bound', [False, True])
+def test_operator_can_continue_a_recorded_conversation_for_one_input(
+  operator_runtime, explicit_bound
+):
+  import subprocess
+
+  from bro.native.run_log import RUNS, chain, read
+  from bro.workspace.paths import runtime_base
+
+  root, environment = operator_runtime
+  command = [str(root / 'venv' / 'bin' / 'bro')]
+  run = partial(subprocess.run, env=environment, text=True, capture_output=True, timeout=30)
+  conversation = run(
+    [*command, 'chat', 'bro', 'first exchange', '--llm', 'echo:echo'],
+    input='another exchange\n',
+  )
+  assert conversation.returncode == 0, conversation.stderr
+  directory = runtime_base() / RUNS
+  [original] = directory.glob('*.jsonl')
+  old = read(original)
+  replies = [step.number for step in old.steps if step.kind == 'llm_call']
+  bound = replies[0] if explicit_bound else replies[-1]
+  flags = [str(original), '--at', str(bound)] if explicit_bound else []
+  result = run([*command, 'run', 'bro', 'one input', '--fork', *flags])
+  assert result.returncode == 0, result.stderr
+  assert result.stdout == 'one input\n'
+
+  [new] = (path for path in directory.glob('*.jsonl') if path != original)
+  continued = read(new)
+  assert continued.opened['forked_from'] == {'run': original.stem, 'step': bound}
+  assert old.opened['interactive'] is True and continued.opened['interactive'] is False
+  assert continued.opened['recipe'] == old.opened['recipe']
+  assert continued.prompt != old.prompt
+  assert continued.entries[-1].value['reason'] == 'ok'
+  assert [step.kind for step in continued.steps] == ['system_prompt', 'user_input', 'llm_call']
+  assert [
+    step.body
+    for segment, through in chain(continued, continued.steps[-1].number)
+    for step in segment.steps[: through + 1]
+    if step.kind == 'user_input'
+  ] == ['first exchange', *([] if explicit_bound else ['another exchange']), 'one input']
+  assert not list(directory.parent.rglob(LAUNCH_FACTS_FILENAME))
 
 
 @pytest.mark.parametrize('recording', ['local', 'disabled', 'unreachable', 'write'])
