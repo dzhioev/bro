@@ -735,7 +735,8 @@ With the launch's other preconditions, and before a workspace is created, it ref
 The whole history is read and checked here.
 A refused trail resume therefore leaves no workspace behind.
 The launch then creates the workspace, and is refused as under check 8 where another launch created that name in between.
-From there the launch fails, ahead of its session, only where the tree cannot be prepared or a file cannot be written, and it removes the workspace with it (§6.4).
+From there until the session spec is recorded, the launch fails only where the tree cannot be prepared or a file cannot be written, and removes the workspace.
+A launch that fails after the spec is recorded keeps the workspace and the session it holds: §6.4 draws that one line.
 
 Each refusal names what it met:
 
@@ -750,6 +751,7 @@ Each refusal names what it met:
 | 8 | `workspace <name> exists: a trail resume starts in a workspace of its own` |
 
 `<store>` reads `the local store at <root>`, `service <base_url>` or `postgres <host>:<port>/<dbname>`,
+the last followed by `hostaddr <address>` where the connection names one,
 and `<reason>` is the refusing check's own text.
 
 ### 6.3 Reading the history
@@ -781,11 +783,18 @@ The harness seam (`ride/ride/harness.py`) gains two operations, neither of which
 Every trail of a history contributes rows:
 an earlier trail through its bound, which it holds (§6.2, check 2), and the named trail by check 3.
 
-The launcher creates the workspace (§6.2) and takes its session lock as one step:
-it holds the lock under which workspaces are created until the session lock is its own.
-From its creation the workspace is therefore this launch's:
-no other start can enter it, and `ride clean`, which claims the same session lock, cannot remove it.
-The launcher then brings the launch's tree and the history into it in this order:
+The launcher creates the workspace (§6.2) so that it appears under its name with its session lock already held:
+
+- it makes the workspace's directory under another name, one that is no workspace's and that no enumeration of the workspaces takes,
+  writes the workspace's own record there, and takes the session lock in it;
+- under the lock that serializes workspace creation, it gives the directory its name where no workspace holds that name,
+  and is refused as under check 8 where one does.
+
+From the moment the workspace can be seen it is therefore this launch's, and stays so until the session ends:
+no other start can enter it, and no `ride clean`, of this runtime or an earlier one, can claim it, since both go through that session lock.
+A launcher that dies before it names the directory leaves it under the other name, holding the workspace's record alone,
+and `ride clean` removes such a directory once nobody holds its lock.
+The launcher then brings the launch's tree and the history into the workspace in this order:
 
 1. It prepares the workspace's tree as the launch resolved it: an attachment's clone at the launch's base (`--into`), which the session spec does not carry.
 2. The **restore**, one routine of core (`bro/trails/record/restoring.py`), writes each file `restored_records` answered, creating the directories it lies in.
@@ -1122,7 +1131,7 @@ Its `ride` then knows no `--from-trail`, and a workspace a trail resume created 
 - A restored record keeps what its lines say of the session that wrote them:
   a run log's steps their recorded times, and a transcript's lines that session's id, working directory and Claude Code release.
 - A history is read as one state of each trail only while no administrator deletes or replaces a trail of its chain meanwhile (§6.3):
-  a replacement of at least the counted length is read as a mix of the two trails.
+  a replacement that holds the rows the history takes of the trail is read as a mix of the two.
   A restored trail an administrator later replaces by import answers a recorder's probe of its extent as a collision until the import is sealed, which ends that lifetime's recording (§4.8).
 - A launcher that dies while it brings a history into the workspace it created leaves that workspace behind without a session (§6.4), for the operator to remove.
   Until then an ordinary start can name it with `-w`.
@@ -1139,7 +1148,8 @@ What remains is trail resume:
 
 - `ride/ride/cli.py`, `session.py`, `do_ride.py` — the two flags on the mode verbs, the header read that resolves the harness and the recipe, §6.2's checks,
   the restore ahead of the recorded session spec, the removal of a workspace whose restore failed, and `--resume` on the `do-ride` command of a trail resume.
-- `ride/ride/workspace/model.py` — a workspace created only where none of its name exists, and its session lock taken before the creation lock is released (§6.1, §6.4).
+- `ride/ride/workspace/model.py`, `clean.py` — a workspace created under another name with its session lock held and then given its name, only where none holds that name,
+  and the removal of such a directory a dead launcher left (§6.1, §6.4).
 - `ride/ride/harness.py` — `history_refusal` and `restored_records` on `SessionHarness`.
 - `bro/trails/history.py` (new) — the history value, and its read through `TrailsStore`.
 - `bro/trails/store.py` — whether two `trails` configurations name one store, and how a refusal names a store (§6.2).
@@ -1199,7 +1209,9 @@ For trail resume:
   a file that cannot be written, leaving no workspace;
   a restore interrupted before the session spec is recorded, leaving a workspace `ride resume` refuses and a second trail resume refuses by name;
   one interrupted between two run logs, leaving the newest in place and a chain `ride resume` would refuse;
-  another start and `ride clean` competing for the name between the workspace's creation and its session lock;
+  a `ride clean` and another start that reach the workspaces directory while the workspace is being created, neither of which finds it before its lock is held,
+  and a `ride clean` at the moment it gets its name, which finds it active;
+  a launcher that dies before it names the directory, whose leftover `ride clean` removes;
   a launch with `--into` at a commit other than the repository's `HEAD` that fails after the session spec is recorded,
   whose `ride resume` runs in the tree at that commit, boxed and unboxed.
 - **The start.**
@@ -1368,7 +1380,7 @@ Where one differs from a detail above, it replaces it:
 - the session runner refuses a new run log whose name would not sort after the log it continues (§3.4);
 - the `ride` command's host picks are keyed `ride.cli` (§6.2);
 - what a runtime from before trail resume does with a workspace a trail resume created, by what the workspace holds (§9);
-- a trail resume owns its workspace from its creation, the session lock being taken before the creation lock is released (§6.4);
+- a trail resume's workspace appears under its name with its session lock already held (§6.4);
 - the tree is prepared before the records are written, so the session spec is recorded only once the tree exists at the launch's base (§6.4);
 - a restore writes each file whole under another name and puts the newest record in place first (§6.4);
 - the history is read under the `ride` command's picks whichever alias started the launch (§6.2);
@@ -1435,8 +1447,9 @@ Where one differs from a detail above, it replaces it:
   §6.4 has a trail resume record it last.
 - `Workspace.ensure` creates a workspace, or reuses the one of its name after checking its isolation and attachment,
   under a lock on the workspace namespace (`ride/ride/workspace/model.py`), which is where a trail resume refuses a name that exists.
-  That lock is released before a launch takes the workspace's session lock (`_start_session` in `ride/ride/session.py`),
-  and `ride clean` removes a workspace under its session lock (`hold_workspace_removal`).
+  That lock is released before a launch takes the workspace's session lock (`_start_session` in `ride/ride/session.py`).
+  `ride clean` claims a workspace by its session lock alone, without the namespace lock (`hold_workspace_removal`, `clean_workspaces` in `ride/ride/clean.py`),
+  and the workspaces are enumerated by the directories whose names are workspace names, a leading dot not being one (`Workspace.all`, `is_workspace_name`).
 - An attachment's base is resolved apart from the attachment and held in memory by the launch (`RepositoryAttachment.resolve`, `_prepare_session`).
   The clone is made when the session is launched, after the session spec is recorded, and making it where it exists changes nothing
   (`workspace.prepare` in `ride/ride/session.py` and `ride/ride/workspace/docker.py`, `ensure_clone` in `ride/ride/workspace/clones.py`).
