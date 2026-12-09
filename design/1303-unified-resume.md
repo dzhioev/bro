@@ -16,7 +16,7 @@ What a resume does to trails is one rule for both harnesses:
 every lifetime records what it adds into a trail of its own, forked from the trail that holds its history.
 The trail store no longer decides how one trail continues another:
 the session recorder decides from the session's local records and names the edge to the store.
-A conversation can also be continued from a trail alone, in any workspace, on the harness that recorded it:
+A conversation can also be continued from a trail alone, in a new workspace, on the harness that recorded it:
 a *trail resume* (§6) first writes the local record from the trail, and is then the same resume.
 
 The work has three parts, in this order (§9):
@@ -62,6 +62,9 @@ Out of scope, each with where it belongs:
   the Claude recorder's readiness and partly kept batches ([#1320](https://github.com/dzhioev/bro/issues/1320)),
   and the two recorders' shared helper ([#1356](https://github.com/dzhioev/bro/issues/1356));
 - defaulting a trail resume's attachment from the trail header's `git` block, which [#1341](https://github.com/dzhioev/bro/issues/1341) reshapes;
+- continuing a trail inside a workspace that exists, or with a copy of one's tree:
+  a trail resume creates its workspace (§6.1),
+  and what a new session in an existing workspace does to that workspace's session records is a task of its own ([#1546](https://github.com/dzhioev/bro/issues/1546));
 - moving the recorder and the recording map to the host, and a session's own trail reads (#1288).
 
 Constraints:
@@ -410,7 +413,7 @@ once the recorder that started it has ended it, it is final.
 
 The map is `<session dir>/recording-map.json`, among the session's records and reachable from inside the session like the trail pointer beside it.
 It is replaced atomically, and one process writes it at a time:
-the recorder during a lifetime, and `ride` before one starts (§6.4), both under the workspace's session lock.
+the recorder during a lifetime, and `ride` before the first lifetime of a workspace a trail resume creates (§6.4), both under the workspace's session lock.
 
 ```json
 {
@@ -440,13 +443,12 @@ the recorder during a lifetime, and `ride` before one starts (§6.4), both under
 5. `ended` says a recorder ended the trail.
 6. `forked_from` is the edge the trail was started with, or null for a root.
    The map spells the edge's step `step_id`.
-7. A top-level `restoring` list is present only while a trail resume is writing its records (§6.4).
-   A lifetime never starts with one: the launch settles it first.
-8. A missing file is an empty map.
-   A file that is not of this shape, or that carries `restoring` when a recorder reads it, ends the recording as a refusal (§4.8).
+7. A missing file is an empty map.
+   A file that is not of this shape ends the recording as a refusal (§4.8).
 
-Restored entries and the `restoring` list are written by a trail resume alone.
-Until it is built, the map's reader accepts their shape, though it requires a `lulid` of every entry, and a recorder refuses a map that carries either.
+Restored entries are written by a trail resume alone, into the map of the workspace it creates (§6.4).
+Until it is built, the map's reader accepts their shape, though it requires a `lulid` of every entry, and a recorder refuses a map that carries one.
+That reader also accepts a top-level `restoring` list, which nothing writes and trail resume removes from the map's shape.
 With trail resume a recorder reads restored entries (§4.3 to §4.5),
 and the runner of a Claude lifetime reads the map as well (§6.5).
 
@@ -645,10 +647,10 @@ a header with `get_trail`, its rows with `get_rows`, and a tool list with `get_t
 
 ## 6. Trail resume
 
-A trail resume continues a recorded conversation from its trail, in a workspace that need not be the one that recorded it.
+A trail resume continues a recorded conversation from its trail, in a workspace it creates for the purpose.
 The host writes the harness's local record from the trail's rows, which are that record's lines, and the session is then resumed as any other (§3).
 Sections 3 to 5 already carry what it needs of them:
-the edge kind `trail`, restored entries in the map, and the `restoring` list.
+the edge kind `trail`, and restored entries in the map.
 
 ### 6.1 The command
 
@@ -669,11 +671,13 @@ ride solo  --from-trail 01m7k0a… --at 41 -w follow-up dev 'why did you drop th
     It is checked for admission and for the harness's support, as `ride resume` checks a recorded recipe (`bro/reference/ride.md`, "Lifecycle verbs").
 
   `--harness` and `--llm` replace them, within what §6.2 admits.
+- The launch creates its workspace and never starts in one that exists:
+  `-w NAME` names the new workspace, and a `NAME` a workspace already holds is refused (§6.2).
+  The session spec and the record a workspace holds are then never two launches' (§6.4).
 - It is an ordinary start in every other respect:
-  the workspace, the tree and its attachments, the hold, the credentials and the authority resolve as for any `ride along` or `ride solo`,
+  the tree and its attachments, the hold, the credentials and the authority resolve as for any `ride along` or `ride solo`,
   and the trail contributes nothing else.
   A trail is data a session wrote into a shared store, so it decides neither what a launch may do nor which credentials it holds.
-  A workspace named with `-w` is reused under the launch's usual rule, so the launch names the attachment it has.
 - `--from-trail` is refused with `--summoned`.
   `ride resume` takes neither flag.
 - The launch line the session runs under (`RIDE_COMMAND`) carries both flags, so the first trail's header shows them.
@@ -690,39 +694,52 @@ It reads the named trail's header first, which resolves the launch's harness and
 With the launch's other preconditions, and before a workspace is created, it refuses the launch when:
 
 1. the store refuses the read, or holds no such trail;
-2. the chain is broken:
-   an edge names a trail the store does not hold, or a step that trail does not hold, or the chain returns to a trail it has passed;
-3. `STEP` is not a step the named trail holds, or the history holds no row;
+2. the chain is broken or still arriving:
+   an edge names a trail the store does not hold, or a step that trail does not hold;
+   the chain returns to a trail it has passed;
+   or a trail of it is being imported, its header carrying an import mark (`importing`):
+   its rows may still be arriving, and until the import is sealed the store answers a recorder's probe of its extent (§4.3) as a collision;
+3. `STEP` is not a step the named trail holds, or the named trail holds no row.
+   A trail without a row records a lifetime that started and left nothing, and is no conversation to continue:
+   where it forks from another, the refusal names the command that continues what it forked from;
 4. a trail of the chain declares another harness than the launch's:
    the named trail, where `--harness` names another than it declares, or an earlier trail of its chain;
 5. the named trail declares no `run.bro`, or one that is not the launch's bro;
    or, while the launch gives no `--llm`, it declares no `run.recipe`, or one the launch cannot run (§6.1):
-   a recipe the installation does not read, a model it does not admit, or a provider the launch's harness does not serve;
+   a recipe the installation does not read, a model it does not admit, or a provider the launch's harness does not serve.
+   A trail that declares no `run.recipe` is first put to the harness without a recipe (`history_refusal`, §6.4), and for that the launcher reads the whole history at once:
+   `--llm` is named as the way out only where the harness can write the history without the member, which the bro harness cannot;
 6. the session would record to another store than the one the history was read from, unless it runs with `--no-trails`,
    since the first trail it records forks from a trail of the history.
-   Two `trails` configurations name the same store when their backend is the same and its location agrees
-   — the `base_url` of a service, the `host`, `port` and `dbname` of a PostgreSQL connection, and always for the local backend, of which a host has one —
-   whatever token each carries.
+   Two `trails` configurations name the same store when their backend is the same and its location agrees, whatever token each carries:
+   the `base_url` of a service;
+   the `host`, `port` and `dbname` of a PostgreSQL connection, a connection that names no port being on libpq's default;
+   and the root directory of a local store.
+   A local store's root is no part of its configuration.
+   The launcher's own is the one its environment resolves, and the session's is the one the launch gives it,
+   and the two differ where the launcher's environment names a root of its own (`RIDE_TRAILS_ROOT`) and the session is unboxed (§15).
    A later lifetime that records to another store after all is caught by the recorder (§4.3);
-7. the harness refuses the history (`SessionHarness.history_refusal`, §6.4).
+7. the harness refuses the history (`SessionHarness.history_refusal`, §6.4);
+8. `-w` names a workspace that exists (§6.1).
 
 The whole history is read and checked here.
 A refused trail resume therefore leaves no workspace behind.
-Once the workspace exists, a restore fails only where a file cannot be written,
-or where the workspace already holds a run log that a restored log's name would not sort after (§6.4).
+The launch then creates the workspace, and is refused as under check 8 where another launch created that name in between.
+From there the restore fails only where a file cannot be written, and takes the workspace with it (§6.4).
 
 Each refusal names what it met:
 
 | Check | Message |
 |---|---|
 | 1 | `trail <id> not found in <store>`, or `cannot read trail <id> from <store>: the trails token lacks the read permission` |
-| 2 | `trail <id> forks from step <n> of trail <parent>, which <store> does not hold`, `… of trail <parent>, which holds <extent> rows`, or `the chain of trail <id> returns to trail <other>` |
-| 3 | `trail <id> holds no step <STEP>: it holds <extent> rows`, or `trail <id> holds no row to continue from` |
+| 2 | `trail <id> forks from step <n> of trail <parent>, which <store> does not hold`, `… of trail <parent>, which holds <extent> rows`, `the chain of trail <id> returns to trail <other>`, or `trail <id> is being imported into <store>: continue it once the import is sealed` |
+| 3 | `trail <id> holds no step <STEP>: it holds <extent> rows`, `trail <id> holds no row: it forks from step <n> of trail <parent>, which --from-trail <parent> --at <n> continues`, or for a root `trail <id> holds no row to continue from` |
 | 4 | `trail <id> was recorded by the <recorded> harness: a trail resume runs the harness that recorded the trail, so drop --harness <given>`, or `trail <earlier> in the chain of trail <id> was recorded by the <recorded> harness, not <harness>: a trail resume continues a chain one harness recorded` |
 | 5 | `trail <id> declares no run.bro`, `trail <id> was recorded as bro <recorded>, not <given>`, `trail <id> declares no run.recipe: pass --llm`, or `trail <id> declares a recipe this launch cannot run: <reason>; pass --llm` |
 | 6 | `trail <id> was read from <store>, and this session would record to <other store>: select the same store or pass --no-trails` |
+| 8 | `workspace <name> exists: a trail resume starts in a workspace of its own` |
 
-`<store>` reads `the local store`, `service <base_url>` or `postgres <host>/<dbname>`,
+`<store>` reads `the local store at <root>`, `service <base_url>` or `postgres <host>:<port>/<dbname>`,
 and `<reason>` is the refusing check's own text.
 
 ### 6.3 Reading the history
@@ -733,6 +750,9 @@ The launcher reads it through `TrailsStore` alone (§5.3):
 a header with `get_trail`, the rows with `get_rows`, and each tool list a header attaches (`tools`) with `get_tool`.
 A trail still being recorded is read as far as its header counted rows when it was read;
 a stored row never changes, so the history is one state of each trail.
+That holds while no administrator deletes or replaces a trail of the chain between the read of its header and the read of its rows, which are separate requests:
+a trail that then holds fewer rows than its header counted fails the launch, naming it,
+and one replaced by a trail of at least that length is read as a mix of the two (§10).
 Core carries it to the harness as one value (`bro/trails/history.py`):
 for each trail of the chain its header, its rows' steps and record texts, and its tool lists by digest.
 
@@ -746,46 +766,42 @@ The harness seam (`ride/ride/harness.py`) gains two operations, neither of which
 | Operation | Called | It answers |
 |---|---|---|
 | `history_refusal(history, recipe)` | by the launcher, among §6.2's checks | why the harness cannot write the history as its record or continue it under the launch's recipe, or nothing |
-| `restored_records(workspace, history)` | by the launcher, under the workspace's session lock | the record files that hold the history, oldest first: for each its path relative to the workspace's records, its lines, and the map entries of its record |
+| `restored_records(workspace, history)` | by the launcher, under the session lock of the workspace it created | the record files that hold the history, oldest first: for each its path relative to the workspace's records, its lines, and the map entries of its record |
 
-A trail of the chain that contributes no row is skipped.
+Every trail of a history contributes rows:
+an earlier trail through its bound, which it holds (§6.2, check 2), and the named trail by check 3.
 
-The launcher hands what `restored_records` answers to the **restore**, one routine of core (`bro/trails/record/restoring.py`),
-which writes those files as one unit, committed by the map:
+The launcher creates the workspace (§6.2), takes its session lock, and brings the history into it in this order:
 
-1. It replaces the map with one that adds the new entries and a `restoring` list,
-   which names every file the restore will create, relative to the workspace's records.
-2. It writes every file under a temporary name, the file's own name followed by `.restoring`, which no reader of a records directory takes for a record.
-   It then renames the files into place in the reverse of the order they were answered in, the newest record first.
-3. It replaces the map again without `restoring`.
-   The restore has happened once this replacement has.
+1. The **restore**, one routine of core (`bro/trails/record/restoring.py`), writes each file `restored_records` answered, creating it and the directories it lies in.
+2. The restore writes the workspace's map, which holds the restored entries and nothing else.
+3. The launcher records the session spec `ride resume` replays (§3.1), by replacing the file atomically.
 
-A failure before step 3 removes the temporary files, the files already renamed and the new entries, and fails the launch.
-A launcher that dies before step 3 leaves `restoring` behind.
-Every launch that takes the session lock, a `ride resume` included, first settles it:
-it removes the files the list names, their temporary files, the entries of their records, and the list,
-before it asks whether the workspace holds a record to continue (§3.1).
-So a restore that did not complete is never the record a later resume continues,
-and the workspace's earlier newest record is again its newest.
+A workspace holds a session once step 3 has happened, and none before it:
+`ride resume` refuses a workspace without a session spec, on this runtime and on every earlier one (`no session recorded for <name>; start a new one instead`).
+So nothing can continue a restore that did not complete, and the unit needs no marker, no temporary name and no later settling.
 
-Under the lock a trail resume settles such a list, then restores, and only then records the session spec `ride resume` replays (§3.1).
-A restore that fails or dies therefore leaves the workspace's recorded session as it was.
+- A failure in one of the three steps removes the workspace, which holds nothing else, and fails the launch.
+- A launcher that dies before step 3 has happened leaves a workspace that holds no session.
+  A trail resume refuses its name like that of any workspace that exists (§6.2, check 8),
+  and the operator removes it like any workspace (`ride clean`, with `--force` where it has an attachment, no session having ended in it).
+- A launch that fails after step 3, as where its container does not start, leaves a workspace that holds the restored session.
+  `ride resume` continues it as a regular resume, whose notice is the trail resume's (§6.5).
 
-The newest record comes into place first for the sake of a runtime that knows no `restoring` list (§9).
-A restore that died then leaves, of a native chain, its newest logs alone, the oldest of which names a log the directory lacks:
-a chain every runtime refuses to continue (§3.3),
-where logs renamed oldest first would be a shorter conversation such a runtime continues.
+No session has run in the workspace when the restore writes into it,
+so every directory it writes into is one the launcher created, and no file in it was written by a session.
+The restore creates each file anew, never replaces one, and leaves what it creates readable by the user alone, as a native run log is.
+The record the session's first lifetime continues is the only one its harness could select:
+the workspace holds one transcript, or the restored run logs alone, the last of which is the newest by name (§3.1).
 
-For example, a restore of a chain of three native trails dies after renaming the first log, the newest of the three:
-the map lists three files under `restoring`, of which one exists, beside the temporary files of the other two.
-The next `ride resume` removes them and the three entries,
-and continues the log the workspace held before, under the session spec it held before.
+For example, a launcher is killed after it wrote two of a chain's three run logs.
+The workspace holds two logs, no map and no session spec:
+`ride resume` refuses it, the same `ride along --from-trail … -w <name>` is refused because the workspace exists,
+and once `ride clean` has removed it that command restores the chain from the start.
 
 **Native.**
 The bro harness answers one run log per trail of the chain, root first, under `<session dir>/bro/runs/`, each under a fresh run id.
-The ids are minted in chain order and sort in it,
-and each must sort after the name of every log the directory already holds, so that the last restored log is the session's continuable log (§3.1);
-where one would not, the operation refuses, naming both logs, and the launch fails.
+The ids are minted in chain order and sort in it, so the last restored log is the session's continuable log (§3.1).
 Each log holds:
 
 - `open` from the trail's header:
@@ -794,7 +810,8 @@ Each log holds:
   the header's `started_at` as `at`;
   `restored: true`;
   and, for every trail but the root, `forked_from` naming the run log written for its parent and the header's `forked_from.step`;
-- a `tools` entry for each tool list, ahead of the first `llm_call` step that names its digest and with that step's `at`;
+- a `tools` entry for each tool list an `llm_call` step of the log names, once, ahead of the first step that names its digest and with that step's `at`;
+  a tool list the trail attaches and no step through its bound names is left out;
 - one step per row through the trail's bound, the row's record as the line, so that step n of the log is step n of the trail;
 - no `end` entry.
 
@@ -805,16 +822,31 @@ A run that continues one seeds no server chain (§3.3),
 since the provider account that holds the recorded responses need not be this session's,
 and its notice is the trail resume's (§6.5).
 
-The bro harness's `history_refusal` refuses:
+The bro harness's `history_refusal` first asks whether the history can be written as run logs, and refuses:
 
 - a trail whose `record.format` is not `bro`, or whose `record.version` the run log reader does not read, which is 2 alone, naming both;
 - a header without a `run` member `open` requires, `version`, `bro`, `hold` or `recipe`, naming it:
   a trail recorded before #1375 may lack them;
+- a row whose record is not one line, since it holds a line feed, naming the trail and the step;
 - rows that are not the sequence a run log holds, by the reader's own rules (§3.3),
   as a first row that is no `system_prompt`, naming the trail and the step;
-- an `llm_call` row that names a tool list its trail's header does not attach;
-- an `llm_call` of the history made over another wire than the launch recipe's, naming the recorded wire (§3.3);
-- a history with no step to continue from, by §3.3's rule for the fork step.
+- an `llm_call` row that names a tool list its trail's header does not attach.
+
+Given the launch's recipe, it then asks whether the session's run can continue those logs.
+It prepares the continuation as that run will (§3.3), calling no provider:
+the chain of the logs, the fork step, the prefix, the wire check, and the wire's own state restored from the prefix.
+Whatever that preparation refuses or fails on is the refusal, with the trail and the step at fault where it has one:
+
+- an `llm_call` of the history made over another wire than the launch recipe's, naming the recorded wire;
+- a history with no step to continue from, by the rule for the fork step;
+- a step the wire cannot read back, as a `tool_result` that names no call.
+
+One refusal goes beyond what a run prepares.
+A run looks for unanswered tool calls in the log it continues alone, since a log the harness wrote continues another only at a step that leaves none.
+A trail's edge may name any step of its parent, so the refusal follows the calls through the whole prefix,
+and refuses a history whose fork step leaves a call of an earlier trail unanswered, naming that trail and the call's step.
+
+Asked without a recipe (§6.2, check 5), it answers the first question alone.
 
 **Claude.**
 The Claude harness answers one transcript, `<a new session id>.jsonl`, in the projects directory of the workspace's start directory:
@@ -835,9 +867,12 @@ For the example of §6.3:
 The Claude harness's `history_refusal` refuses:
 
 - a trail whose `record.format` is not `claude`, or whose `record.version` is not 1, naming both;
+- a row whose record is not one line holding a JSON object, naming the trail and the step:
+  a record that holds a line feed would shift every later line against the map's spans,
+  and the session's own readers of a transcript, the hook, the recorder and the usage publisher, read each line as an object;
 - a history that holds no line carrying a `uuid`, which gives Claude Code no conversation to resume.
 
-It checks nothing else of the lines:
+It checks nothing else of the lines, and nothing under the launch's recipe:
 what a transcript written from rows resumes as is Claude Code's own reading of it (§6.6).
 
 ### 6.5 The start
@@ -860,7 +895,7 @@ The Claude runner reads the map for them once, before it starts the recorder,
 and hands them to the `SessionStart` hook and to the usage publisher (§6.7), neither of which reads the map.
 A recorder may remove restored entries while the lifetime runs (§4.3), and what the lifetime takes as restored does not follow:
 neither the notice nor the usage file depends on which of the three processes came first.
-A map that is not of §4.2's shape, or that carries `restoring`, fails the start of a Claude lifetime, naming the file.
+A map that is not of §4.2's shape fails the start of a Claude lifetime, naming the file.
 
 **The notice.**
 A lifetime's notice is the trail resume's when the last item of the history it continues belongs to a restored record:
@@ -893,6 +928,7 @@ Nothing else differs from a regular resume, and every later lifetime of the work
   a Claude trail cannot continue under the bro harness, nor the reverse, nor an OpenAI conversation on DeepSeek.
 - What Claude Code keeps beside a transcript does not come back: subagent transcripts, the files holding oversized tool results, and file checkpoints.
 - The tree is the launch's: the trail restores no file, and uncommitted work of the recorded session is in no trail.
+  The workspace is always a new one, so the files of a workspace that exists are not carried either (§6.1, #1546).
 - A native trail cannot be restored when its header lacks a member its run log's `open` requires,
   or when its rows are not the sequence a run log holds, as those of the trails recorded in June and July 2026 that open with a user input.
 - The whole history is sent to the provider again on the first exchange, at the launch model's price and within its context window.
@@ -970,7 +1006,7 @@ The trails they recorded stay in the store, readable as before.
 | Landing 2 — local resume | run log format 2, `--fork` over run logs, the native session runner and `session_exists` (§3), the prompt rule and the resume notice (§3.3, §3.5), the map and both recorders (§4), §8's refusals | merged |
 | Follow-up #1407 | one trail for a return to an earlier transcript, and the settling log (§4.3, §4.4) | merged |
 | The store's move — #1375 | the record scheme on PostgreSQL, without §5.2 | done |
-| Trail resume | `--from-trail` and `--at` with their defaults and checks, the history value, both harnesses' `history_refusal` and `restored_records`, the restore, restored entries in both recorders, the trail resume's notice, the usage file's count, `bro run --fork` and the check of a continued log's new name (§3.4, §6) | to build |
+| Trail resume | `--from-trail` and `--at` with their defaults and checks, the workspace a trail resume creates, the history value, both harnesses' `history_refusal` and `restored_records`, the restore, restored entries in both recorders, the trail resume's notice, the usage file's count, `bro run --fork` and the check of a continued log's new name (§3.4, §6) | to build |
 
 Trail resume changes no store and no wire.
 Its rollout is a re-sync of each installation, and nothing is deployed.
@@ -979,23 +1015,28 @@ Its rollout is a re-sync of each installation, and nothing is deployed.
 
 - The launcher and the `do-ride` of one launch come from one runtime bundle (`bro/reference/ride.md`, "The launcher↔session contract"),
   so the runtime that restores a history also runs the session's first lifetime.
-- A later lifetime can run a runtime from before trail resume:
-  `ride resume` re-enters a materialized runtime bundle the workspace's record names, and an installation can be rolled back.
-  Such a lifetime continues the conversation from the restored record.
-  Its recorder refuses the map, which carries restored entries (§4.2), so it records no trail;
-  its notice is the regular one without a baseline;
-  a Claude usage file counts the whole transcript;
-  and the bro harness may seed a server chain from the restored log, whose first exchange fails where the provider account is another.
-- Such a runtime does not settle a restore that died (§6.4), and its recorder refuses the map, which carries `restoring`.
-  Of a Claude restore it finds no transcript or the whole one.
-  Of a native chain it finds no restored log, or the whole chain, or its newest logs alone, the oldest of which names a log the directory lacks:
-  that last it refuses to resume, until a launch of a runtime that knows the list settles it.
-  A record it finds whole it continues as the point above says.
+- A later lifetime of a workspace a trail resume created runs a runtime from before trail resume only where the installation was rolled back:
+  the session spec such a workspace holds was recorded by a runtime that knows trail resume.
+  What the earlier runtime does there depends on what the workspace holds by then:
+
+  | Where | A runtime from before trail resume |
+  |---|---|
+  | the map lists a restored entry, as it does until a recorder gives the record up (§4.3) | records no trail, since its recorder refuses the map |
+  | the last item of the history it continues is a restored one (§6.5) | gives the regular notice without a baseline; a native run that continues the restored log itself may seed a server chain from it, whose first exchange fails where the provider account is another |
+  | a lifetime of the workspace has added to that history | gives the regular notice against that lifetime's launch facts, and a native run continues that lifetime's log, whose stored response is the session's own |
+  | a Claude transcript holds restored lines | counts them in the usage file |
+
+  Back on a runtime that knows trail resume, the next lifetime records what the earlier one left unrecorded, as after any recording that fell behind (§4.4, §4.5).
+- A restore that died left a workspace without a session spec (§6.4).
+  A runtime from before trail resume refuses to resume it, as this one does.
+  It can start a new session in it under `-w`, as any runtime can:
+  that session's record is its own and newer than whatever the restore wrote,
+  and the earlier runtime's recorder refuses the map where the restore got as far as writing it.
 - A trail a trail resume starts is an ordinary trail to every reader, and its kind `trail` has been served since landing 1.
 
 **Rollback.**
 An installation rolls back by re-syncing to the commit before trail resume.
-Its `ride` then knows no `--from-trail`, and a workspace a trail resume restored resumes as the second point above says.
+Its `ride` then knows no `--from-trail`, and a workspace a trail resume created resumes as the table above says.
 
 ## 10. Known approximations
 
@@ -1031,6 +1072,10 @@ Its `ride` then knows no `--from-trail`, and a workspace a trail resume restored
   a Claude usage file (§6.7) counts them, and a Claude lifetime that would have been given the trail resume's notice is given the regular one without a baseline.
 - A restored record keeps what its lines say of the session that wrote them:
   a run log's steps their recorded times, and a transcript's lines that session's id, working directory and Claude Code release.
+- A history is read as one state of each trail only while no administrator deletes or replaces a trail of its chain meanwhile (§6.3):
+  a replacement of at least the counted length is read as a mix of the two trails.
+  A restored trail an administrator later replaces by import answers a recorder's probe of its extent as a collision until the import is sealed, which ends that lifetime's recording (§4.8).
+- A launcher that dies while it brings a history into the workspace it created leaves that workspace behind without a session (§6.4), for the operator to remove.
 
 ## 11. Implementation mapping
 
@@ -1038,12 +1083,13 @@ Landings 1 and 2 and #1407 are in the tree.
 What remains is trail resume:
 
 - `ride/ride/cli.py`, `session.py`, `do_ride.py` — the two flags on the mode verbs, the header read that resolves the harness and the recipe, §6.2's checks,
-  the settling of a restore at every launch, the restore ahead of the recorded session spec, and `--resume` on the `do-ride` command of a trail resume.
+  the restore ahead of the recorded session spec, the removal of a workspace whose restore failed, and `--resume` on the `do-ride` command of a trail resume.
+- `ride/ride/workspace/model.py` — a workspace created only where none of its name exists (§6.1).
 - `ride/ride/harness.py` — `history_refusal` and `restored_records` on `SessionHarness`.
 - `bro/trails/history.py` (new) — the history value, and its read through `TrailsStore`.
 - `bro/trails/store.py` — whether two `trails` configurations name one store, and how a refusal names a store (§6.2).
-- `bro/trails/record/recording_map.py`, `settling.py` — restored entries read and settled (§4.2, §4.3), and the `restoring` list.
-- `bro/trails/record/restoring.py` (new) — what a harness answers for a restored record, the restore, and the settling of one that did not complete (§6.4).
+- `bro/trails/record/recording_map.py`, `settling.py` — restored entries read and settled (§4.2, §4.3), and the `restoring` list gone from the map's shape.
+- `bro/trails/record/restoring.py` (new) — what a harness answers for a restored record, and the restore (§6.4).
 - `harnesses/native/harness/bro/native/harness.py`, `run_log.py`, `fork.py` — the bro harness's two operations, `open.restored`, no server chain from a restored log,
   the notice of a restored history, and the check of a continued log's new name (§3.4).
 - `harnesses/native/harness/bro/native/launch/run.py`, `runner.py` — `bro run --fork` and its `--resume-notice`.
@@ -1070,24 +1116,28 @@ For trail resume:
 
 - **The checks.**
   Each refusal of §6.2 and of §6.4's `history_refusal`, with no workspace created:
-  a missing trail and a denied read; a chain broken in each of its three ways; a `STEP` past the extent and an empty history;
+  a missing trail and a denied read; a chain broken in each of its three ways, and a trail of it under import;
+  a `STEP` past the extent, and a named trail without a row, as a root and as a fork;
   another harness, given with `--harness` and declared by an earlier trail of the chain;
-  another bro, a trail without `run.bro` or `run.recipe`, and a `run.recipe` the launch cannot run, in each of its three ways;
-  another store, with and without `--no-trails`, for each pair of backends;
-  each refusal of the bro harness; and a Claude history without a `uuid` line.
+  another bro, a trail without `run.bro`, and a `run.recipe` the launch cannot run, in each of its three ways;
+  a trail without `run.recipe` on each harness, refused by the bro harness and answered with `pass --llm` on Claude;
+  another store, with and without `--no-trails`, for each pair of backends, and two local stores whose roots differ under `RIDE_TRAILS_ROOT`;
+  a `-w` that names a workspace that exists;
+  each refusal of the bro harness, among them a record holding a line feed, a `tool_result` that names no call,
+  and a call left unanswered in a trail before the named one;
+  and on Claude a record that is no single line holding an object, and a history without a `uuid` line.
 - **The defaults.**
   A launch without `--harness` and `--llm` runs the trail's harness and recipe, with the source `trail <id>`;
   `--llm` replaces the recipe; a `--harness` other than the trail's is refused.
 - **The history.**
   Over a real `LocalStore`: a chain of three trails read through their bounds; `--at`; a trail still open, read through the extent its header counted.
 - **Restoring.**
-  A native chain restored into logs the run log reader accepts, with `open.restored`, their tool lists, and names that sort after the directory's logs;
+  A native chain restored into logs the run log reader accepts, with `open.restored` and names in chain order;
+  a log cut by a bound ahead of a later tool list, carrying only the lists its steps name;
   a Claude chain restored into a transcript whose lines are the rows' records in order;
   the map entries of both, one of them naming a trail whose id is no `lulid`;
-  the files renamed newest first;
-  a restore that dies between two files, settled by the next launch, with the recorded session spec as it was;
-  a file that cannot be written, leaving neither files nor entries;
-  a workspace whose run logs a restored log's name would not sort after, refused.
+  a file that cannot be written, leaving no workspace;
+  a restore interrupted before the session spec is recorded, leaving a workspace `ride resume` refuses and a second trail resume refuses by name.
 - **The start.**
   The first trail's edge and kind on both harnesses, over a real store;
   a restored entry whose trail the store holds short or not at all, given up by the recorder (§4.3);
@@ -1174,6 +1224,16 @@ Where one differs from the lists above, it replaces it:
 20. A launch shows no outlook on the provider's prompt cache.
 21. A trail's declared launch facts (#1542) and a rewind recorded as a fork (#1541) are tasks of their own (§1).
 
+The owner settled these on 2026-12-09, in the review before the stages were planned.
+Where one differs from the lists above, it replaces it:
+
+22. A trail resume always creates a workspace of its own and never starts in one that exists:
+    `-w` names the new workspace, and no tree is copied from another (§6.1).
+    This narrows point 9's ordinary start once more.
+    What a new session in an existing workspace does to that workspace's session records is a task of its own (#1546).
+23. A named trail that holds no row is refused:
+    it records a launch that left nothing, and is no conversation to continue (§6.2).
+
 ## 14. Details this file fixes beyond that proposal
 
 Each follows from a decision above.
@@ -1225,16 +1285,24 @@ The revision for trail resume added these, which the owner approved with the rev
 The review before the stages were planned changed these, which the owner settled on 2026-12-09.
 Where one differs from a detail above, it replaces it:
 
-- a harness answers the record files a restore writes and writes none itself, and one routine of core writes them as the unit the map commits (§6.4);
+- a harness answers the record files a restore writes and writes none itself, and one routine of core writes them (§6.4);
+- the launcher records the session spec last, a workspace holds no session before that,
+  and a restore therefore needs no `restoring` list, no temporary name and no settling by a later launch (§4.2, §6.4);
+- no trail of a history is skipped when records are written, since each contributes rows (§6.4);
 - a restored entry names its trail by whatever id the store holds it under, a `lulid` or not (§4.2);
 - a Claude lifetime takes as restored what its runner read from the map before it started the recorder,
   and its usage file counts no restored line and no copy of one (§6.5, §6.7);
-- a restore writes under temporary names that no reader takes for a record, and renames the newest record into place first (§6.4, §9);
-- a trail resume records its session spec once the restore has happened (§6.4);
-- a restore can also fail, once the workspace exists, on a run log name that would not sort after the workspace's logs (§6.2);
+- a trail of the chain under an administrative import is refused, and the history read says what it promises while one is replaced (§6.2, §6.3);
+- two local stores are one store where their roots are one directory, and a refusal names a store with its root or its port (§6.2);
 - the refusals of an earlier chain trail of another harness, and of a declared recipe the launch cannot run (§6.2);
+- a trail that declares no `run.recipe` is put to the harness before `--llm` is named as the way out (§6.2, §6.4);
+- a restored run log carries the tool lists its own steps name (§6.4);
+- the bro harness refuses whatever the session run's own preparation of the continuation would refuse,
+  and a call an earlier trail leaves unanswered (§6.4);
+- both harnesses refuse a row whose record is not one line, and the Claude harness one that holds no JSON object (§6.4);
 - the session runner refuses a new run log whose name would not sort after the log it continues (§3.4);
-- the `ride` command's host picks are keyed `ride.cli` (§6.2).
+- the `ride` command's host picks are keyed `ride.cli` (§6.2);
+- what a runtime from before trail resume does with a workspace a trail resume created, by what the workspace holds (§9).
 
 ## 15. Assumptions and evidence
 
@@ -1280,7 +1348,7 @@ Where one differs from a detail above, it replaces it:
   and #1375's conversion left every native record a format-2 line (`design/1375-trails-record-scheme.md`, §11.3 and §15).
 - The stores a `trails` configuration can name are `local`, `service` and `postgres` (`build_store` in `bro/trails/store.py`),
   and a launch resolves a session's configuration from its scoped credentials (`ride/ride/trails.py`).
-- The map's reader accepts restored entries and a `restoring` list, and both recorders refuse a map that carries either
+- The map's reader accepts restored entries and a `restoring` list of any non-empty strings, and both recorders refuse a map that carries either
   (`RecordingMap.load` and `settle_record` in `bro/trails/record/`).
   It requires a `lulid` of every entry (`_entry` in `bro/trails/record/recording_map.py`),
   while the hosted store holds 1,703 trails under UUIDs and upper-case ULIDs (`design/1375-trails-record-scheme.md`, §22).
@@ -1288,11 +1356,26 @@ Where one differs from a detail above, it replaces it:
   `bro.base.lulid` restyles the ids of `python-ulid`, whose default generator increments within a millisecond.
   A run id is minted by the process that names the log (`new_path` in `harnesses/native/harness/bro/native/run_log.py`):
   the launcher for a restored log, and the session runner, inside the session, for a lifetime's.
-- The readers of a records directory take `.jsonl` files alone
-  (`continuable` in `run_log.py`, `latest_jsonl` in `harnesses/claude/harness/bro/claude/claude_config.py`, `_pick_transcript` in the Claude recorder).
-- A launch records its session spec before it launches the session (`record_resume_spec` ahead of `_launch_session` in `ride/ride/session.py`),
-  which is the order §6.4 changes for a trail resume.
-- `Workspace.ensure` refuses a launch that names an existing workspace with a different attachment, and a resume reuses the recorded one (`ride/ride/workspace/model.py`, `ride/ride/session.py`).
+- A launch records its session spec, with a plain write, before it launches the session,
+  and `ride resume` refuses a workspace that holds none with `no session recorded for <name>; start a new one instead`
+  (`record_resume_spec` and `resume_session` in `ride/ride/session.py`).
+  §6.4 has a trail resume record it last.
+- `Workspace.ensure` creates a workspace, or reuses the one of its name after checking its isolation and attachment,
+  under a lock on the workspace namespace (`ride/ride/workspace/model.py`), which is where a trail resume refuses a name that exists.
+  A workspace in which no session ended is clean when it has no attachment and its tree is empty, and is otherwise removed with `--force` (`is_clean`).
+- A boxed session's records directory is mounted into its container and writable there (`container_launch` in `ride/ride/session.py`),
+  which is why §6.4 has the host write records only into a workspace no session has run in.
+- The launcher's local store lies under the trails root its environment resolves, which `RIDE_TRAILS_ROOT` overrides (`local_root` in `bro/trails/store.py`, `trails_dir` in `bro/workspace/paths.py`).
+  A boxed session is given that root as a mount (`local_trails_mounts` in `ride/ride/trails.py`),
+  and an unboxed one the runtime root's own, whatever the launcher's environment names (`prepared_unboxed_session_launch` in `ride/ride/session.py`).
+- A header carries `importing` while an import of its trail runs, and an append to such a trail, the empty append that probes its extent included, is refused as a collision (`_append` in `bro/trails/local.py`).
+  A service's header and rows are separate requests (`export_snapshot` in `bro/trails/network.py`).
+- A store takes any text that encodes as UTF-8 for a record and looks for no line feed in it,
+  and an append may attach a tool list that none of its rows names (`prepare_append` in `bro/trails/store.py`, `_append` in `bro/trails/local.py`).
+- The run log reader does not require a `tool_result` to name its call, which the `responses` wire reads when it restores a prefix,
+  and the latest consistent step is found with no call pending at a log's start
+  (`run_log.py` and `latest_fork_point` in `harnesses/native/harness/bro/native/`, `restore` in `wires/responses/bro/wire_responses/client.py`).
+- The Claude `SessionStart` hook parses the lines of the transcript it is told as JSON (`_history_extent` in `harnesses/claude/harness/bro/claude/session_start.py`).
 - `ride resume` runs the installation's current runtime unless the workspace's record names a runtime bundle, which it then re-enters (`recorded_runtime_reference` in `ride/ride/session.py`, `ride/ride/cli.py`);
   a frozen bundle's identity is the hash of its manifest, and a materialized one has none (`ride/ride/runtime_bundle.py`).
 - `build_claude_launch` passes `--resume` in print mode too (`harnesses/claude/harness/bro/claude/claude_argv.py`).
