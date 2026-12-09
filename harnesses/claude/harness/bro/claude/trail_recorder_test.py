@@ -26,8 +26,9 @@ from bro.trails import wire
 from bro.trails.local import LocalStore
 from bro.trails.model import StartRequest
 from bro.trails.network import NetworkStore
-from bro.trails.record.recording_map import FILENAME, RecordingMap, Span
+from bro.trails.record.recording_map import FILENAME, RecordingMap, Span, TrailEntry
 from bro.trails.record.session import managed_session
+from bro.trails.record.settling_test_helper import import_trail
 from bro.trails.record.spine import Recording
 from bro.trails.server.loopback_test_helper import serve_store
 from bro.trails.store import Appended, Started, TrailCollision, TrailsStore, TransientUnavailable
@@ -572,6 +573,125 @@ class TestResume:
     assert _rows(store, earlier.trail_id) == lines[:2]
 
 
+class TestRestored:
+  def _import(self, store: _Store, trail_id: str, lines: list[str]) -> None:
+    import_trail(
+      store,
+      trail_id,
+      {
+        'record': {'format': 'claude', 'version': 1, 'id': 'original'},
+        'run': {
+          'harness': 'claude',
+          'version': 'test',
+          'bro': 'dev',
+          'hold': 'attended',
+          'interactive': True,
+          'surface': 'ride',
+          'recipe': {'model': 'claude-fable-5'},
+        },
+      },
+      lines,
+    )
+
+  @pytest.mark.parametrize('stored', ['longer', 'short', 'missing'])
+  def test_continuing_a_restored_transcript(self, environment, store, capsys, stored):
+    history = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    restored_id = '90c9d466-309b-4fb8-91bc-135f24539fc9'
+    before = None
+    if stored != 'missing':
+      records = (
+        [*history, _user('beyond the restored bound', 'u3')] if stored == 'longer' else history[:1]
+      )
+      self._import(store, restored_id, records)
+      before = store.get_trail(restored_id)
+    restored = TrailEntry(restored_id, (Span(0, len(history)),), restored=True, ended=True)
+    RecordingMap.load(_session_dir()).set_entries('restored', [restored])
+    added = [_user('continue here', 'u2')]
+    _write(environment, 'restored', history + added)
+
+    _lifetime(environment, store)
+
+    assert len(store.starts) == 1
+    assert [
+      (offset, records)
+      for identifier, offset, records in store.appends
+      if identifier == restored_id
+    ] == [(0, [])]
+    if stored != 'missing':
+      assert store.get_trail(restored_id) == before
+    *earlier, current = _entries('restored')
+    header = store.get_trail(current['id'])
+    if stored == 'longer':
+      assert earlier == [restored.to_wire()]
+      assert header['forked_from'] == {'trail_id': restored_id, 'step': 1, 'kind': 'trail'}
+      assert _rows(store, current['id']) == added
+    else:
+      assert earlier == []
+      assert 'forked_from' not in header
+      assert _rows(store, current['id']) == history + added
+      assert f'gave up trail {restored_id}' in capsys.readouterr().err
+
+  @pytest.mark.parametrize('first_stands', [True, False])
+  def test_branch_from_an_older_restored_span(self, environment, clock, store, first_stands):
+    first_id, last_id = 'RESTORED-1', 'RESTORED-2'
+    first = [_user('hello', 'u1'), _assistant('hi', 'a1')]
+    last = [_user('later history', 'u2')]
+    self._import(store, first_id, first if first_stands else first[:1])
+    self._import(store, last_id, last)
+    restored = [
+      TrailEntry(first_id, (Span(0, len(first)),), restored=True, ended=True),
+      TrailEntry(last_id, (Span(len(first), len(first) + len(last)),), restored=True, ended=True),
+    ]
+    RecordingMap.load(_session_dir()).set_entries('restored', restored)
+    clock.write('restored', first + last)
+    own = _user('a new branch', 'u3')
+    copied = _branched(first[:1], 'restored', 'copy')
+    clock.write('copy', [*copied, own])
+
+    _lifetime(environment, store)
+
+    assert len(store.starts) == 1
+    probes = [
+      (identifier, offset, records)
+      for identifier, offset, records in store.appends
+      if identifier in (first_id, last_id)
+    ]
+    assert {identifier for identifier, _, _ in probes} == {first_id, last_id}
+    assert all(offset == 0 and not records for _, offset, records in probes)
+    [branch] = _entries('copy')
+    header = store.get_trail(branch['id'])
+    if first_stands:
+      assert header['forked_from'] == {'trail_id': first_id, 'step': 0, 'kind': 'branch'}
+      assert _rows(store, branch['id']) == [own]
+      assert _entries('restored') == [entry.to_wire() for entry in restored]
+    else:
+      assert 'forked_from' not in header
+      assert _rows(store, branch['id']) == [*copied, own]
+      assert _entries('restored') == []
+
+  def test_clear_before_adding_a_line_to_restored_history_starts_a_root(
+    self, environment, clock, store
+  ):
+    restored_id = 'RESTORED'
+    history = [_user('hello', 'u1')]
+    self._import(store, restored_id, history)
+    restored = TrailEntry(restored_id, (Span(0, 1),), restored=True, ended=True)
+    RecordingMap.load(_session_dir()).set_entries('restored', [restored])
+    clock.write('restored', [*history, _EPHEMERA])
+    recorder = _recorder(environment, store)
+    assert not recorder.tick()
+
+    fresh = [_user('fresh conversation', 'u2')]
+    clock.write('cleared', fresh)
+    assert recorder.finalize()
+
+    assert len(store.starts) == 1
+    [entry] = _entries('cleared')
+    assert 'forked_from' not in store.get_trail(entry['id'])
+    assert _rows(store, entry['id']) == fresh
+    assert _entries('restored') == [restored.to_wire()]
+
+
 class TestCopies:
   """a transcript the map does not know, which copies one it knows."""
 
@@ -1075,12 +1195,12 @@ class TestStarts:
     assert _rows(store, entry['id']) == lines
 
   def test_a_collision_on_the_minted_id_ends_the_recording(self, environment, store, monkeypatch):
-    _write(environment, 'taken', [_user('elsewhere', 'x1')])
-    _recorder(environment, store).tick()
-    [taken] = _entries('taken')
-    (environment / 'taken.jsonl').unlink()
+    other = _write(environment, 'taken', [_user('elsewhere', 'x1')])
+    taken = _worker(store, other)
+    taken.close()
+    other.unlink()
     _write(environment, 'seg-1', [_user('hello', 'u1')])
-    monkeypatch.setattr('bro.trails.record.spine.lulid', lambda: taken['id'])
+    monkeypatch.setattr('bro.trails.record.spine.lulid', lambda: taken.trail_id)
     recorder = _recorder(environment, store)
 
     with pytest.raises(TrailCollision):

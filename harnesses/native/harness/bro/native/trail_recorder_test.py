@@ -6,17 +6,20 @@ from pathlib import Path
 import pytest
 
 from bro.base.lulid import lulid
-from bro.monitor import health, trail_pointer
+from bro.llm.tracker import RunFork
+from bro.monitor import health, session_dir, trail_pointer
 from bro.native import trail_recorder
-from bro.native.run_log import STEP_KINDS
+from bro.native.run_log import STEP_KINDS, RunLog, read
 from bro.native.run_log_test_helper import open_log, session_environment
 from bro.native.trail_recorder import Recorder
 from bro.summon import SUMMONED_ENV, SUMMONER_ENV
 from bro.trails import wire
 from bro.trails.local import LocalStore
-from bro.trails.model import tools_sha256
+from bro.trails.model import Declared, tools_sha256
 from bro.trails.record import spine
+from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
 from bro.trails.record.session import managed_session
+from bro.trails.record.settling_test_helper import import_trail
 from bro.trails.store import AppendConflict, InvalidRequest, PermissionDenied, TrailNotFound
 
 
@@ -402,10 +405,6 @@ def test_read_failure_does_not_consume_unreturned_entries(setup, monkeypatch, fi
 
 @pytest.mark.parametrize('progress', ['complete', 'behind', 'unknown', 'unended'])
 def test_predecessor_is_completed_before_a_resume_trail_starts(setup, progress):
-  from bro.llm.tracker import RunFork
-  from bro.native.run_log import RunLog
-  from bro.trails.record.recording_map import RecordingMap
-
   path, store, recorder = setup
   writer = open_log(path)
   if progress in ('complete', 'behind', 'unended'):
@@ -458,10 +457,82 @@ def test_predecessor_is_completed_before_a_resume_trail_starts(setup, progress):
     assert 'launch' not in header['run']
 
 
-def test_two_unrecorded_ancestors_are_recorded_oldest_first(setup):
-  from bro.llm.tracker import RunFork
-  from bro.native.run_log import RunLog
+@pytest.mark.parametrize('stored', ['longer', 'short', 'missing'])
+def test_continuing_a_restored_predecessor(setup, monkeypatch, capsys, stored):
+  path, store, recorder = setup
+  writer = open_log(path)
+  writer.step('user_input', 'first prompt')
+  writer.step('user_input', 'second prompt')
+  snapshot = read(path)
+  history = [entry.line for entry in snapshot.entries if entry.step_number is not None]
+  restored_id = '01ARZ3NDEKTSV4RRFFQ69G5FAV'
+  before = None
+  if stored != 'missing':
+    opened = snapshot.opened
+    declaration: Declared = {
+      'record': {'format': 'bro', 'version': opened['format'], 'id': path.stem},
+      'run': {
+        'harness': 'bro',
+        'bro': opened['bro'],
+        'version': opened['version'],
+        'recipe': opened['recipe'],
+        'interactive': opened['interactive'],
+        'surface': opened['surface'],
+        'hold': opened['hold'],
+      },
+    }
+    beyond = json.dumps({**json.loads(history[-1]), 'step': len(history), 'body': 'later'})
+    records = [*history, beyond] if stored == 'longer' else history[:2]
+    import_trail(store, restored_id, declaration, records)
+    before = store.get_trail(restored_id)
+  directory = session_dir()
+  assert directory is not None
+  mapping = RecordingMap.load(directory)
+  restored = TrailEntry(restored_id, (Span(0, len(history)),), restored=True, ended=True)
+  mapping.set_entries(path.stem, [restored])
 
+  append = store.append_records
+  probes = []
+
+  def probe_only(identifier, offset, records, *, tools=None):
+    if identifier == restored_id:
+      assert not records and tools is None
+      probes.append(offset)
+    return append(identifier, offset, records, tools=tools)
+
+  monkeypatch.setattr(store, 'append_records', probe_only)
+  child_path = path.with_name('continued.jsonl')
+  child = RunLog(child_path)
+  child.start(
+    'dev', {'type': 'echo', 'model': 'echo'}, 'prompt', RunFork(path.stem, 1), True, 'test'
+  )
+  child.step('user_input', 'continue')
+  child.end('ok')
+  continuation = Recorder(child_path, store, session=recorder.session, log_path=recorder.log_path)
+  assert continuation.tick(final=True)
+  assert beat()['status'] == 'ok'
+
+  assert probes == [0]
+  if stored != 'missing':
+    assert store.get_trail(restored_id) == before
+  edge = store.get_trail(trail_id(continuation))['forked_from']
+  [predecessor] = RecordingMap.load(directory).records[path.stem]
+  if stored == 'longer':
+    assert len(store.starts) == 1
+    assert predecessor == restored
+    assert edge == {'trail_id': restored_id, 'step': 1, 'kind': 'trail'}
+  else:
+    assert len(store.starts) == 2
+    assert not predecessor.restored
+    parent = store.get_trail(predecessor.id)
+    assert 'forked_from' not in parent
+    assert edge == {'trail_id': predecessor.id, 'step': 1, 'kind': 'resume'}
+    rows = store.collect_rows(predecessor.id, extent=parent['extent'])
+    assert [row['record'] for row in rows] == history
+    assert f'gave up trail {restored_id}' in capsys.readouterr().err
+
+
+def test_two_unrecorded_ancestors_are_recorded_oldest_first(setup):
   path, store, recorder = setup
   root = open_log(path)
   root.step('user_input', 'root')
@@ -507,8 +578,6 @@ def test_lost_start_reply_retries_the_same_mapped_identity(setup, monkeypatch):
 
 @pytest.mark.parametrize('predecessor', [False, True])
 def test_a_colliding_named_start_permanently_refuses_recording(setup, monkeypatch, predecessor):
-  from bro.llm.tracker import RunFork
-  from bro.native.run_log import RunLog
   from bro.trails.store import TrailCollision
 
   path, store, recorder = setup

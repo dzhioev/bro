@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bro.base import log
-from bro.trails.record.recording_map import RecordingMap, RecordingMapError, TrailEntry
+from bro.trails.record.recording_map import RecordingMap, TrailEntry
 from bro.trails.store import AppendConflict, TrailNotFound, TrailsStore
 
 
@@ -34,32 +34,44 @@ def settle_record(
   store: TrailsStore,
   records: Sequence[str],
 ) -> Optional[SettledTrail]:
-  """verify the newest standing entry against the record's append payloads."""
-  entries = recording_map.records.get(record_id)
-  if entries is None:
-    return None
-  if any(entry.restored for entry in entries):
-    raise RecordingMapError('restored entries are not supported by the recorder')
-  while len(entries) > 0:
+  """find the newest standing entry and how many of its items the store holds."""
+  entries = recording_map.records.get(record_id, [])
+  while entries:
     entry = entries[-1]
     try:
       extent = trail_extent(store, entry.id)
     except TrailNotFound:
+      if entry.restored:
+        give_up_record(recording_map, record_id)
+        return None
       _drop_last(recording_map, record_id, 'never-started')
       entries = entries[:-1]
       continue
-    if extent == 0:
+    if extent == 0 and not entry.restored:
       _drop_last(recording_map, record_id, 'empty')
       entries = entries[:-1]
       continue
-    if not verify_trail(store, entry, extent, records):
+    held = held_extent(store, entry, extent, records)
+    if held is None:
       give_up_record(recording_map, record_id)
       return None
-    return SettledTrail(entry, extent)
+    return SettledTrail(entry, held)
   return None
 
 
-def verify_trail(
+def held_extent(
+  store: TrailsStore, entry: TrailEntry, extent: int, records: Sequence[str]
+) -> Optional[int]:
+  """the number of mapped items held by a standing entry, or None if it cannot stand."""
+  if extent == 0:
+    return None
+  if entry.restored:
+    restored = entry.closed_extent()
+    return restored if extent >= restored else None
+  return extent if _verify_tail(store, entry, extent, records) else None
+
+
+def _verify_tail(
   store: TrailsStore, entry: TrailEntry, extent: int, records: Sequence[str]
 ) -> bool:
   """whether the store's row at the trail's last held step is the record's item

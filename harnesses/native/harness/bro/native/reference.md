@@ -55,9 +55,10 @@ A managed session names its run log under `<session dir>/bro/runs/` and starts `
 The recorder declares the run log id and format from its `open` entry, then appends exact step lines in bounded batches, attaching the tool lists those steps reference.
 It publishes the session's trail pointer, reports recording health and emits the trail mark for one-shot or summoned sessions.
 Each lifetime records a trail of its own.
-Before starting a continued log's trail, the recorder settles its predecessor's entry in `<session dir>/recording-map.json` and completes its trail from the local log, including tool lists and its end.
+Before starting a continued log's trail, the recorder settles its predecessor's entry in the recording map.
+If the predecessor's trail was recorded in the workspace, the recorder completes it from the local log, including tool lists and its end.
 A predecessor unknown to the map is recorded whole, oldest ancestor first, with its recorded run facts and the session's location but no historical launch line, git state or summon attribution.
-The new trail's edge names the predecessor's trail and the continued step, with kind `resume`.
+The new trail's edge names the predecessor's trail and the continued step, with kind `trail` for a restored predecessor or `resume` otherwise.
 The recorder persists a minted trail id in the map before sending the start, so a lost reply retries the same start.
 The recorder stops after the run, making a final recording pass.
 Nested native runs write their own logs under the runtime root and neither record trails nor change the pointer.

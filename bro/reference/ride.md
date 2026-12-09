@@ -420,6 +420,7 @@ A directory with a usable workspace name but no readable record is enumerated as
   session.log         the launching process's mid-session output ("The broker channel")
   session/            what the running session records about itself:
     current-trail.json            the trail the session records into ("Summoning another bro")
+    recording-map.json            which trails hold which parts of each record ("Session recording")
     session-recorder-health.json  the recording health signal ("Session recording")
     watch/                        the session's watch declarations, offsets, and output
     results/                      the session's kept tool results (`bro/AGENTS.md`, "Kept results")
@@ -1466,6 +1467,14 @@ For a boxed member of a joined party that records locally, the host adopts the m
 If adoption is refused, the member's records are kept even after a clean exit.
 The recorder publishes its current trail id to the session's trail pointer, which summon control uses to attribute child sessions to their summoner.
 Continuation uses the harness's record files, not the trail pointer or store.
+
+The recording map relates spans of each local record to their trails.
+A restored entry maps history read from a trail outside the workspace's recording.
+The recorder can check that the store holds the mapped rows using only write permission;
+its probe sends no rows, and it never modifies a restored trail.
+A continuation whose last history step is held by a restored trail gets an edge of kind `trail`;
+a Claude transcript that copies those records still gets a `branch` edge.
+If a restored trail is missing or holds too few rows, the recorder discards that record's map entries and records the local history as its own.
 
 The recorder beats the recording health file (`bro/monitor/health.py`) on every attempt, naming the log where a failure's cause is read, and `ride banner` surfaces it.
 The beat carries the outcome and the age at which the reader must give the recorder up, so both a recorder that fails loudly and one that is simply gone

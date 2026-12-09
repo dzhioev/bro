@@ -194,35 +194,8 @@ class Recorder:
           self._skip = settled.extent
           self._ended = settled.entry.ended
           return
-      edge: Edge | None = None
       pointer = value.get('forked_from')
-      if pointer is not None:
-        parent = self.reader.path.with_name(pointer['run'] + '.jsonl')
-        if parent.resolve() in self._ancestry:
-          raise _Refusal(f'run log chain contains a cycle: {parent}')
-        try:
-          previous = read(parent)
-        except FileNotFoundError as exception:
-          raise _Refusal(
-            f'{self.reader.path}: forked_from names missing run log {parent}'
-          ) from exception
-        if pointer['step'] >= len(previous.steps):
-          raise _Refusal(f'{self.reader.path}: missing step {pointer["step"]} in {parent}')
-        if self._predecessor is None:
-          self._predecessor = Recorder(
-            parent,
-            self.store,
-            session=self.session,
-            log_path=self.log_path,
-            interval=self.interval,
-            recording_map=self._map,
-            historical=True,
-            ancestry=self._ancestry,
-          )
-        self._predecessor._advance()
-        recording = self._predecessor.recording
-        assert recording is not None
-        edge = {'trail_id': recording.trail_id, 'step': pointer['step'], 'kind': 'resume'}
+      edge = self._continued_edge(pointer['run'], pointer['step']) if pointer is not None else None
       run: Run = {
         'harness': 'bro',
         'bro': value['bro'],
@@ -262,6 +235,43 @@ class Recorder:
             lifecycle.trail(recording.trail_id)
       except Exception:
         log.exception('cannot send trail mark')
+
+  def _continued_edge(self, run_id: str, step: int) -> Edge:
+    assert self._map is not None
+    parent = self.reader.path.with_name(run_id + '.jsonl')
+    if parent.resolve() in self._ancestry:
+      raise _Refusal(f'run log chain contains a cycle: {parent}')
+    try:
+      previous = read(parent)
+    except FileNotFoundError as exception:
+      raise _Refusal(
+        f'{self.reader.path}: forked_from names missing run log {parent}'
+      ) from exception
+    rows = [entry.line for entry in previous.entries if entry.step_number is not None]
+    if step >= len(rows):
+      raise _Refusal(f'{self.reader.path}: missing step {step} in {parent}')
+    entries = self._map.records.get(run_id, [])
+    if any(entry.restored for entry in entries):
+      if len(entries) != 1 or entries[0].spans != (Span(0, len(rows)),):
+        raise _Refusal(f'restored run log {run_id} requires one trail spanning its steps')
+      settled = settle_record(self._map, run_id, self.store, rows)
+      if settled is not None:
+        return {'trail_id': settled.entry.id, 'step': step, 'kind': 'trail'}
+    if self._predecessor is None:
+      self._predecessor = Recorder(
+        parent,
+        self.store,
+        session=self.session,
+        log_path=self.log_path,
+        interval=self.interval,
+        recording_map=self._map,
+        historical=True,
+        ancestry=self._ancestry,
+      )
+    self._predecessor._advance()
+    recording = self._predecessor.recording
+    assert recording is not None
+    return {'trail_id': recording.trail_id, 'step': step, 'kind': 'resume'}
 
   def _append(self) -> None:
     assert self.recording is not None

@@ -28,7 +28,8 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   their own test modules cover file and database mechanics.
 
 - `record/recording_map.py` maps stretches of a local record file to ordinal spans in trails.
-  `record/settling.py` probes the extent under the write permission and verifies a mapped tail through a duplicate append.
+  `record/settling.py` probes the extent under the write permission.
+  It verifies trails recorded in the workspace through duplicate appends, and restored trails by their mapped row counts alone.
   `record/spine.py` persists a minted id before sending its start and tracks the open trail's extent and liveness.
   `record/session.py` supplies managed-session facts from the launcher environment.
 - `wire.py` bounds append batches by both record count and encoded body size, allowing a single oversized record to travel alone.
