@@ -134,6 +134,8 @@ A new protocol needs a distribution under `wires/<name>/`, with an import-free p
 - **Client:** register a class implementing [Wire](../llm/wire.py), with its SDK in the distribution's `client` extra.
   It accepts the recipe and credential material, encodes neutral inputs and tools, owns `OWNED` request fields,
   and implements `exchange`, `restore`, and `structured(instructions, result, content, request_timeout)` for auxiliary one-shot calls.
+  With `None` for credential material it must support `restore` without a provider client or a credential lookup.
+  Use `Prefix.replay_items` to identify the step if replay encoding fails.
   User content is a nonempty tuple of `Text` and `File` from `bro.llm.wire`.
   Call `require_accepted(recipe, content)` before encoding any item, then refuse any model-accepted type the protocol cannot carry with `UnsupportedContent`.
   One `Text` encodes as string content;

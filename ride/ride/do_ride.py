@@ -76,7 +76,7 @@ def command(spec: 'SessionSpec', attachments: tuple[Attachment, ...]) -> list[st
     spec.name,
     '--harness',
     spec.resolved_harness,
-    *(['--resume'] if spec.resume else []),
+    *(['--resume'] if spec.continues_record else []),
   ]
   for attachment in attachments:
     parts.extend(['--attachment', json.dumps(attachment.dump())])

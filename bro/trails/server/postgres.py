@@ -80,6 +80,7 @@ from bro.trails.server.postgres_schema import SCHEMA_DIRECTORY, apply_revisions,
 from bro.trails.store import (
   LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
+  POSTGRES_DEFAULT_PORT,
   Appended,
   Checked,
   ExportSnapshot,
@@ -359,7 +360,7 @@ def _login(connection: Mapping[str, str | int], iam_region: str | None) -> Calla
     raise InvalidRequest('postgres IAM requires sslmode verify-full and no password')
   host = str(connection['host'])
   try:
-    port = int(connection.get('port', 5432))
+    port = int(connection.get('port', POSTGRES_DEFAULT_PORT))
   except ValueError as error:
     raise InvalidRequest('postgres IAM port must be a single port number') from error
   if host.startswith(('/', '@')) or ',' in host or not 1 <= port <= 65535:

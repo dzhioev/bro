@@ -1,3 +1,5 @@
+import contextlib
+import fcntl
 import os
 import subprocess
 import sys
@@ -15,6 +17,7 @@ from ride.workspace.model import (
   IsolationMismatch,
   UnboxedWorkspace,
   Workspace,
+  WorkspaceExists,
 )
 
 
@@ -66,10 +69,9 @@ class TestRemoveContainerDir:
   def test_plain_rmtree_when_host_owned(self, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(model.shutil, 'rmtree', lambda p: calls.append(p))
-    monkeypatch.setattr(
-      model.subprocess, 'run', lambda *a, **k: pytest.fail('docker must not be invoked')
+    model._remove_container_dir(
+      tmp_path / 'ws', lambda: pytest.fail('a host-owned removal must not look up an image')
     )
-    model._remove_container_dir(tmp_path / 'ws', image='example/session:x')
     assert calls == [tmp_path / 'ws']
 
   def test_missing_dir_is_noop(self, monkeypatch, tmp_path):
@@ -77,10 +79,9 @@ class TestRemoveContainerDir:
       raise FileNotFoundError
 
     monkeypatch.setattr(model.shutil, 'rmtree', boom)
-    monkeypatch.setattr(
-      model.subprocess, 'run', lambda *a, **k: pytest.fail('docker must not be invoked')
+    model._remove_container_dir(
+      tmp_path / 'gone', lambda: pytest.fail('a missing dir must not look up an image')
     )
-    model._remove_container_dir(tmp_path / 'gone', image='example/session:x')
 
   def test_escalates_to_root_container_on_eperm(self, monkeypatch, tmp_path):
     def boom(_):
@@ -95,7 +96,7 @@ class TestRemoveContainerDir:
 
     monkeypatch.setattr(model.subprocess, 'run', fake_run)
     target = tmp_path / 'ws'  # never created -> path.exists() is False afterwards
-    model._remove_container_dir(target, image='example/session:x')
+    model._remove_container_dir(target, lambda: 'example/session:x')
     argv = seen['argv']
     assert argv[:5] == ['docker', 'run', '--rm', '-u', '0']
     assert '--entrypoint' in argv and argv[argv.index('--entrypoint') + 1] == 'rm'
@@ -108,7 +109,7 @@ class TestRemoveContainerDir:
 
     monkeypatch.setattr(model.shutil, 'rmtree', boom)
     with pytest.raises(RuntimeError, match='no session image'):
-      model._remove_container_dir(tmp_path / 'ws', image=None)
+      model._remove_container_dir(tmp_path / 'ws', lambda: None)
 
   def test_raises_when_docker_rm_fails(self, monkeypatch, tmp_path):
     def boom(_):
@@ -119,7 +120,7 @@ class TestRemoveContainerDir:
       model.subprocess, 'run', lambda *a, **k: _FakeProc(returncode=1, stderr='denied')
     )
     with pytest.raises(RuntimeError, match='docker rm failed: denied'):
-      model._remove_container_dir(tmp_path / 'ws', image='example/session:x')
+      model._remove_container_dir(tmp_path / 'ws', lambda: 'example/session:x')
 
   def test_raises_when_dir_survives_docker_rm(self, monkeypatch, tmp_path):
     def boom(_):
@@ -130,7 +131,7 @@ class TestRemoveContainerDir:
     survivor = tmp_path / 'ws'
     survivor.mkdir()  # still present after the mocked docker rm
     with pytest.raises(RuntimeError, match='still present'):
-      model._remove_container_dir(survivor, image='example/session:x')
+      model._remove_container_dir(survivor, lambda: 'example/session:x')
 
 
 class TestBoxedWorkspaceRemove:
@@ -140,7 +141,7 @@ class TestBoxedWorkspaceRemove:
     monkeypatch.setattr(
       model,
       '_remove_container_dir',
-      lambda path, image: removed.update(path=path, image=image),
+      lambda path, cleanup_image: removed.update(path=path, image=cleanup_image()),
     )
     workspace = _container('ws', tmp_path)
     workspace.record_session_end(0)
@@ -269,6 +270,77 @@ class TestSessionLock:
     with pytest.raises(model.WorkspaceActive):
       with model.hold_workspace_removal(workspace.path, {str(workspace.tree)}):
         pass
+
+
+@pytest.mark.parametrize('claim', ['start', 'clean'])
+def test_claim_refuses_an_open_lock_from_a_removed_namesake(claim, monkeypatch):
+  previous = Workspace.create('reused', (), Isolation.UNBOXED)
+  previous.tree.mkdir()
+  flock = fcntl.flock
+  with contextlib.ExitStack() as lifetime:
+    replacing = False
+
+    def replace_before_flock(handle, operation):
+      nonlocal replacing
+      if not replacing:
+        assert operation == fcntl.LOCK_EX | fcntl.LOCK_NB
+        assert os.path.samestat(previous.lockfile.stat(), os.fstat(handle.fileno()))
+        replacing = True
+        with model.hold_workspace_removal(previous.path, set()):
+          previous.remove()
+        replacement = lifetime.enter_context(
+          Workspace.create_locked('reused', (), Isolation.UNBOXED)
+        )
+        assert not os.path.samestat(replacement.lockfile.stat(), os.fstat(handle.fileno()))
+      flock(handle, operation)
+
+    monkeypatch.setattr(fcntl, 'flock', replace_before_flock)
+    context = (
+      previous.hold_session_lock()
+      if claim == 'start'
+      else model.hold_workspace_removal(previous.path, set())
+    )
+    with pytest.raises(model.WorkspaceChanged, match='reused.*changed while taking its lock'):
+      with context:
+        pytest.fail('a lock from the removed workspace authorized access to its replacement')
+    assert Workspace.open('reused').is_active(set())
+
+
+def test_locked_creation_refuses_an_existing_workspace_and_leaves_no_staging_directory(tmp_path):
+  attachment = repository_attachment(tmp_path, 'existing')
+  original = Workspace.create('existing', (attachment,), Isolation.UNBOXED)
+  contents = set(workspaces_dir().iterdir())
+
+  with pytest.raises(WorkspaceExists, match='workspace existing exists'):
+    with Workspace.create_locked('existing', (), Isolation.UNBOXED):
+      pytest.fail('creation reused an existing workspace')
+
+  assert set(workspaces_dir().iterdir()) == contents
+  assert Workspace.open('existing').attachments == (attachment,)
+  assert not original.lockfile.exists()
+
+
+def test_locked_creation_refuses_to_replace_an_occupied_name_without_metadata():
+  path = workspaces_dir() / 'occupied'
+  path.mkdir(parents=True)
+
+  with pytest.raises(WorkspaceExists):
+    with Workspace.create_locked('occupied', (), Isolation.UNBOXED):
+      pytest.fail('creation replaced an occupied name')
+
+  assert path.is_dir() and not list(path.iterdir())
+  assert not [entry for entry in workspaces_dir().iterdir() if entry != path and entry.is_dir()]
+
+
+def test_locked_creation_keeps_the_lock_until_the_caller_removes_the_workspace():
+  with Workspace.create_locked('abandoned', (), Isolation.UNBOXED) as workspace:
+    assert Workspace.open('abandoned').metadata == workspace.metadata
+    with pytest.raises(model.SessionBusy):
+      with Workspace.ensure('abandoned', (), Isolation.UNBOXED).hold_session_lock():
+        pytest.fail('a second session took the new workspace')
+    workspace.remove()
+
+  assert not workspace.path.exists()
 
 
 class TestExternalTreeWorkspace:

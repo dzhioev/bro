@@ -79,10 +79,11 @@ def test_refuses_wrong_record_shape(tmp_path, record):
     _load(tmp_path, {'format': 1, 'records': {'conversation': record}})
 
 
-def test_refuses_an_empty_record_id(tmp_path):
+@pytest.mark.parametrize('record_id', ['', '.', '..', 'nested/name', '../outside', 'nul\0'])
+def test_refuses_a_record_id_that_names_no_file(tmp_path, record_id):
   wire = _wire()
-  wire['records'][''] = wire['records'].pop('conversation')
-  with pytest.raises(RecordingMapError, match='record id'):
+  wire['records'][record_id] = wire['records'].pop('conversation')
+  with pytest.raises(RecordingMapError, match='is not a file name'):
     _load(tmp_path, wire)
 
 
@@ -121,6 +122,7 @@ def test_refuses_malformed_entries(tmp_path, field, value):
     _load(tmp_path, wire)
 
 
+@pytest.mark.parametrize('restored', [False, True])
 @pytest.mark.parametrize(
   'edge',
   [
@@ -128,6 +130,7 @@ def test_refuses_malformed_entries(tmp_path, field, value):
     {},
     {'trail_id': 'parent', 'step_id': 0},
     {'trail_id': '', 'step_id': 0, 'kind': 'resume'},
+    {'trail_id': 'not/a/store/id', 'step_id': 0, 'kind': 'resume'},
     {'trail_id': 'parent', 'step_id': True, 'kind': 'resume'},
     {'trail_id': 'parent', 'step_id': None, 'kind': 'resume'},
     {'trail_id': 'parent', 'step_id': -1, 'kind': 'resume'},
@@ -135,9 +138,9 @@ def test_refuses_malformed_entries(tmp_path, field, value):
     {'trail_id': 'parent', 'step_id': 0, 'kind': 'resume', 'other': 1},
   ],
 )
-def test_refuses_invalid_edges(tmp_path, edge):
+def test_refuses_invalid_edges(tmp_path, edge, restored):
   wire = _wire()
-  wire['records']['conversation']['trails'][1]['forked_from'] = edge
+  wire['records']['conversation']['trails'][0].update(forked_from=edge, restored=restored)
   with pytest.raises(RecordingMapError, match='edge'):
     _load(tmp_path, wire)
 
@@ -164,15 +167,43 @@ def test_refuses_overlap_unordered_spans_and_nonfinal_open_spans(tmp_path, first
 def test_recorder_refuses_restoring_state(tmp_path, restoring):
   wire = _wire()
   wire['restoring'] = restoring
-  with pytest.raises(RecordingMapError, match='restoring'):
+  with pytest.raises(RecordingMapError, match='format-1 recording map'):
     _load(tmp_path, wire)
 
 
-def test_recorder_refuses_restored_entries(tmp_path):
+def test_only_restored_entries_round_trip_a_legacy_store_id(tmp_path):
   wire = _wire()
   entry = wire['records']['conversation']['trails'][0]
-  entry['restored'] = True
-  with pytest.raises(RecordingMapError, match='restored'):
+  entry.update(
+    id='90c9d466-309b-4fb8-91bc-135f24539fc9',
+    restored=True,
+    forked_from={'trail_id': '01ARZ3NDEKTSV4RRFFQ69G5FAV', 'step_id': 1, 'kind': 'branch'},
+  )
+  recording_map = _load(tmp_path, wire)
+  assert recording_map.records['conversation'][0].restored
+  recording_map.save()
+  assert json.loads(recording_map.path.read_text()) == wire
+
+  entry['restored'] = False
+  with pytest.raises(RecordingMapError, match='lulid'):
+    _load(tmp_path, wire)
+
+
+@pytest.mark.parametrize('trail_id', ['', 'a' * 65, 'bad/id', 'bad_id', 'Б', None])
+def test_refuses_invalid_restored_store_ids(tmp_path, trail_id):
+  wire = _wire()
+  wire['records']['conversation']['trails'][0].update(id=trail_id, restored=True)
+  with pytest.raises(RecordingMapError, match='restored trail id'):
+    _load(tmp_path, wire)
+
+
+@pytest.mark.parametrize('spans', [[[0, None]], [[0, 0]]])
+def test_restored_spans_require_a_nonempty_bounded_prefix(tmp_path, spans):
+  wire = _wire()
+  entry = wire['records']['conversation']['trails'][0]
+  entry.update(restored=True, spans=spans)
+  wire['records']['conversation']['trails'] = [entry]
+  with pytest.raises(RecordingMapError, match='span'):
     _load(tmp_path, wire)
 
 
@@ -244,6 +275,30 @@ def test_closing_a_span_keeps_ordinal_lookup_and_rejects_steps_past_its_extent()
     entry.step_at(True)
   with pytest.raises(ValueError):
     entry.close(False)
+
+
+@pytest.mark.parametrize('restored_first', [False, True])
+def test_refuses_a_trail_marked_restored_in_one_record_and_writable_in_another(
+  tmp_path, restored_first
+):
+  identifier = lulid()
+  restored = TrailEntry(identifier, (Span(0, 2),), restored=True, ended=True)
+  writable = TrailEntry(identifier, (Span(0),))
+  entries = [restored, writable] if restored_first else [writable, restored]
+  wire = {
+    'format': 1,
+    'records': {
+      record_id: {'trails': [entry.to_wire()]}
+      for record_id, entry in zip(('first', 'second'), entries, strict=True)
+    },
+  }
+  recording_map = RecordingMap.load(tmp_path)
+  recording_map.set_entries('first', [entries[0]])
+  with pytest.raises(RecordingMapError, match=f'duplicate trail id {identifier}'):
+    recording_map.set_entries('second', [entries[1]])
+  assert RecordingMap.load(tmp_path).records == {'first': [entries[0]]}
+  with pytest.raises(RecordingMapError, match=f'duplicate trail id {identifier}'):
+    _load(tmp_path, wire)
 
 
 def test_refuses_two_entries_assigning_the_same_trails_steps_to_different_items(tmp_path):

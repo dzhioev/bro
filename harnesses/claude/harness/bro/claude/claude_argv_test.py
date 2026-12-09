@@ -15,6 +15,7 @@ from bro.claude import native_tools
 from bro.claude.assembly import persona_servers
 from bro.claude.harness import CLAUDE
 from bro.claude.mcp import MCPEndpoint
+from bro.claude.restored_lines import RestoredLines
 from bro.claude.session_end_state import ANSWER_TOOL, RAISE_TOOL
 from bro.claude.statusline import statusline_command
 from bro.claude.watch_turn import NO_REPLY_TOOL
@@ -61,6 +62,7 @@ def _ride_session_launch(spec, **kwargs) -> ride_claude_argv.ClaudeLaunch:
   kwargs.setdefault('plugin_dir', None)
   kwargs.setdefault('launch_facts', FACTS)
   kwargs.setdefault('earlier_launches', 0)
+  kwargs.setdefault('restored_lines', RestoredLines({}))
   return ride_claude_argv.build_claude_launch(spec, **kwargs)
 
 
@@ -275,13 +277,15 @@ class TestRideSessionLaunch:
         assert shlex.split(hook['command']) == module_argv('bro.claude.session_end')
 
   def test_every_session_registers_its_launch_facts_where_a_transcript_starts(self):
+    restored_lines = RestoredLines({'restored': (range(212), range(212, 230))})
     for spec in (_spec(), _spec(solo=True, hold='unattended', prompt='go')):
-      argv = _ride_session_launch(spec, earlier_launches=3).argv
+      argv = _ride_session_launch(spec, earlier_launches=3, restored_lines=restored_lines).argv
       ((hook,),) = [entry['hooks'] for entry in _settings(argv)['hooks']['SessionStart']]
-      *command, earlier, facts = shlex.split(hook['command'])
+      *command, earlier, facts, restored = shlex.split(hook['command'])
       assert command == module_argv('bro.claude.session_start')
       assert int(earlier) == 3
       assert LaunchFacts.from_wire(json.loads(facts)) == FACTS
+      assert RestoredLines.from_wire(json.loads(restored)) == restored_lines
 
   def test_a_summoning_solo_session_keeps_both_hook_kinds(self, monkeypatch, tmp_path):
 
@@ -379,6 +383,13 @@ class TestRideSessionLaunch:
     argv = _ride_session_launch(_spec(prompt='go'), resume_session='session-id').argv
     assert argv[-4:] == ['--resume', 'session-id', '--', 'go']
 
+  def test_a_solo_resume_continues_its_session_in_print_mode_with_the_prompt(self):
+    spec = _spec(solo=True, hold='unattended', prompt='why?')
+    launch = _ride_session_launch(spec, resume_session='session-id')
+    assert '-p' in launch.argv
+    assert launch.argv[-2:] == ['--resume', 'session-id']
+    assert launch.prompt == 'why?'
+
   def test_solo_adds_print_mode_to_the_full_session_composition(self):
     argv = _ride_session_launch(_spec(solo=True, hold='unattended', prompt='answer')).argv
     assert '-p' in argv
@@ -400,6 +411,7 @@ def test_unknown_bro_raises():
       plugin_dir=None,
       launch_facts=FACTS,
       earlier_launches=0,
+      restored_lines=RestoredLines({}),
     )
 
 

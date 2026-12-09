@@ -83,16 +83,12 @@ class WorkspaceMetadata:
     )
 
 
-def _metadata_file(name: str) -> Path:
-  return workspace_dir(name) / _METADATA_FILE
-
-
 def read_metadata(name: str) -> WorkspaceMetadata:
-  file = _metadata_file(name)
+  workspace = workspace_dir(name)
+  file = workspace / _METADATA_FILE
   try:
     data = json.loads(file.read_text())
   except FileNotFoundError as exception:
-    workspace = workspace_dir(name)
     if workspace.is_dir():
       raise unrecognized_workspace_record(name, exception) from exception
     raise WorkspaceNotFound(f'workspace not found: {name}') from exception
@@ -106,7 +102,6 @@ def read_metadata(name: str) -> WorkspaceMetadata:
     raise unrecognized_workspace_record(name, exception) from exception
 
 
-def write_metadata(name: str, metadata: WorkspaceMetadata) -> None:
-  file = _metadata_file(name)
-  file.parent.mkdir(parents=True, exist_ok=True)
-  file.write_text(json.dumps(metadata.dump(), indent=2))
+def write_metadata(workspace: Path, metadata: WorkspaceMetadata) -> None:
+  workspace.mkdir(parents=True, exist_ok=True)
+  (workspace / _METADATA_FILE).write_text(json.dumps(metadata.dump(), indent=2))

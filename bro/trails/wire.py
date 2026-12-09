@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
 from bro.trails.model import (
   AppendConflict,
@@ -21,6 +22,37 @@ APPEND_MAX_RECORDS = 100
 APPEND_MAX_BYTES = 8 * 1024 * 1024
 GZIP_THRESHOLD = 1024
 LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+
+
+@dataclass(frozen=True)
+class ServiceAddress:
+  scheme: str
+  host: str
+  port: int | None
+  path: str
+
+
+def parse_service_base_url(base_url: str) -> ServiceAddress:
+  if not isinstance(base_url, str) or not base_url:
+    raise InvalidRequest('trails service base_url must be non-empty text')
+  try:
+    parsed = urlsplit(base_url)
+    port = parsed.port
+  except ValueError:
+    raise InvalidRequest('invalid trails service base_url') from None
+  host = parsed.hostname
+  if (
+    host is None
+    or parsed.username is not None
+    or '?' in base_url
+    or '#' in base_url
+    or any(character.isspace() or ord(character) < 32 for character in base_url)
+    or not (parsed.scheme == 'https' or parsed.scheme == 'http' and host in LOOPBACK_HOSTS)
+  ):
+    raise InvalidRequest(
+      'trails service base_url requires https or loopback http without user info, query or fragment'
+    )
+  return ServiceAddress(parsed.scheme, host, port, parsed.path)
 
 
 type ToolAttachment = tuple[str, list]

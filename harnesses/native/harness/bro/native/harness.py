@@ -19,15 +19,15 @@ from bro.native import dev_mcp, loop
 from bro.native.jobs import Job, JobStatus, Registry
 from bro.native.recorder import session_recorder
 from bro.native.run_log import (
+  RUNS,
   UnsupportedFormat,
-  chain,
   continuable,
   new_path,
   private_directory,
   read,
 )
 from bro.native.wake_queue import WakeQueue
-from bro.workspace.launch_facts import Launches, LaunchFacts, resume_notice
+from bro.workspace.launch_facts import Launches, LaunchFacts, resume_notice, trail_resume_notice
 from ride.harness import ContainerExtras, RuntimeImage
 from ride.scope import ScopeRecipe
 from ride.workspace.model import Workspace
@@ -35,7 +35,10 @@ from ride.workspace.store import ScopedSecrets
 
 if TYPE_CHECKING:
   from bro.bro import BaseBro, LiveRun
+  from bro.llm.llm import Recipe
   from bro.mcp import Reach
+  from bro.trails.history import History
+  from bro.trails.record.restoring import RestoredRecord
   from ride.do_ride import SessionRun
   from ride.session import SessionSpec
 
@@ -174,16 +177,17 @@ def _job_tools(live_run: _NativeRun) -> list[llm_mcp.Tool]:
   ]
 
 
-def _baseline(launches: Launches, resume_log: Path) -> Optional[LaunchFacts]:
-  """The facts of the newest log of the continued chain the conversation takes a step from."""
-  from bro.native.fork import latest_fork_point
+def _resume_notice(launches: Launches, facts: LaunchFacts, resume_log: Path) -> str:
+  from bro.native.fork import Continuation
 
-  log = read(resume_log)
-  for segment, bound in reversed(chain(log, latest_fork_point(log))):
+  continuation = Continuation.prepare(read(resume_log))
+  for segment, bound in reversed(continuation.segments):
     if bound > 0:
+      if segment.opened.get('restored', False):
+        return trail_resume_notice()
       index = launches.baseline(segment.path.stem, bound + 1)
-      return None if index is None else launches.entries[index].facts
-  return None
+      return resume_notice(facts, None if index is None else launches.entries[index].facts)
+  return resume_notice(facts, None)
 
 
 def _session_options(
@@ -272,13 +276,13 @@ class BroHarness(Harness):
 
   def session_exists(self, workspace: Workspace) -> bool:
     try:
-      return continuable(workspace.path / 'session' / 'bro' / 'runs') is not None
+      return continuable(workspace.path / 'session' / RUNS) is not None
     except UnsupportedFormat:
       return False
 
   def missing_session_error(self, workspace: Workspace) -> str:
     try:
-      continuable(workspace.path / 'session' / 'bro' / 'runs')
+      continuable(workspace.path / 'session' / RUNS)
     except UnsupportedFormat:
       return (
         f'cannot resume bro harness workspace {workspace.name!r}: '
@@ -291,6 +295,19 @@ class BroHarness(Harness):
 
     data = resume_metadata(workspace)
     return None if data is None else data.get('subject')
+
+  def history_refusal(self, history: 'History', recipe: 'Recipe | None' = None) -> str | None:
+    from bro.native.restoring import history_refusal
+
+    return history_refusal(history, recipe)
+
+  def restored_records(
+    self, workspace: Workspace, history: 'History'
+  ) -> tuple['RestoredRecord', ...]:
+    from bro.native.restoring import restored_records
+
+    del workspace
+    return restored_records(history)
 
   def prepare_session(self, run: 'SessionRun') -> None:
     del run
@@ -322,17 +339,22 @@ class BroHarness(Harness):
     directory = session_dir()
     if directory is None:
       raise RuntimeError('native session requires a session directory')
-    resume_log = continuable(directory / 'bro' / 'runs') if spec.resume else None
+    resume_log = continuable(directory / RUNS) if spec.resume else None
     if spec.resume and resume_log is None:
       log.error('no bro harness session run log for workspace %s', spec.name)
       return 1
-    run_log = new_path(directory / 'bro' / 'runs')
+    run_log = new_path(directory / RUNS)
+    if resume_log is not None and run_log.name <= resume_log.name:
+      log.error(
+        'cannot continue run log %s: the new run log %s would not sort after it',
+        resume_log,
+        run_log,
+      )
+      return 1
     private_directory(run_log.parent)
     try:
       launches = Launches.load(directory)
-      notice = (
-        None if resume_log is None else resume_notice(launch_facts, _baseline(launches, resume_log))
-      )
+      notice = None if resume_log is None else _resume_notice(launches, launch_facts, resume_log)
       launches.register(run_log.stem, 0, launch_facts)
     except ValueError as error:
       log.error('%s', error)

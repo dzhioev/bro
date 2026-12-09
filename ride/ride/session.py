@@ -19,9 +19,9 @@ from bro.authority.records import (
 )
 from bro.authority.rules import Mission
 from bro.base import credentials, log
+from bro.base.credential_apply import atomic_file
 from bro.broker.environment import BROKER_MISSION, BROKER_UPSTREAM, Talk
 from bro.harness import harness_name
-from bro.llm import providers
 from bro.llm.llm import Recipe
 from bro.llm.resolved import ResolvedRecipe
 from bro.monitor import (
@@ -32,9 +32,11 @@ from bro.monitor import (
   workspace_session_dir,
 )
 from bro.summon import RUNTIME_ENV, summoned_child_env
+from bro.trails.history import History
 from bro.workspace.paths import (
   CONTAINER_PARTY_DIR,
   CONTAINER_SESSION_DIR,
+  CONTAINER_TRAILS_ROOT,
   CONTAINER_TREE,
   ISOLATION_ENV,
   TRAILS_ROOT_ENV,
@@ -42,7 +44,7 @@ from bro.workspace.paths import (
   ride_trails_dir,
   workspace_dir,
 )
-from ride import pending_launch
+from ride import pending_launch, trail_resume
 from ride.attachments import (
   Attachment,
   AttachmentRequest,
@@ -53,7 +55,7 @@ from ride.attachments import (
 )
 from ride.authority_launch import credentials_for, hydrate, request as authority_request
 from ride.authority_reading import Reading
-from ride.authority_scope import checked_recipe
+from ride.authority_scope import check_recorded_recipe, checked_recipe
 from ride.bro_worker import PendingBro, summoned_attachment
 from ride.do_ride import (
   CONTAINER_INSTALL_DIRECTORY,
@@ -75,6 +77,7 @@ from ride.scope import (
   launch_scope_errors,
 )
 from ride.session_env import env_additions
+from ride.trail_resume import TrailSource
 from ride.trails import local_trails_mounts
 from ride.workspace.containers import broker_enabled
 from ride.workspace.docker import (
@@ -88,7 +91,13 @@ from ride.workspace.docker import (
   member_install_dir,
 )
 from ride.workspace.metadata import Isolation
-from ride.workspace.model import AttachmentMismatch, IsolationMismatch, SessionBusy, Workspace
+from ride.workspace.model import (
+  AttachmentMismatch,
+  IsolationMismatch,
+  SessionBusy,
+  Workspace,
+  WorkspaceChanged,
+)
 from ride.workspace.store import ScopedSecrets, materialize_scoped_store
 
 _SESSION_INPUT_FIELDS = frozenset(
@@ -101,6 +110,8 @@ _SESSION_INPUT_FIELDS = frozenset(
     'mission',
     'export',
     'harness_set',
+    'from_trail',
+    'at',
   }
 )
 
@@ -140,10 +151,16 @@ class SessionSpec:
   operator_values: list[str] = field(default_factory=list)
   override_operation: dict = field(default_factory=dict)
   mission: Mission | None = field(default=None, repr=False, compare=False)
+  from_trail: Optional[str] = None
+  at: Optional[int] = None
 
   def __post_init__(self) -> None:
     if not isinstance(self.isolation, Isolation):
       raise TypeError('session isolation must be boxed or unboxed')
+    if self.at is not None and self.from_trail is None:
+      raise ValueError('--at requires --from-trail')
+    if self.from_trail is not None and self.resume:
+      raise ValueError('a resume continues its own records, not a trail')
     env_additions(self.env)
     if self.tree is not None:
       if self.repo is not None:
@@ -171,6 +188,12 @@ class SessionSpec:
   def tty(self) -> bool:
     """whether the session runs on the launcher's terminal."""
     return not self.solo
+
+  @property
+  def continues_record(self) -> bool:
+    """whether the session continues the workspace's newest record: a resume, or
+    a trail resume once its history is restored."""
+    return self.resume or self.from_trail is not None
 
   def to_command_argv(self, attachments: tuple[Attachment, ...] | None = None) -> list[str]:
     if self.resume:
@@ -212,6 +235,10 @@ class SessionSpec:
       parts.extend(['--limit', value])
     if self.into is not None:
       parts.extend(['--into', self.into])
+    if self.from_trail is not None:
+      parts.extend(['--from-trail', self.from_trail])
+    if self.at is not None:
+      parts.extend(['--at', str(self.at)])
     for name, value in self.env.items():
       parts.extend(['--env', f'{name}={value}'])
     parts.append(self.bro)
@@ -232,6 +259,8 @@ class SessionSpec:
       resume=True,
       into=None,
       prompt=None,
+      from_trail=None,
+      at=None,
     )
 
   def with_scope_overrides(
@@ -272,7 +301,7 @@ class ScopedLaunch:
 
 
 def record_resume_spec(workspace: Workspace, spec: SessionSpec) -> None:
-  workspace.resume_file.write_text(json.dumps(spec.resume_variant().dump(), indent=2))
+  atomic_file(workspace.resume_file, json.dumps(spec.resume_variant().dump(), indent=2).encode())
 
 
 def load_resume_spec(workspace: Workspace, *, for_resume: bool = False) -> Optional[SessionSpec]:
@@ -386,6 +415,8 @@ def container_launch(
   if spec.no_trails:
     # a run that records nothing binds no trails root
     launch_env['TRAILS_DISABLED'] = '1'
+  else:
+    launch_env[TRAILS_ROOT_ENV] = str(CONTAINER_TRAILS_ROOT)
   launch_env.update(env)
   trails_mounts = () if spec.no_trails else local_trails_mounts(scoped)
   return Launch(
@@ -598,7 +629,7 @@ def _launch_session(
       spec.name,
     )
     return 1
-  if not spec.resume:
+  if not spec.continues_record:
     trail_pointer.clear(trail_pointer.session_pointer(workspace.path))
   elif not harness.session_exists(workspace):
     log.error('%s', harness.missing_session_error(workspace))
@@ -712,13 +743,12 @@ def _start_session(
   if spec.repo is None and spec.into is not None and summoned is None:
     log.error('--into requires --repo')
     return 1
-  prepared = _prepare_session(spec, runtime_bundle, summoned)
-  if isinstance(prepared, int):
-    return prepared
-  spec, workspace = prepared.spec, prepared.workspace
-  try:
-    with workspace.hold_session_lock():
-      record_resume_spec(workspace, spec)
+  with contextlib.ExitStack() as session_lock:
+    try:
+      prepared = _recorded_session(spec, runtime_bundle, summoned, session_lock)
+      if isinstance(prepared, int):
+        return prepared
+      spec, workspace = prepared.spec, prepared.workspace
       code = _launch_session(
         spec,
         workspace,
@@ -730,9 +760,47 @@ def _start_session(
         commit_id=prepared.commit_id,
       )
       return _finish_session(spec, workspace, code)
-  except SessionBusy as error:
-    log.error('%s', error)
+    except (SessionBusy, WorkspaceChanged) as error:
+      log.error('%s', error)
+      return 1
+
+
+def _recorded_session(
+  spec: SessionSpec,
+  runtime_bundle: RuntimeBundle,
+  summoned: PendingBro | None,
+  session_lock: contextlib.ExitStack,
+) -> PreparedSession | int:
+  """Prepare the launch and record its session spec with the workspace's session
+  lock held on `session_lock`; a trail resume restores its history first."""
+  result = _prepare_session(spec, runtime_bundle, summoned, session_lock)
+  if isinstance(result, int):
+    return result
+  prepared, history = result
+  if history is None:
+    session_lock.enter_context(prepared.workspace.hold_session_lock())
+    record_resume_spec(prepared.workspace, prepared.spec)
+  elif not _restore_history(prepared, history):
     return 1
+  return prepared
+
+
+def _restore_history(prepared: PreparedSession, history: History) -> bool:
+  """Bring a trail resume's tree and history into the workspace it created, then
+  record its session spec; a failure removes the workspace and fails the launch."""
+  spec, workspace = prepared.spec, prepared.workspace
+  try:
+    with trail_resume.removed_on_failure(workspace):
+      trail_resume.restore(
+        workspace, prepared.base_ref, get_harness(spec.resolved_harness), history
+      )
+      record_resume_spec(workspace, spec)
+  except (OSError, RuntimeError, ValueError) as error:
+    log.error(
+      'cannot continue trail %s in workspace %s: %s', spec.from_trail, workspace.name, error
+    )
+    return False
+  return True
 
 
 def _session_attachment(
@@ -750,16 +818,22 @@ def _prepare_session(
   spec: SessionSpec,
   runtime_bundle: RuntimeBundle,
   summoned: PendingBro | None,
-) -> PreparedSession | int:
+  session_lock: contextlib.ExitStack,
+) -> tuple[PreparedSession, History | None] | int:
+  """Resolve the launch and its workspace, with a trail resume's history; a trail
+  resume's workspace is created with its session lock held on `session_lock`."""
   os.environ['RIDE_COMMAND'] = spec.ride_command
   os.environ['RIDE_WORKSPACE'] = spec.name
   os.environ[ISOLATION_ENV] = spec.isolation.value
 
   commit_id = None
+  trail: TrailSource | None = None
+  history: History | None = None
   try:
     if summoned is None:
       reading = Reading.take()
       resolved = None
+      explicit = None if spec.llm is None else (spec.llm, '--llm')
       if spec.authority_request:
         requested = load_request(spec.authority_request, reading.syntax)
         resolved = resume_recipe(spec, reading)
@@ -790,11 +864,16 @@ def _prepare_session(
       else:
         from ride.bro_worker import BroType
 
+        selected_harness = spec.harness if spec.harness_set else None
+        if spec.from_trail is not None:
+          trail = TrailSource.read_header(spec.from_trail)
+          selected_harness = trail.harness(reading, selected_harness)
+          trail.check_bro(spec.bro)
+          if explicit is None:
+            explicit = trail.recipe(reading, selected_harness, spec.at)
         fields = {
           'target': spec.bro,
-          'harness': reading.resolve_harness(
-            spec.harness if spec.harness_set else None, target=spec.bro
-          ),
+          'harness': reading.resolve_harness(selected_harness, target=spec.bro),
           'hold': spec.hold,
           'placement': spec.isolation.value,
           'timeout': None,
@@ -805,8 +884,8 @@ def _prepare_session(
         }
         if spec.export:
           fields['export'] = True
-        if spec.llm is not None:
-          fields['llm'] = spec.llm
+        if explicit is not None:
+          fields['llm'] = explicit[0]
         requested, _ = authority_request(
           BroType, fields, reading, reading.operator(), forward=False
         )
@@ -829,15 +908,22 @@ def _prepare_session(
         isolation=Isolation(cast(str, values['placement'])),
       )
       if resolved is None:
-        resolved = checked_recipe(
-          mission.descriptor, reading, None if spec.llm is None else (spec.llm, '--llm')
-        )
+        resolved = checked_recipe(mission.descriptor, reading, explicit)
       attachment = None
       if spec.repo is not None and not spec.resume:
         if not reading.installation.bro(spec.bro).attachable:
           raise ValueError(f'{spec.bro} is not attachable; drop --repo')
         attachment = AttachmentRequest('repo', {'repo': spec.repo, 'into': spec.into})
       scoped = credentials_for(mission, recording=not spec.no_trails)
+      if trail is not None:
+        history = trail.checked_history(
+          get_harness(spec.resolved_harness),
+          resolved.recipe,
+          at=spec.at,
+          recording=None if spec.no_trails else scoped,
+          isolation=spec.isolation,
+        )
+        trail_resume.check_new_workspace(spec.name)
       files, kinds = hydrate(scoped)
       spec = replace(
         spec,
@@ -906,12 +992,13 @@ def _prepare_session(
     with _session_attachment(spec, attachment) as resolved_attachment:
       base_ref = None if resolved_attachment is None else resolved_attachment.base
       attachments = () if resolved_attachment is None else (resolved_attachment.attachment,)
-      workspace = Workspace.ensure(
-        spec.name,
-        attachments,
-        spec.isolation,
-        tree=None if spec.tree is None else Path(spec.tree),
-      )
+      tree = None if spec.tree is None else Path(spec.tree)
+      if history is None:
+        workspace = Workspace.ensure(spec.name, attachments, spec.isolation, tree=tree)
+      else:
+        workspace = trail_resume.create_workspace(
+          session_lock, spec.name, attachments, spec.isolation, tree
+        )
   except (AttachmentMismatch, IsolationMismatch, RuntimeError, ValueError) as error:
     log.error('%s', error)
     return 1
@@ -921,7 +1008,10 @@ def _prepare_session(
     hydrated_kinds=kinds,
     mission=mission,
   )
-  return PreparedSession(spec, workspace, base_ref, launch, container_runtime, commit_id, summoned)
+  return (
+    PreparedSession(spec, workspace, base_ref, launch, container_runtime, commit_id, summoned),
+    history,
+  )
 
 
 def resume_recipe(spec: SessionSpec, reading: Reading) -> ResolvedRecipe:
@@ -929,9 +1019,7 @@ def resume_recipe(spec: SessionSpec, reading: Reading) -> ResolvedRecipe:
 
   recorded = ResolvedRecipe.from_dict(spec.resolved_recipe)
   if spec.llm is None:
-    providers.require_admitted(recorded.recipe)
-    reading.installation.check_provider(recorded.recipe.TYPE)
-    reading.installation.harnesses[spec.resolved_harness].harness.check_recipe(recorded.recipe)
+    check_recorded_recipe(recorded.recipe, reading, spec.resolved_harness)
     return recorded
   replacement = resolve_recipe(reading, spec.bro, spec.resolved_harness, (spec.llm, '--llm'))
   if spec.resolved_harness == 'bro' and replacement.recipe.WIRE != recorded.recipe.WIRE:

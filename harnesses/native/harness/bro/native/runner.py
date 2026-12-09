@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import TracebackType
@@ -46,6 +46,10 @@ def _observer_scope(observer: Observer) -> AbstractContextManager[Observer]:
   return nullcontext(observer)
 
 
+class ForkStartError(ValueError):
+  """A deferred fork could not open its continuation."""
+
+
 class Runner:
   """one bro-native conversation: the LLM it is sent through, the run log it
   writes, and the observer and broker channel it reports through.
@@ -82,6 +86,7 @@ class Runner:
     self._silence_clock = turn_end.SilenceClock()
     self._watchdog_gate = threading.Lock()
     self._llm: Optional[LLM] = None
+    self._pending_one_shot_fork: Callable[[Runner], LLM] | None = None
     self._conversation: Optional[LLM] = None
     # a bro renders only through an observer its caller passes: an embedding
     # application must not get terminal output, or a display session, it never
@@ -323,14 +328,25 @@ class Runner:
         effective_observer.on_event(TurnFailedEvent(refusal))
         raise BroRaised(refusal)
       try:
-        llm, messages = self._start(
-          input,
-          interactive=False,
-          hold=hold,
-          observer=effective_observer,
-          tracker=tracker,
-          surface=surface,
-        )
+        if self._pending_one_shot_fork is None:
+          llm, messages = self._start(
+            input,
+            interactive=False,
+            hold=hold,
+            observer=effective_observer,
+            tracker=tracker,
+            surface=surface,
+          )
+        else:
+          if tracker is not None:
+            raise ValueError('a continued run already has a tracker')
+          try:
+            llm = self._pending_one_shot_fork(self)
+          except (ValueError, OSError) as error:
+            raise ForkStartError(str(error)) from error
+          self._pending_one_shot_fork = None
+          self._conversation = llm
+          messages = self._continued_input(llm, input, effective_observer)
       except Exception as error:
         effective_observer.on_event(TurnFailedEvent(str(error)))
         raise
@@ -393,15 +409,9 @@ class Runner:
         effective_observer.on_event(TurnFailedEvent(str(error)))
         raise
     else:
-      if observer is not None:
-        # unlike the tracker, the observer is rebindable mid-conversation: a
-        # preseeded runner (bro.native.fork) built its LLM before the interactive
-        # surface existed, so the surface attaches its renderer on its first send.
-        self._observer = observer
-        self._llm.observer = observer
+      messages = self._continued_input(self._llm, message, observer)
       effective_observer = self._observer
       effective_observer.on_event(TurnStartedEvent(message))
-      messages = [UserMessage((Text(message),))]
     try:
       result = await self._llm.send(messages, request_timeout=request_timeout)
     except AnswerDelivered:
@@ -411,6 +421,13 @@ class Runner:
       raise
     effective_observer.on_event(TurnCompletedEvent(result))
     return result
+
+  def _continued_input(
+    self, llm: LLM, message: str, observer: Optional[Observer]
+  ) -> list[SystemPrompt | UserMessage]:
+    if observer is not None:
+      self._observer = llm.observer = observer
+    return [UserMessage((Text(message),))]
 
   async def _turns_until_settled(
     self, llm: LLM, messages: list[SystemPrompt | UserMessage], *, request_timeout: Optional[float]

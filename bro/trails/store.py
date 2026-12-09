@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from bro.base import credentials
+from bro.trails import wire
 from bro.trails.derivations import IndexReport
 from bro.trails.model import (
   AppendConflict as AppendConflict,
@@ -43,6 +44,7 @@ LIST_PAGE_SIZE = 100
 ROW_PAGE_SIZE = 100
 MAX_LIST_PAGE_SIZE = 100
 MAX_ROW_PAGE_SIZE = 500
+POSTGRES_DEFAULT_PORT = 5432
 
 
 class Started(TypedDict):
@@ -438,8 +440,9 @@ def check_rows(trail_id: str, extent: int, rows: Iterable[StoredRow]) -> Checked
   return {'trail_id': trail_id, 'extent': extent, 'digest': digest, 'ok': ok and extent == count}
 
 
-def local_root() -> Path:
-  return paths.trails_dir() / 'store'
+def local_root(trails_root: Path | None = None) -> Path:
+  """The local store's root under `trails_root`, by default the trails root this process resolves."""
+  return (paths.trails_dir() if trails_root is None else trails_root) / 'store'
 
 
 def resolve_config(store: credentials.Store) -> dict[str, Any]:
@@ -448,8 +451,74 @@ def resolve_config(store: credentials.Store) -> dict[str, Any]:
   return store.get_json('trails')
 
 
-def build_store(config: dict[str, Any]) -> TrailsStore:
+type _StoreLocation = (
+  tuple[Literal['local'], Path]
+  | tuple[Literal['service'], str]
+  | tuple[Literal['postgres'], str, str | None, str, str]
+)
+
+
+def _backend(config: dict[str, Any]) -> Literal['local', 'service', 'postgres']:
   backend = config.get('backend', 'service')
+  if backend == 'local' or backend == 'service' or backend == 'postgres':
+    return backend
+  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres, service')
+
+
+def _store_location(config: dict[str, Any], local_root: Path) -> _StoreLocation:
+  match _backend(config):
+    case 'local':
+      return 'local', local_root
+    case 'service':
+      base_url = config['base_url']
+      wire.parse_service_base_url(base_url)
+      return 'service', base_url
+    case 'postgres':
+      connection = config['connection']
+      return (
+        'postgres',
+        connection['host'],
+        connection.get('hostaddr'),
+        str(connection.get('port', POSTGRES_DEFAULT_PORT)),
+        connection['dbname'],
+      )
+
+
+def same_store(
+  first: dict[str, Any],
+  second: dict[str, Any],
+  *,
+  first_local_root: Path,
+  second_local_root: Path,
+) -> bool:
+  """Compare configured locations without opening either store."""
+  first_location = _store_location(first, first_local_root)
+  second_location = _store_location(second, second_local_root)
+  if first_location[0] == second_location[0] == 'local':
+    first_path = first_local_root.resolve()
+    second_path = second_local_root.resolve()
+    if first_path == second_path:
+      return True
+    try:
+      return first_path.samefile(second_path)
+    except FileNotFoundError:
+      return False
+  return first_location == second_location
+
+
+def describe_store(config: dict[str, Any], *, local_root: Path) -> str:
+  match _store_location(config, local_root):
+    case ('local', root):
+      return f'the local store at {root}'
+    case ('service', base_url):
+      return f'service {base_url}'
+    case ('postgres', host, hostaddr, port, dbname):
+      suffix = '' if hostaddr is None else f' hostaddr {hostaddr}'
+      return f'postgres {host}:{port}/{dbname}{suffix}'
+
+
+def build_store(config: dict[str, Any]) -> TrailsStore:
+  backend = _backend(config)
   if backend == 'local':
     from bro.trails.local import LocalStore
 
@@ -469,7 +538,7 @@ def build_store(config: dict[str, Any]) -> TrailsStore:
     if not all(isinstance(value, str) and value for value in (base_url, token)):
       raise InvalidRequest('trails service base_url and token must be non-empty strings')
     return NetworkStore(base_url, token)
-  raise InvalidRequest(f'unknown trails backend {backend!r}; known: local, postgres, service')
+  raise AssertionError(f'unhandled trails backend {backend!r}')
 
 
 def selects_local_storage(store: credentials.Store) -> bool:

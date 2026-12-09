@@ -32,6 +32,8 @@ from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.paths import (
   CONTAINER_PARTY_DIR,
   CONTAINER_SESSION_DIR,
+  CONTAINER_TRAILS_ROOT,
+  TRAILS_ROOT_ENV,
   ride_trails_dir,
   workspace_dir,
 )
@@ -625,6 +627,13 @@ class TestContainerCommand:
     assert launch.env['RIDE_BRO'] == 'dev'
     # the party's children carry the same additions
     assert h.run_started_party.call_args.kwargs['session_env'] == spec.env
+
+  def test_the_trails_root_is_the_launchs_own_above_env_additions(self):
+    spec = _spec(drop=True, env={TRAILS_ROOT_ENV: '/tmp/independent-recordings'})
+    with _ContainerHarness() as h:
+      assert ride_session.start_session(spec) == 0
+      environment = _prepared_container_environment(h.run_started_party.call_args.args[0])
+    assert environment[TRAILS_ROOT_ENV] == str(CONTAINER_TRAILS_ROOT)
 
   def test_local_trails_data_is_combined_with_claude_launch_data(self):
     with _ContainerHarness(secrets={'github', 'trails'}) as harness:
@@ -2056,6 +2065,7 @@ def test_configured_record_reaches_harness_argv_and_banner(
   from bro.base import host_config
   from bro.claude.claude_argv import build_claude_launch
   from bro.claude.mcp import MCPEndpoint
+  from bro.claude.restored_lines import RestoredLines
   from bro.llm.providers import format_recipe
   from bro.llm.resolved import ResolvedRecipe
   from bro.native.harness import BRO
@@ -2134,6 +2144,7 @@ def test_configured_record_reaches_harness_argv_and_banner(
       plugin_dir=None,
       launch_facts=FACTS,
       earlier_launches=0,
+      restored_lines=RestoredLines({}),
     )
     assert built.argv[built.argv.index('--model') + 1] == resolved.recipe.model
     assert built.argv[built.argv.index('--effort') + 1] == 'high'

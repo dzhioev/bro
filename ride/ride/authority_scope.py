@@ -441,6 +441,14 @@ def recipe_values(recipe: Recipe) -> dict[str, Value]:
   return values
 
 
+def check_recorded_recipe(recipe: Recipe, reading: Reading, harness: str) -> None:
+  """Refuse a recipe recorded earlier that the installation no longer admits or
+  that the installed `harness` does not serve."""
+  providers.require_admitted(recipe)
+  reading.installation.check_provider(recipe.TYPE)
+  reading.installation.harnesses[harness].harness.check_recipe(recipe)
+
+
 def checked_recipe(
   descriptor: Descriptor,
   reading: Reading,

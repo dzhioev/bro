@@ -17,7 +17,10 @@ It passes `RIDE_RESOLVED_RECIPE` verbatim as `--resolved-recipe`, so the native 
 The loop's prompt composes the hold's level text through `bro/bro.py:BaseBro.system_prompt_for`, from the hold its launch surface picks (`harnesses/native/harness/AGENTS.md`, "Display and holds").
 Boxed sessions run the same `do-ride` command summoned children get;
 unboxed sessions provision the workspace clone and run the runtime snapshot's `do-ride` under the same broker-root supervision and scoped credential store.
-A resume continues the newest session run log, without reading a trail store.
+A resume continues the newest session run log without reading a trail store.
+The runner passes `--fork` to `bro chat` or `bro run` according to the launch mode.
+The next log must sort after the continued log by filename;
+the runner refuses a name that would sort before it or match it.
 Before the run starts, the runner registers the lifetime's launch facts (`bro/reference/ride.md`, "The session executable") for the run log it names, from its step 0.
 
 ## Tool groups
@@ -55,9 +58,12 @@ A managed session names its run log under `<session dir>/bro/runs/` and starts `
 The recorder declares the run log id and format from its `open` entry, then appends exact step lines in bounded batches, attaching the tool lists those steps reference.
 It publishes the session's trail pointer, reports recording health and emits the trail mark for one-shot or summoned sessions.
 Each lifetime records a trail of its own.
-Before starting a continued log's trail, the recorder settles its predecessor's entry in `<session dir>/recording-map.json` and completes its trail from the local log, including tool lists and its end.
+A history restored from trails writes one log per bounded trail, with `open.restored: true`.
+A restored log carries only the tool lists its steps name and has no `end` entry.
+Before starting a continued log's trail, the recorder settles its predecessor's entry in the recording map.
+If the predecessor's trail was recorded in the workspace, the recorder completes it from the local log, including tool lists and its end.
 A predecessor unknown to the map is recorded whole, oldest ancestor first, with its recorded run facts and the session's location but no historical launch line, git state or summon attribution.
-The new trail's edge names the predecessor's trail and the continued step, with kind `resume`.
+The new trail's edge names the predecessor's trail and the continued step, with kind `trail` for a restored predecessor or `resume` otherwise.
 The recorder persists a minted trail id in the map before sending the start, so a lost reply retries the same start.
 The recorder stops after the run, making a final recording pass.
 Nested native runs write their own logs under the runtime root and neither record trails nor change the pointer.
@@ -94,14 +100,15 @@ Continuation keeps the recorded prompt byte for byte when that part equals the s
 otherwise it composes the whole prompt again.
 Persona changes alone do not replace the recorded prompt.
 Every replayed call must use the selected recipe's wire, checked before the new log opens.
-An unchanged prompt and provider/model can seed a server-chained wire at a completed call's response id;
-other continuations restore the wire from the local records.
+An unchanged prompt and provider/model can seed a server-chained wire at a completed call's response id unless the continued log is restored.
+Other continuations restore the wire from the local records.
 
 A resume's notice compares the launch facts with those of the newest log in the continued chain that the conversation takes a step from, its system-prompt step not counting;
 when that log registered none, the notice compares nothing.
-The runner hands it to `bro chat` through the suppressed `--resume-notice`, which requires `--fork`,
-and the run sends it as a `notification` step ahead of its first exchange's input, starting no turn of its own.
-An in-process `bro chat --fork` gives no notice and registers nothing.
+When that log is restored, the notice instead describes a continuation of another session's history without comparing launch facts.
+The runner passes `--resume-notice` with `--fork`,
+and the run records a `notification` step ahead of its first exchange's input, starting no turn of its own.
+An in-process fork outside a managed session is given no notice and registers no launch facts.
 
 ## In-process surfaces
 
@@ -109,6 +116,8 @@ An in-process `bro chat --fork` gives no notice and registers nothing.
 they use ambient credentials and create no workspace or scope.
 They read the live installation's home-layer stack (`bro/reference/ride.md`, "Recipe selection") on the bro harness, and only its recipe.
 `bro chat <bro> [what] --fork [RUN_LOG] [--at N]` continues a local run log and renders its bounded chain as history.
+`bro run <bro> <input> --fork [RUN_LOG] [--at N]` continues the same history for one input, with the one-shot prompt, turn-end and result handling.
+Both continue at the latest consistent step unless `--at` names a step.
 Omitting the path picks the bro's newest log by name among the default directory's 200 newest files, regardless of the surface that wrote it.
 The new log is created beside the continued one;
 `--run-log` naming another directory is refused.

@@ -1,17 +1,25 @@
 import contextlib
+import fcntl
+import select
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 import ride.clean as clean
+from bro.workspace.paths import workspaces_dir
 from ride.attachments import Attachment
 from ride.harness import SessionHarness
 from ride.repo_attachment import repo as repo_type
-from ride.workspace.metadata import Isolation
-from ride.workspace.model import Workspace
+from ride.workspace import model
+from ride.workspace.metadata import Isolation, WorkspaceNotFound
+from ride.workspace.model import SessionBusy, Workspace, WorkspaceActive
 
 
 def _workspace(name: str, repo: str, *, is_clean: bool):
@@ -186,3 +194,136 @@ def test_unreadable_records_are_named_listed_retained_and_force_removed(
     clean.clean_workspaces(names=['unreadable'])
   assert clean.clean_workspaces(force=True, names=['unreadable']) == 0
   assert not path.exists()
+
+
+@pytest.fixture
+def workspace_cleanup_only(monkeypatch):
+  monkeypatch.setattr(clean, 'installed_attachment_types', lambda: ())
+  monkeypatch.setattr(clean, 'clean_controls', lambda **_kwargs: (0, 0))
+  monkeypatch.setattr(clean, 'clean_runtime_bundles', lambda **_kwargs: (0, 0))
+  monkeypatch.setattr(clean, 'installed_harness_names', lambda: ())
+
+
+def test_dry_run_does_not_create_an_absent_workspace_namespace(workspace_cleanup_only):
+  assert not workspaces_dir().exists()
+  assert clean.clean_workspaces(dry_run=True) == 0
+  assert not workspaces_dir().exists()
+
+
+@pytest.mark.parametrize('when', ['before-lock', 'at-publication'])
+def test_clean_cannot_claim_a_workspace_during_creation(
+  when, workspace_cleanup_only, monkeypatch, caplog
+):
+  blocked = threading.Semaphore(0)
+  flock = fcntl.flock
+  write_metadata = model.write_metadata
+  rename = Path.rename
+
+  def observe_lock(file, operation):
+    if operation == fcntl.LOCK_EX and Path(file.name) == workspaces_dir() / '.lock':
+      try:
+        flock(file, operation | fcntl.LOCK_NB)
+      except BlockingIOError:
+        blocked.release()
+      else:
+        return
+    flock(file, operation)
+
+  def competing_start():
+    workspace = Workspace.ensure('new', (), Isolation.UNBOXED)
+    with pytest.raises(SessionBusy):
+      with workspace.hold_session_lock():
+        pytest.fail('a competing start claimed the newly published workspace')
+
+  monkeypatch.setattr(fcntl, 'flock', observe_lock)
+  with ThreadPoolExecutor(max_workers=2) as pool:
+    clean_result = None
+    start_result = None
+
+    def before_lock(path, metadata):
+      nonlocal clean_result, start_result
+      assert path.is_dir()
+      assert Workspace.all() == []
+      with pytest.raises(WorkspaceNotFound):
+        Workspace.open('new')
+      if when == 'before-lock':
+        clean_result = pool.submit(clean.clean_workspaces, force=True)
+        start_result = pool.submit(competing_start)
+        assert blocked.acquire(timeout=10), 'a contender did not reach the held namespace lock'
+        assert blocked.acquire(timeout=10), 'the other contender did not reach the namespace lock'
+        assert path.is_dir()
+      write_metadata(path, metadata)
+
+    def at_publication(staged, destination):
+      nonlocal clean_result
+      result = rename(staged, destination)
+      workspace = Workspace.open('new')
+      assert workspace.path == destination
+      with pytest.raises(WorkspaceActive):
+        with model.hold_workspace_removal(destination, set()):
+          pytest.fail('the published directory was unlocked at rename')
+      if when == 'at-publication':
+        clean_result = pool.submit(clean.clean_workspaces, force=True)
+        assert blocked.acquire(timeout=10), 'clean did not reach the held namespace lock'
+      return result
+
+    monkeypatch.setattr(model, 'write_metadata', before_lock)
+    monkeypatch.setattr(Path, 'rename', at_publication)
+    with Workspace.create_locked('new', (), Isolation.UNBOXED) as workspace:
+      assert clean_result is not None and clean_result.result(timeout=10) == 0
+      if start_result is not None:
+        start_result.result(timeout=10)
+      assert workspace.is_active(set())
+      assert not workspace.resume_file.exists()
+
+    assert not workspace.is_active(set())
+  if when == 'at-publication':
+    assert 'skip new: active session' in caplog.text
+
+
+@pytest.mark.parametrize('when', ['before-record', 'before-publication'])
+def test_clean_removes_staging_left_by_a_killed_launcher(when, workspace_cleanup_only):
+  source = """
+import sys
+from pathlib import Path
+from ride.workspace import model
+from ride.workspace.metadata import Isolation
+
+
+def pause(path):
+  print(path, flush=True)
+  input()
+
+
+if sys.argv[1] == 'before-record':
+  model.write_metadata = lambda path, _metadata: pause(path)
+else:
+  Path.rename = lambda path, _destination: pause(path)
+with model.Workspace.create_locked('interrupted', (), Isolation.UNBOXED):
+  raise AssertionError('the launcher was not killed')
+"""
+  with (
+    subprocess.Popen(
+      [sys.executable, '-c', source, when], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as launcher,
+    contextlib.ExitStack() as terminate,
+  ):
+    terminate.callback(launcher.kill)
+    assert launcher.stdout is not None
+    assert select.select([launcher.stdout], [], [], 10)[0], 'launcher did not reach the stop point'
+    ready = launcher.stdout.readline().strip()
+    assert ready, 'launcher exited without reaching the stop point'
+    staged = Path(ready)
+    assert staged.is_dir()
+    assert any(staged.iterdir()) == (when == 'before-publication')
+    launcher.kill()
+    assert launcher.wait(timeout=10) == -signal.SIGKILL
+
+  unrelated = workspaces_dir() / '.unrelated'
+  unrelated.mkdir()
+  assert Workspace.all() == []
+  assert clean.clean_workspaces(dry_run=True) == 0
+  assert staged.is_dir()
+  assert clean.clean_workspaces() == 0
+  assert not staged.exists()
+  assert unrelated.is_dir()

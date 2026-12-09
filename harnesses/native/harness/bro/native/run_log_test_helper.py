@@ -3,8 +3,10 @@ from pathlib import Path
 
 from bro.native.echo_declaration import Recipe as EchoRecipe
 from bro.native.harness import BRO
-from bro.native.run_log import RunLog
+from bro.native.run_log import RunLog, read
 from bro.registry import create_bro
+from bro.trails.history import HistoryRow, HistoryTrail
+from bro.trails.model import SCHEMA, Edge, Header, Run
 
 
 def session_environment(directory: Path) -> dict[str, str]:
@@ -65,3 +67,43 @@ def echo_call(writer, *, text='reply', calls=(), stopped=False):
     wire=wire,
     **({'stopped': 'failed'} if stopped else {}),
   )
+
+
+def history_trail(path: Path, trail_id: str, *, edge: Edge | None = None) -> HistoryTrail:
+  snapshot = read(path)
+  opened = snapshot.opened
+  rows = tuple(
+    HistoryRow(entry.step_number, entry.line)
+    for entry in snapshot.entries
+    if entry.step_number is not None
+  )
+  tools = {
+    entry.value['sha256']: entry.value['tools']
+    for entry in snapshot.entries
+    if entry.value['kind'] == 'tools'
+  }
+  run = Run(
+    harness='bro',
+    version=opened['version'],
+    bro=opened['bro'],
+    recipe=opened['recipe'],
+    interactive=opened['interactive'],
+    surface=opened['surface'],
+    hold=opened['hold'],
+  )
+  header = Header(
+    id=trail_id,
+    schema=SCHEMA,
+    record={'format': 'bro', 'version': opened['format'], 'id': path.stem},
+    run=run,
+    started_at=opened['at'],
+    last_alive_at=opened['at'],
+    end=None,
+    extent=len(rows),
+    index=None,
+    search=None,
+    tools=list(tools),
+  )
+  if edge is not None:
+    header['forked_from'] = edge
+  return HistoryTrail(header, rows, tools)

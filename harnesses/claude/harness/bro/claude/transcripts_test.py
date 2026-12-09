@@ -1,7 +1,33 @@
 import time
 from pathlib import Path
 
-from bro.claude.transcripts import Changes, read_lines_after, subagent_transcripts, watching
+import pytest
+
+from bro.claude.transcripts import (
+  Changes,
+  parse_line,
+  read_lines_after,
+  record_uuid,
+  subagent_transcripts,
+  watching,
+)
+
+
+@pytest.mark.parametrize(
+  'line,uuid',
+  [
+    ('{"type": "user", "uuid": "u1"}', 'u1'),
+    ('{"type": "system", "uuid": null}', None),
+    ('{"type": "system", "uuid": 7}', None),
+    ('{"type": "cost-state"}', None),
+    ('{"type": "user", "uuid": "u1", "text": "\\udfff"}', 'u1'),
+    ('["u1"]', None),
+    ('{"uuid": "u1"', None),
+    ('{"uuid": "u1", "cost": NaN}', None),
+  ],
+)
+def test_a_line_carries_the_string_uuid_of_the_object_it_holds(line, uuid):
+  assert record_uuid(parse_line(line)) == uuid
 
 
 class TestSubagentTranscripts:
