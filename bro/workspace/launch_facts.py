@@ -273,3 +273,19 @@ def resume_notice(facts: LaunchFacts, baseline: Optional[LaunchFacts]) -> str:
     if len(unchanged) > 0:
       comparison.append(f'Unchanged: {"; ".join(unchanged)}.')
   return '\n'.join((*_OPENING, *comparison, _CLOSING))
+
+
+def trail_resume_notice() -> str:
+  return '\n'.join(
+    (
+      '[notice: this run continues a conversation recorded by another session, in a new process.',
+      "Jobs, watches and summoned children of that session are not this run's, "
+      'and nothing they sent is waiting in your inbox.',
+      "The working directory is this run's own and may hold none of that session's files.",
+      'The runtime, the recipe, your credentials and what you may summon may differ from that '
+      "session's: spell and reference texts you loaded earlier may differ; "
+      'load one again before you rely on its wording.',
+      "The mission, the trail and the other session facts are this run's own: "
+      'call bro::banner for them.]',
+    )
+  )

@@ -208,7 +208,7 @@ class RecordingMap:
     candidate.save()
     self.records = records
 
-  def save(self) -> None:
+  def save(self, *, replace_existing: bool = True) -> None:
     value = {
       'format': 1,
       'records': {
@@ -229,4 +229,7 @@ class RecordingMap:
         json.dump(value, stream, ensure_ascii=False, allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
-      temporary.replace(self.path)
+      if replace_existing:
+        temporary.replace(self.path)
+      else:
+        os.link(temporary, self.path)
