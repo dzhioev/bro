@@ -55,7 +55,24 @@ def _add_mode_flags(parser: Parser) -> None:
     '--workspace',
     default=None,
     metavar='NAME',
-    help='pin or reuse NAME (pinned workspaces are always kept)',
+    help='pin or reuse NAME (pinned workspaces are always kept); with --from-trail, NAME must be '
+    'new',
+  )
+  parser.add_argument(
+    '--from-trail',
+    dest='from_trail',
+    default=None,
+    metavar='TRAIL_ID',
+    help='continue the conversation TRAIL_ID records, in a workspace of its own, on the harness '
+    'that recorded it; its harness and recipe are the defaults for --harness and --llm',
+  )
+  parser.add_argument(
+    '--at',
+    type=int,
+    default=None,
+    metavar='STEP',
+    help='continue the --from-trail conversation through STEP of that trail rather than through '
+    'its last row',
   )
   add_harness_flags(parser)
   add_session_flags(parser, include_bro=False)
@@ -226,6 +243,13 @@ def _parse(parser: Parser, argv: list[str]) -> dict:
   return _parse_mode(parser, argv)
 
 
+def _check_trail_flags(parser: Parser, args: dict) -> None:
+  if args['at'] is not None and args['from_trail'] is None:
+    parser.error('--at requires --from-trail')
+  if args['from_trail'] is not None and args['summoned'] is not None:
+    parser.error('--summoned continues no trail; drop --from-trail')
+
+
 def _bootstrap_mode_runtime(parser: Parser, args: dict, launch_argv: list[str]) -> None:
   token = args.get('summoned')
   runtime = args.get('runtime_bundle')
@@ -253,6 +277,8 @@ def _start_mode(parser: Parser, args: dict, *, solo: bool) -> int:
   repo_argument = args.pop('repo')
   tree_argument = args.pop('tree')
   runtime_argument = args.pop('runtime_bundle')
+  from_trail = args.pop('from_trail')
+  at = args.pop('at')
   summoned = None if summoned_token is None else _peek_summoned(parser, summoned_token)
   if summoned is not None:
     if repo_argument is not None:
@@ -331,6 +357,8 @@ def _start_mode(parser: Parser, args: dict, *, solo: bool) -> int:
     harness_set=selected_harness is not None,
     tree=tree,
     runtime_bundle=runtime_bundle,
+    from_trail=from_trail,
+    at=at,
     **args,
   )
   if user_scope_overrides is not None:
@@ -387,6 +415,7 @@ def alias_main(argv: list[str], *, solo: bool) -> int:
   )
   _configure_mode_parser(parser, solo=solo)
   args = _parse_mode(parser, argv)
+  _check_trail_flags(parser, args)
   launch_argv = ['ride', 'solo' if solo else 'along', *argv[1:]]
   _bootstrap_mode_runtime(parser, args, launch_argv)
   return _start_mode(parser, args, solo=solo)
@@ -398,6 +427,7 @@ def main(argv: list[str]) -> Optional[int]:
   args = _parse(parser, argv)
   command = args.pop('cmd')
   if command in ('solo', 'along'):
+    _check_trail_flags(parser, args)
     _bootstrap_mode_runtime(parser, args, argv)
   elif command == 'override':
     try:

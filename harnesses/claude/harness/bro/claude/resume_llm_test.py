@@ -13,22 +13,29 @@ the request and the transcript ahead of the next user line; a resume that
 ends before any input has to leave no line carrying a uuid, and so does the
 session in a transcript it switches from with `/branch` or `/resume`. The route
 through `ride` resumes a recorded session, branches it, and reads the trails it
-got, one per stretch, and the notice its transcript carries."""
+got, one per stretch, and the notice its transcript carries. The trail resume
+routes continue a dropped one-shot run from its trail, continue a running
+conversation from an earlier step in a workspace of their own and resume that
+workspace, and read each new trail's edge."""
 
 import json
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
 import pytest
 
-from bro.base import configs
+from bro.base import configs, credentials
 from bro.base.spawn import console_script
 from bro.claude import claude_release
+from bro.claude.credentials import AUTH_KIND
 from bro.claude.live_claude_test_helper import (
   AWAIT_SECONDS,
   REQUIRES_CLAUDE_CREDENTIAL,
@@ -36,6 +43,7 @@ from bro.claude.live_claude_test_helper import (
   bounded,
   claude_config,
   claude_environment,
+  claude_token,
   print_turn,
   replied,
   session_transcripts,
@@ -46,9 +54,11 @@ from bro.claude.live_claude_test_helper import (
 from bro.claude.provisioning import claude_code_version
 from bro.monitor import workspace_session_dir
 from bro.trails.local import LocalStore
+from bro.trails.model import TrailNotFound
 from bro.trails.record.recording_map import FILENAME
-from bro.workspace.launch_facts import Launches, resume_notice
+from bro.workspace.launch_facts import Launches, resume_notice, trail_resume_notice
 from bro.workspace.paths import ride_trails_dir, workspace_dir
+from ride.workspace.store import materialize_scoped_store
 
 pytestmark = REQUIRES_CLAUDE_CREDENTIAL
 
@@ -439,3 +449,207 @@ def test_a_resumed_and_branched_session_records_resume_and_branch_trails(
       'kind': 'branch',
     }
   assert branched['spans'] == [[last_copied + 1, None]]
+
+
+@pytest.fixture
+def claude_only_store() -> Iterator[Path]:
+  """a private credential store holding the claude_code credential and no trails
+  credential, so a session records to the local store and a trail resume reads its
+  history there; removed with the probe."""
+  token = claude_token()
+  assert token is not None
+  with tempfile.TemporaryDirectory(prefix='claude-only-store-') as directory:
+    material = f'{credentials.MATERIAL_DIR}/{AUTH_KIND}{credentials.MATERIAL_SUFFIX}'
+    yield materialize_scoped_store({material: token.encode()}, Path(directory) / 'store')
+
+
+def _local_environment(data: Path, store: Path) -> dict[str, str]:
+  return {**os.environ, 'XDG_DATA_HOME': str(data), 'BRO_STORE': str(store)}
+
+
+def _extent(store: LocalStore, trail_id: str) -> int:
+  """the rows `store` holds of `trail_id`, none before its recorder starts it."""
+  try:
+    return store.get_trail(trail_id)['extent']
+  except TrailNotFound:
+    return 0
+
+
+def _local_store(data: Path, claude: Path) -> Path:
+  """the root of the local store under the runtime root `data` holds, with the
+  pinned Claude Code seeded there."""
+  with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(data)}):
+    claude_release.seed_binary(claude, claude_code_version(), claude_release.host_platform())
+    return ride_trails_dir() / 'store'
+
+
+def _projects(data: Path, name: str) -> Path:
+  with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(data)}):
+    return workspace_dir(name) / 'claude' / 'projects'
+
+
+def _session(data: Path, name: str) -> Path:
+  with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(data)}):
+    return workspace_session_dir(workspace_dir(name))
+
+
+_LAUNCH = ('--unboxed', '--hold', 'unattended')
+
+
+def test_a_dropped_solo_run_is_asked_a_follow_up_from_its_trail(
+  tmp_path: Path, claude: Path, claude_only_store: Path
+) -> None:
+  data = tmp_path / 'data'
+  data.mkdir()
+  store_root = _local_store(data, claude)
+  environment = _local_environment(data, claude_only_store)
+  run = partial(
+    subprocess.run,
+    env=environment,
+    capture_output=True,
+    text=True,
+    timeout=SESSION_TIMEOUT_SECONDS,
+  )
+  ride = console_script('ride')
+  recorded = run(
+    [
+      ride,
+      'solo',
+      *_LAUNCH,
+      *('--harness', 'claude', '--llm', 'anthropic:claude-haiku-5-5', 'bro'),
+      'The codeword is PLUM. Reply with the single word NOTED.',
+    ]
+  )
+  assert recorded.returncode == 0, recorded.stderr
+  assert not [path for path in (data / 'ride' / 'workspaces').iterdir() if path.is_dir()]
+  with LocalStore(store_root) as store:
+    [trail] = store.iter_trails()
+
+  follow_up = run(
+    [
+      ride,
+      'solo',
+      *_LAUNCH,
+      *('--workspace', 'follow-up', '--from-trail', trail['id'], 'bro'),
+      'What is the codeword? Reply with that single word.',
+    ]
+  )
+  assert follow_up.returncode == 0, follow_up.stderr
+  assert 'PLUM' in follow_up.stdout
+  [transcript] = session_transcripts(_projects(data, 'follow-up'))
+  records = transcript_records(transcript)
+  restored = records[: trail['extent']]
+  user = next(
+    line for line, record in enumerate(records[len(restored) :]) if record.get('type') == 'user'
+  )
+  [context] = [
+    record['attachment']['content']
+    for record in records[len(restored) :][:user]
+    if record.get('type') == 'attachment'
+    and record['attachment']['type'] == 'hook_additional_context'
+  ]
+  assert context == [trail_resume_notice()]
+  restored_entry, continued = _entries(_session(data, 'follow-up'))[transcript.stem]
+  assert restored_entry['id'] == trail['id'] and restored_entry['restored']
+  with LocalStore(store_root) as store:
+    assert store.get_trail(continued['id']).get('forked_from') == {
+      'trail_id': trail['id'],
+      'step': trail['extent'] - 1,
+      'kind': 'trail',
+    }
+
+
+def test_a_running_conversation_is_branched_from_an_earlier_step_and_the_branch_resumed(
+  tmp_path: Path, claude: Path, claude_only_store: Path
+) -> None:
+  data = tmp_path / 'data'
+  data.mkdir()
+  store_root = _local_store(data, claude)
+  environment = _local_environment(data, claude_only_store)
+  ride = console_script('ride')
+  original_tree, branch_tree = tmp_path / 'original', tmp_path / 'branch'
+  original_tree.mkdir()
+  branch_tree.mkdir()
+  original = [
+    ride,
+    'along',
+    *_LAUNCH,
+    *('--workspace', 'original', '--tree', str(original_tree)),
+    *('--harness', 'claude', '--llm', 'anthropic:claude-haiku-5-5', 'bro'),
+  ]
+  with bounded(SESSION_TIMEOUT_SECONDS), terminal(original, environment, original_tree) as tui:
+    tui.await_drawn(f'Claude Code v{claude_code_version()}', timeout=AWAIT_SECONDS)
+    projects = _projects(data, 'original')
+    tui.type_line('The codeword is PLUM. Reply with the single word NOTED.')
+    wait_until(lambda: len(session_transcripts(projects)) == 1, 'no transcript')
+    [transcript] = session_transcripts(projects)
+    wait_until(lambda: replied(transcript_records(transcript), 'NOTED'), 'no first reply')
+    first_reply = next(
+      line
+      for line, record in enumerate(transcript_records(transcript))
+      if replied([record], 'NOTED')
+    )
+    tui.type_line('The codeword is now PEAR. Reply with the single word CHANGED.')
+    wait_until(lambda: replied(transcript_records(transcript), 'CHANGED'), 'no second reply')
+    second_reply = next(
+      line
+      for line, record in enumerate(transcript_records(transcript))
+      if replied([record], 'CHANGED')
+    )
+    session = _session(data, 'original')
+    wait_until(lambda: transcript.stem in _entries(session), 'no trail for the conversation')
+    [entry] = _entries(session)[transcript.stem]
+    with LocalStore(store_root) as store:
+      wait_until(
+        lambda: _extent(store, entry['id']) > second_reply, 'the second reply is not recorded'
+      )
+
+    branch = [
+      ride,
+      'along',
+      *_LAUNCH,
+      *('--workspace', 'branch', '--tree', str(branch_tree)),
+      *('--from-trail', entry['id'], '--at', str(first_reply), 'bro'),
+    ]
+    with terminal(branch, environment, branch_tree) as branched:
+      branched.await_drawn(f'Claude Code v{claude_code_version()}', timeout=AWAIT_SECONDS)
+      branched.type_line('What is the codeword? Reply with that single word.')
+      [restored] = session_transcripts(_projects(data, 'branch'))
+      wait_until(
+        lambda: replied(transcript_records(restored)[first_reply + 1 :], 'PLUM'),
+        'no reply from the branch',
+      )
+      branch_session = _session(data, 'branch')
+      wait_until(
+        lambda: len(_entries(branch_session)[restored.stem]) == 2, 'no trail for the branch'
+      )
+      branched.type_line('/exit')
+      assert branched.process.wait() == 0
+    assert tui.process.poll() is None
+    with LocalStore(store_root) as store:
+      assert store.get_trail(entry['id'])['end'] is None
+    tui.type_line('/exit')
+    assert tui.process.wait() == 0
+
+  assert not replied(transcript_records(restored)[first_reply + 1 :], 'PEAR')
+  _, branched_entry = _entries(branch_session)[restored.stem]
+  with LocalStore(store_root) as store:
+    assert store.get_trail(branched_entry['id']).get('forked_from') == {
+      'trail_id': entry['id'],
+      'step': first_reply,
+      'kind': 'trail',
+    }
+
+  argv = [ride, 'resume', 'branch']
+  with bounded(SESSION_TIMEOUT_SECONDS), terminal(argv, environment, branch_tree) as resumed:
+    resumed.await_drawn(f'Claude Code v{claude_code_version()}', timeout=AWAIT_SECONDS)
+    resumed.type_line('Reply with the single word THREE.')
+    wait_until(lambda: replied(transcript_records(restored), 'THREE'), 'no reply to the resume')
+    wait_until(lambda: len(_entries(branch_session)[restored.stem]) == 3, 'no trail for the resume')
+    resumed.type_line('/exit')
+    assert resumed.process.wait() == 0
+  *_, previous, current = _entries(branch_session)[restored.stem]
+  with LocalStore(store_root) as store:
+    edge = store.get_trail(current['id']).get('forked_from')
+  assert edge is not None
+  assert (edge['trail_id'], edge['kind']) == (previous['id'], 'resume')

@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import tempfile
 from abc import ABC, abstractmethod
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Optional
@@ -142,15 +142,15 @@ def _cleanup_image() -> Optional[str]:
   return next((line for line in listed.stdout.split() if '<none>' not in line), None)
 
 
-def _remove_container_dir(path: Path, image: Optional[str]) -> None:
+def _remove_container_dir(path: Path, cleanup_image: Callable[[], Optional[str]]) -> None:
   """remove a boxed workspace's directory, including files the host user
   can't unlink.
 
   container processes can leave files owned by uids that don't match the host
   user (e.g. a pre-fix `ride exec` ran as root), which a host-side rmtree hits
   EPERM on. try a plain rmtree first, then escalate to deleting from inside a
-  throwaway root container, which can unlink regardless of owner. raises
-  RuntimeError if removal fails.
+  throwaway root container of the image `cleanup_image` finds, which can unlink
+  regardless of owner. raises RuntimeError if removal fails.
   """
   try:
     shutil.rmtree(path)
@@ -159,6 +159,7 @@ def _remove_container_dir(path: Path, image: Optional[str]) -> None:
     return
   except PermissionError:
     pass
+  image = cleanup_image()
   if image is None:
     raise RuntimeError(
       f'{path}: contains files owned by an in-container uid and no session image '
@@ -225,7 +226,7 @@ def hold_workspace_removal(path: Path, mounts: set[str]) -> Generator[None]:
 
 def remove_workspace_path(path: Path) -> None:
   """Remove a workspace whose metadata cannot select an isolation subclass."""
-  _remove_container_dir(path, _cleanup_image())
+  _remove_container_dir(path, _cleanup_image)
 
 
 class Workspace(ABC):
@@ -549,7 +550,7 @@ class BoxedWorkspace(Workspace):
     del force
 
   def _remove_dir(self) -> None:
-    _remove_container_dir(self.path, _cleanup_image())
+    _remove_container_dir(self.path, _cleanup_image)
 
 
 _ISOLATIONS: dict[Isolation, type[Workspace]] = {

@@ -3963,6 +3963,76 @@ def test_resume_rechecks_operator_rules_and_recomputes_the_default_credential_pi
   assert json.loads(report.read_text()) == ['first-github', 'second-github']
 
 
+_RESUMED_HEAD_PROBE = """
+import subprocess
+from pathlib import Path
+
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+Path('/tree/.resumed-head').write_text(head)
+"""
+
+
+def test_a_boxed_resume_after_a_failed_trail_resume_runs_in_the_tree_at_its_base(
+  isolated_env: IsolatedEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  import ride.cli as ride_cli
+  import ride.session as ride_session
+  from bro.base.lulid import lulid
+  from bro.native.run_log_test_helper import conversation_log, echo_call, history_trail
+  from bro.trails.local import LocalStore
+  from bro.trails.store import local_root
+  from ride.workspace.model import Workspace
+
+  env = isolated_env
+  monkeypatch.setenv('HOME', str(env.home))
+  monkeypatch.setenv('XDG_DATA_HOME', str(env.data_home))
+  repository = _permission_repository(env, 'trail-resume')
+  base = subprocess.check_output(
+    ['git', '-C', str(repository.git_dir), 'rev-parse', 'HEAD'], text=True
+  ).strip()
+  (repository.git_dir / 'later').write_text('a commit past the base\n')
+  subprocess.run(['git', 'add', 'later'], cwd=repository.git_dir, check=True)
+  subprocess.run(['git', 'commit', '--quiet', '-m', 'later'], cwd=repository.git_dir, check=True)
+
+  writer = conversation_log(env.root / 'trail-resume.jsonl')
+  writer.step('user_input', 'recorded-input')
+  echo_call(writer, text='recorded-input')
+  writer.end('ok')
+  trail = history_trail(writer.path, lulid())
+  with LocalStore(local_root()) as store:
+    store.start_trail(
+      {'id': trail.header['id'], 'record': trail.header['record'], 'run': trail.header['run']}
+    )
+    store.append_records(
+      trail.header['id'], 0, [row.record for row in trail.rows], tools=trail.tools
+    )
+
+  monkeypatch.setattr(ride_cli, 'reexec_from_runtime', lambda *_arguments: None)
+  monkeypatch.setattr(ride_session, 'reexec_from_runtime', lambda *_arguments: None)
+  name = f'{_NAME_PREFIX}trail-resume-into'
+
+  def container_never_starts(*_arguments, **_keywords):
+    raise RuntimeError('the container did not start')
+
+  with monkeypatch.context() as failing:
+    failing.setattr(ride_session, 'started_party_launch', container_never_starts)
+    launch = ['ride', 'solo', '--workspace', name, '--repo', repository.identity, '--into', base]
+    assert ride_cli.main([*launch, '--from-trail', trail.header['id'], 'bro', 'continue']) == 1
+  workspace = Workspace.open(name)
+  assert workspace.resume_file.is_file()
+
+  container_launch = ride_session.container_launch
+
+  def probed(*arguments, **keywords):
+    launch = container_launch(*arguments, **keywords)
+    return replace(launch, command=[_RUNTIME_PYTHON, '-c', _RESUMED_HEAD_PROBE], tty=False)
+
+  monkeypatch.setattr(ride_session, 'container_launch', probed)
+  assert ride_cli.main(['ride', 'resume', name]) == 0
+  assert (workspace.tree / '.resumed-head').read_text() == base
+  assert env.live_containers() == []
+
+
 def test_root_flags_are_checked_against_the_operator_authority(
   isolated_env: IsolatedEnv, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
