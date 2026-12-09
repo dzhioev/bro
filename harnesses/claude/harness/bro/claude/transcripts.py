@@ -1,17 +1,67 @@
-"""following a Claude Code session's transcript files as they grow.
+"""reading a Claude Code session's transcript files as they grow.
 
 Claude writes a session's main thread to one jsonl *segment* in the projects dir
 and the turns of each subagent it spawns to a transcript of its own under the
 segment's companion dir. Claude appends whole lines, so a reader takes the
 complete ones and leaves a line still being written for its next read.
+A trail records each line as a row of the `claude` record format.
 """
 
 import contextlib
+import json
 import threading
 from collections.abc import Generator
+from datetime import datetime
 from pathlib import Path
+from typing import Any, NoReturn, Optional
 
 import watchfiles
+
+RECORD_FORMAT = 'claude'
+RECORD_VERSION = 1
+
+
+def _not_json(constant: str) -> NoReturn:
+  raise ValueError(f'{constant} is no JSON value')
+
+
+def parse_line(line: str) -> Optional[dict[str, Any]]:
+  """the object a transcript line holds as JSON, as Claude Code reads it, or None
+  for a line that holds none. A string keeps an escaped lone surrogate."""
+  try:
+    value = json.loads(line, parse_constant=_not_json)
+  except (ValueError, RecursionError):
+    return None
+  return value if isinstance(value, dict) else None
+
+
+def record_uuid(record: Optional[dict[str, Any]]) -> Optional[str]:
+  """the record uuid a transcript line carries, given the object it holds
+  (`parse_line`): its `uuid` member, when that is a string. Claude Code's
+  bookkeeping lines carry none."""
+  uuid = record.get('uuid') if record is not None else None
+  return uuid if isinstance(uuid, str) else None
+
+
+def written_at(record: dict[str, Any]) -> datetime:
+  """when a record carrying a uuid was written, by its `timestamp`: an ISO 8601
+  time that names its offset, which orders the records of every transcript of a
+  session, a copied record keeping its original's."""
+  uuid = record_uuid(record)
+  if uuid is None:
+    raise ValueError('record carries no uuid')
+  timestamp = record.get('timestamp')
+  if not isinstance(timestamp, str):
+    raise ValueError(f'record {uuid} carries no timestamp')
+  try:
+    written = datetime.fromisoformat(timestamp)
+  except ValueError as error:
+    raise ValueError(
+      f'record {uuid} has a timestamp {timestamp!r} that is no ISO 8601 time'
+    ) from error
+  if written.utcoffset() is None:
+    raise ValueError(f'record {uuid} has a timestamp {timestamp!r} that names no offset')
+  return written
 
 
 def subagent_transcripts(segment: Path) -> list[Path]:

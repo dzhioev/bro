@@ -23,6 +23,7 @@ from bro.claude import native_tools
 from bro.claude.assembly import persona_servers
 from bro.claude.harness import recipe
 from bro.claude.mcp import MCPEndpoint, http_mcp_config
+from bro.claude.restored_lines import RestoredLines
 from bro.claude.session_end_state import ANSWER_TOOL, RAISE_TOOL
 from bro.claude.statusline import REFRESH_SECONDS, statusline_command
 from bro.claude.system_prompt import session_append_prompt
@@ -111,13 +112,18 @@ def session_end_hooks() -> dict:
   return {'PostToolUse': [{'matcher': tool, 'hooks': [stop]} for tool in (ANSWER_TOOL, RAISE_TOOL)]}
 
 
-def session_start_hooks(earlier_launches: int, launch_facts: LaunchFacts) -> dict:
+def session_start_hooks(
+  earlier_launches: int, launch_facts: LaunchFacts, restored_lines: RestoredLines
+) -> dict:
   """the `hooks` settings block registering `launch_facts` for each transcript the
-  session starts writing, after the `earlier_launches` entries of earlier lifetimes."""
+  session starts writing, after the `earlier_launches` entries of earlier lifetimes,
+  and opening a resume whose history ends in one of `restored_lines` with the
+  trail resume's notice."""
   command = _settings_command(
     'bro.claude.session_start',
     str(earlier_launches),
     json.dumps(launch_facts.to_wire(), separators=(',', ':')),
+    json.dumps(restored_lines.to_wire(), separators=(',', ':')),
   )
   return {'SessionStart': [{'hooks': [{'type': 'command', 'command': command}]}]}
 
@@ -201,6 +207,7 @@ def build_claude_launch(
   plugin_dir: Optional[Path],
   launch_facts: LaunchFacts,
   earlier_launches: int,
+  restored_lines: RestoredLines,
 ) -> ClaudeLaunch:
   """build the claude argv for a session.
 
@@ -215,7 +222,8 @@ def build_claude_launch(
   its hooks touch. `plugin_dir` is the session's copy of ride's Claude plugin
   (`bro.claude.claude_plugin`); None for a session that loads none.
   `launch_facts` are the lifetime's, which its `SessionStart` hook registers
-  after the `earlier_launches` entries the session's launch-facts file holds.
+  after the `earlier_launches` entries the session's launch-facts file holds;
+  `restored_lines` are the lines the lifetime takes as restored from trails.
   """
   from bro.registry import create_bro
 
@@ -245,7 +253,7 @@ def build_claude_launch(
   for block in (
     session_end_hooks(),
     activity_hooks(activity_file),
-    session_start_hooks(earlier_launches, launch_facts),
+    session_start_hooks(earlier_launches, launch_facts, restored_lines),
   ):
     for event, entries in block.items():
       hooks.setdefault(event, []).extend(entries)

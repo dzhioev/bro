@@ -7,12 +7,20 @@ from typing import Optional
 import pytest
 
 from bro.claude import session_start
+from bro.claude.restored_lines import RestoredLines
 from bro.monitor import SESSION_DIR_ENV
-from bro.workspace.launch_facts import Launch, Launches, LaunchFacts, resume_notice
+from bro.workspace.launch_facts import (
+  Launch,
+  Launches,
+  LaunchFacts,
+  resume_notice,
+  trail_resume_notice,
+)
 from bro.workspace.launch_facts_test_helper import FACTS
 
 _EARLIER = FACTS
 _UPDATED = dataclasses.replace(FACTS, runtime='5d0c41aa90e2')
+_NONE_RESTORED = RestoredLines({})
 
 
 class _Session:
@@ -30,8 +38,8 @@ class _Session:
   def transcript(self, name: str) -> Path:
     return self.projects / f'{name}.jsonl'
 
-  def lifetime(self, facts: LaunchFacts) -> '_Lifetime':
-    return _Lifetime(self, facts, len(Launches.load(self.directory).entries))
+  def lifetime(self, facts: LaunchFacts, restored: RestoredLines = _NONE_RESTORED) -> '_Lifetime':
+    return _Lifetime(self, facts, len(Launches.load(self.directory).entries), restored)
 
   def start(self, lifetime: '_Lifetime', transcript: Path, source: str) -> Optional[str]:
     payload = {
@@ -42,7 +50,12 @@ class _Session:
       'source': source,
     }
     self._monkeypatch.setattr('sys.stdin', io.StringIO(json.dumps(payload)))
-    argv = ['session_start', str(lifetime.earlier), json.dumps(lifetime.facts.to_wire())]
+    argv = [
+      'session_start',
+      str(lifetime.earlier),
+      json.dumps(lifetime.facts.to_wire()),
+      json.dumps(lifetime.restored.to_wire()),
+    ]
     assert session_start.main(argv) == 0
     output = self._capsys.readouterr().out
     if output == '':
@@ -58,6 +71,7 @@ class _Lifetime:
   session: _Session
   facts: LaunchFacts
   earlier: int
+  restored: RestoredLines
 
 
 def _write(transcript: Path, *records: dict) -> None:
@@ -146,3 +160,44 @@ def test_a_start_other_than_a_resume_registers_without_a_notice(session, source)
   _history(transcript, 'a', 'b')
   assert session.start(session.lifetime(_UPDATED), transcript, source) is None
   assert Launches.load(session.directory).entries == (Launch('t1', 2, _UPDATED),)
+
+
+def _restored(session: _Session) -> tuple[Path, RestoredLines]:
+  """a transcript a trail resume wrote: a history ending in a bookkeeping line,
+  all of it restored."""
+  transcript = session.transcript('restored')
+  _history(transcript, 'a', 'b')
+  _write(transcript, {'type': 'last-prompt'})
+  return transcript, RestoredLines({'restored': (range(3),)})
+
+
+def test_a_restored_history_opens_with_the_trail_resumes_notice(session):
+  transcript, restored = _restored(session)
+  notice = session.start(session.lifetime(_EARLIER, restored), transcript, 'resume')
+  assert notice == trail_resume_notice()
+  assert Launches.load(session.directory).entries == (Launch('restored', 3, _EARLIER),)
+
+
+def test_a_later_lifetime_gets_it_too_while_none_kept_history(session):
+  transcript, restored = _restored(session)
+  session.start(session.lifetime(_EARLIER, restored), transcript, 'resume')
+  _bookkeeping(transcript)
+  notice = session.start(session.lifetime(_UPDATED, restored), transcript, 'resume')
+  assert notice == trail_resume_notice()
+
+
+def test_the_regular_notice_follows_a_lifetime_that_kept_history(session):
+  transcript, restored = _restored(session)
+  session.start(session.lifetime(_EARLIER, restored), transcript, 'resume')
+  _history(transcript, 'notice', 'reply')
+  _bookkeeping(transcript)
+  notice = session.start(session.lifetime(_UPDATED, restored), transcript, 'resume')
+  assert notice == resume_notice(_UPDATED, _EARLIER)
+
+
+def test_a_line_whose_uuid_is_null_carries_none(session):
+  transcript, restored = _restored(session)
+  session.start(session.lifetime(_EARLIER, restored), transcript, 'resume')
+  _write(transcript, {'type': 'system', 'uuid': None})
+  notice = session.start(session.lifetime(_UPDATED, restored), transcript, 'resume')
+  assert notice == trail_resume_notice()

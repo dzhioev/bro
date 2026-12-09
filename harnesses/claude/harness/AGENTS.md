@@ -19,7 +19,7 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   It contributes the `persona:` resolver through `bro.mcp.targets`, which reads that hold off `BRO_HOLD` and refuses to resolve outside a managed session.
 - `runner.py` — the Claude harness run under `ride/do_ride.py`:
   pinned absolute binary selection per isolation, the brash policy of a finite command list and the refusal of competing hooks before it,
-  resume-id lookup, hold and kill wiring, session MCP server, recorder, usage publisher, readiness gate, the Bash tool's shell prefix, MCP backstops, and Claude process lifetime.
+  resume-id lookup, the lifetime's restored lines, hold and kill wiring, session MCP server, recorder, usage publisher, readiness gate, the Bash tool's shell prefix, MCP backstops, and Claude process lifetime.
 - `competing_hooks.py` — where the pinned Claude Code loads a session's own `PreToolUse` hooks, and which of them could rewrite a gated tool's call after its gate.
 - `interrupt.py` — the two ways the runner runs Claude, and how each is ended so its last turn reaches the transcript.
   Print mode runs over stream-json as the harness's `bro.turn_end` port, settling each turn end and ended by SIGINT;
@@ -45,9 +45,13 @@ The package `bro.claude` imports nothing from its `__init__.py`.
 - `shell_prefix.py` — the shell claude's Bash commands run in, pinned, and the prefix script through which each of them gets the session's PATH.
 - `claude_config.py` — the config root a session names through `CLAUDE_CONFIG_DIR` and the `claude/` state dir under a workspace:
   settings, the project-dir encoding and transcript paths, subject reads, provisioning, and the container mount and env that carry it in.
-- `transcripts.py` — following a session's transcript files as they grow:
-  the transcripts of the subagents a segment spawned, the complete lines a file holds past an offset, and a `watchfiles` watch that wakes a reader on every transcript write.
-- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment and that segment's subagents, billing each response once through a separate projector fold per transcript.
+- `transcripts.py` — reading a session's transcript files as they grow:
+  the transcripts of the subagents a segment spawned, the complete lines a file holds past an offset, and a `watchfiles` watch that wakes a reader on every transcript write;
+  the record format a trail holds a line in, and the one test of a line that carries a `uuid` and of the `timestamp` it is ordered by, which every reader of a transcript shares.
+- `restoring.py` — a bounded trail history written as one transcript under a new session id, with a restored map entry per chain trail, and the histories the harness refuses to write so.
+- `restored_lines.py` — the transcript lines a lifetime takes as restored from trails, read once off the recording map (`reference.md`, "The session runner").
+- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment and that segment's subagents,
+  billing each response once through a separate projector fold per transcript, and leaving out restored lines and the copies of them.
 - `mcp.py` — session-local HTTP MCP server lifetime and Claude MCP config.
 - `recorder.py` — Claude transcript recorder daemon lifetime;
   `trail_recorder.py` is the daemon itself and the `bro.claude.trail-recorder` console script;
@@ -66,7 +70,8 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   the read gate holds the `Read` of a persona without files to the session's own Claude folders,
   the watch waiter is every session's `Stop` and `StopFailure` `asyncRewake` hook, waking the model with the watch store's next batch, each watch's lines kept in the session's results store,
   the session-end hook is the `PostToolUse` hook of `answer` and `raise`, stopping the turn of a call that ended the session (`reference.md`, "Turn ends and watch delivery"),
-  and the session-start hook is every session's `SessionStart` hook, registering the lifetime's launch facts for each transcript it is told and returning the resume notice on a resume (`reference.md`, "The session runner").
+  and the session-start hook is every session's `SessionStart` hook, registering the lifetime's launch facts for each transcript it is told
+  and returning the resume notice on a resume, the trail resume's where the history ends in a restored line (`reference.md`, "The session runner").
 - `watch_turn.py` — the Claude-only service tool that ends a watch turn without a reply (`reference.md`, "Turn ends and watch delivery").
 - `waiter_state.py` — what the waiters and the runner share under the session's `claude/` state dir:
   the current waiter's registration, the record of the rewakes waiters began with the latest one's delivery, the stand-down mark, the stdout mark that attributes a waiter's hook events,

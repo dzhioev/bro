@@ -138,6 +138,11 @@ def _entry(value: Any) -> TrailEntry:
   return entry
 
 
+def _is_file_stem(value: Any) -> bool:
+  """whether `value` names a record file in its directory, without its suffix."""
+  return isinstance(value, str) and value not in ('', '.', '..') and not {'/', '\0'} & set(value)
+
+
 def _decode(value: Any) -> dict[str, list[TrailEntry]]:
   if (
     not isinstance(value, dict)
@@ -150,8 +155,8 @@ def _decode(value: Any) -> dict[str, list[TrailEntry]]:
   records = {}
   trail_ids: set[str] = set()
   for record_id, record in value['records'].items():
-    if not isinstance(record_id, str) or len(record_id) == 0:
-      raise ValueError('record id must be a non-empty string')
+    if not _is_file_stem(record_id):
+      raise ValueError(f'record id {record_id!r} is not a file name')
     if (
       not isinstance(record, dict)
       or set(record) != {'trails'}

@@ -2,8 +2,8 @@
 
 It assumes its cwd is a prepared workspace tree under the session runtime environment.
 It owns everything that runs next to Claude:
-resume resolution, argv, the session-local MCP server, launch declarations,
-the recorder daemon, and the usage publisher.
+resume resolution and the lines it takes as restored, argv, the session-local
+MCP server, launch declarations, the recorder daemon, and the usage publisher.
 The outer `ride solo|along` validates policy once, so this runner repeats no policy gates.
 """
 
@@ -25,6 +25,7 @@ from bro.claude.interrupt import Run, StreamedRun, run_interactive, run_streamin
 from bro.claude.mcp import start_session_mcp_server
 from bro.claude.provisioning import claude_code_version
 from bro.claude.recorder import start_session_recorder
+from bro.claude.restored_lines import RestoredLines
 from bro.claude.session_end_state import StoppedCallMark
 from bro.claude.shell_prefix import apply_shell_prefix
 from bro.claude.statusline import start_statusline_projector
@@ -34,6 +35,7 @@ from bro.llm.usage import USAGE_FILE_VARIABLE
 from bro.monitor import SESSION_DIR_ENV, harness_session_dir, session_dir, trail_pointer
 from bro.run_lifecycle import RunLifecycle
 from bro.summon import RUNTIME_ENV, SUMMONER_ENV, summoned
+from bro.trails.record.recording_map import RecordingMapError
 from bro.workspace.launch_facts import Launches, LaunchFacts, LaunchFactsError
 from bro.workspace.paths import ISOLATION_ENV
 from ride.workspace.metadata import Isolation
@@ -260,7 +262,8 @@ def run_session(spec: 'SessionRun', launch_facts: LaunchFacts) -> int:
     raise RuntimeError(f'{SESSION_DIR_ENV} is unset')
   try:
     earlier_launches = len(Launches.load(session_state).entries)
-  except LaunchFactsError as error:
+    restored_lines = RestoredLines.read(session_state)
+  except (LaunchFactsError, RecordingMapError) as error:
     log.error('%s', error)
     return 1
 
@@ -270,7 +273,7 @@ def run_session(spec: 'SessionRun', launch_facts: LaunchFacts) -> int:
     teardown.callback(waiters.stand_down)
     StoppedCallMark.for_session().clear()
     usage_file = _claude_state_dir() / 'usage.json'
-    teardown.enter_context(publishing_usage(transcripts, usage_file))
+    teardown.enter_context(publishing_usage(transcripts, usage_file, restored_lines))
     os.environ[USAGE_FILE_VARIABLE] = str(usage_file)
     # session-local MCP serving: OS-assigned port published via a port file,
     # per-session bearer token. the server imports from the session runtime
@@ -297,6 +300,7 @@ def run_session(spec: 'SessionRun', launch_facts: LaunchFacts) -> int:
       plugin_dir=None if spec.solo else claude_plugin.provision(_claude_state_dir()),
       launch_facts=launch_facts,
       earlier_launches=earlier_launches,
+      restored_lines=restored_lines,
     )
     if os.environ.get('TRAILS_DISABLED') is None:
       try:

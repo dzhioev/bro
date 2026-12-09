@@ -378,6 +378,7 @@ PYTEST_FILES = [
   'harnesses/claude/harness/bro/claude/interrupt_test.py',
   'harnesses/claude/harness/bro/claude/session_end_test.py',
   'harnesses/claude/harness/bro/claude/session_start_test.py',
+  'harnesses/claude/harness/bro/claude/restoring_test.py',
   'harnesses/claude/harness/bro/claude/claude_config_test.py',
   'ride/ride/alias_test.py',
   'ride/ride/cli_test.py',
@@ -560,6 +561,7 @@ LLM_PYTEST_FILES = [
   'harnesses/claude/harness/bro/claude/silent_turn_reminder_llm_test.py',
   'harnesses/claude/harness/bro/claude/permission_mode_llm_test.py',
   'harnesses/claude/harness/bro/claude/resume_llm_test.py',
+  'harnesses/claude/harness/bro/claude/restore_llm_test.py',
 ]
 # conformance probes: each launches real sessions on every installed harness under
 # every supported recipe (`conformance_test_helper.RECIPES`), so its stage, like

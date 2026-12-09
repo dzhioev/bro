@@ -79,10 +79,11 @@ def test_refuses_wrong_record_shape(tmp_path, record):
     _load(tmp_path, {'format': 1, 'records': {'conversation': record}})
 
 
-def test_refuses_an_empty_record_id(tmp_path):
+@pytest.mark.parametrize('record_id', ['', '.', '..', 'nested/name', '../outside', 'nul\0'])
+def test_refuses_a_record_id_that_names_no_file(tmp_path, record_id):
   wire = _wire()
-  wire['records'][''] = wire['records'].pop('conversation')
-  with pytest.raises(RecordingMapError, match='record id'):
+  wire['records'][record_id] = wire['records'].pop('conversation')
+  with pytest.raises(RecordingMapError, match='is not a file name'):
     _load(tmp_path, wire)
 
 
