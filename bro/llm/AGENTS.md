@@ -74,7 +74,7 @@ The bro-native loop lives in `bro.native`; wire clients implement the core port.
   A rejected exchange retains pending inputs and is recorded with `stopped: failed`; an accepted one acknowledges its inputs.
 - `wires.py` — the `bro.llm.wires` decode roster and `bro.llm.wire_clients` client roster.
   Decode-side loading is lazy; a wire declaring `LEGACY` claims untagged records, and several claimants are an error.
-  `open(recipe, secrets)` constructs the client named by `recipe.WIRE` from provider credential material, refusing request options that overlap the client's `OWNED` fields.
+  `open(recipe, secrets)` opens the wire named by `recipe.WIRE`, refusing request options that overlap the client's `OWNED` fields.
 - `usage.py` — shared per-model usage accounting, the env-pointed usage file every harness publishes its cumulative usage through, footer formatting/parsing, and the `usage` CLI.
   `from_wire_counts(wire, raw)` normalizes raw usage through the wire roster.
 - `tracker.py` — the dependency-free `Tracker` ABC, durable sibling of `Observer`, plus `NullTracker`.

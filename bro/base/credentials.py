@@ -994,6 +994,22 @@ _store_override: contextvars.ContextVar[Optional[Store]] = contextvars.ContextVa
 )
 
 
+def command_store(command: Optional[str], *, invoked_as: Optional[str] = None) -> Store:
+  """The store `command` reads: the one `BRO_STORE` directs, whole, or else the
+  host store under `user.creds` and the command's own `user.tools` picks."""
+  _reject_retired_store_files()
+  registry = default_registry()
+  selection: dict[str, str] = {}
+  if 'BRO_STORE' not in os.environ:
+    from bro.base import host_config
+
+    configured = host_config.tool_selection(command, invoked_as=invoked_as)
+    selection = registered_picks(
+      configured.instances, registry, where=str(host_config.HOST_CONFIG_FILE)
+    )
+  return Store(registry, STORE_DIR, selection)
+
+
 def default_store() -> Store:
   override = _store_override.get()
   if override is not None:
@@ -1002,19 +1018,7 @@ def default_store() -> Store:
   if _default_store is None:
     with _default_store_lock:
       if _default_store is None:
-        _reject_retired_store_files()
-        registry = default_registry()
-        selection: dict[str, str] = {}
-        if 'BRO_STORE' not in os.environ:
-          from bro.base import host_config
-
-          configured = host_config.tool_selection(
-            canonical_cli_name(), invoked_as=current_cli_name()
-          )
-          selection = registered_picks(
-            configured.instances, registry, where=str(host_config.HOST_CONFIG_FILE)
-          )
-        _default_store = Store(registry, STORE_DIR, selection)
+        _default_store = command_store(canonical_cli_name(), invoked_as=current_cli_name())
   return _default_store
 
 

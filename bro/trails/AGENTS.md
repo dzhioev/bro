@@ -16,6 +16,7 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   `server/postgres_search.py` walks indexed entry keys in batches, with texts read in the same snapshot.
 
 - `store.py` owns the `TrailsStore` contract, paging through immutable row windows, and backend dispatch.
+  `same_store` compares configured store locations, and `describe_store` names them without including credentials.
   `importing.py` owns the import mark, identity comparison, and digest proof used by store implementations.
 - `local.py` writes stores in `store/` under the trails root, beside the legacy layout.
   The atomic header's byte boundary commits the row prefix;
@@ -28,7 +29,9 @@ The [Trails reference](../reference/trails.md) owns the user-facing record schem
   their own test modules cover file and database mechanics.
 
 - `record/recording_map.py` maps stretches of a local record file to ordinal spans in trails.
-  `record/settling.py` probes the extent under the write permission and verifies a mapped tail through a duplicate append.
+  `record/settling.py` probes the extent under the write permission.
+  It verifies trails recorded in the workspace through duplicate appends, and restored trails by their mapped row counts alone.
+  `record/restoring.py` publishes whole restored record files newest first, then creates their recording map.
   `record/spine.py` persists a minted id before sending its start and tracks the open trail's extent and liveness.
   `record/session.py` supplies managed-session facts from the launcher environment.
 - `wire.py` bounds append batches by both record count and encoded body size, allowing a single oversized record to travel alone.
@@ -291,6 +294,7 @@ Absence of a writer verdict is represented as `end.inference = unreported`, not 
 
 ## Readers
 
+`history.py` reads the named header separately and then assembles a complete bounded fork chain with its record texts and tool lists.
 `search_text.py` owns the search entries derived from projected messages and matches them into line groups.
 It also owns the YAML renderer used by `display/`, where structured values use block form with literal scalars when a flow line does not fit.
 `rewind_search.py` reads indexed text without projecting or rendering a conversation.

@@ -5,7 +5,7 @@ import pytest
 
 from bro.base.lulid import lulid
 from bro.trails.local import LocalStore
-from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
+from bro.trails.record.recording_map import RecordingMap, Span, TrailEntry
 from bro.trails.record.settling import settle_record, trail_extent
 from bro.trails.store import PermissionDenied, TrailNotFound, TransientUnavailable
 
@@ -197,15 +197,35 @@ def test_verification_uses_the_native_line_payload_verbatim(tmp_path, record_onl
   assert settle_record(recording_map, 'record', store, records) is not None
 
 
-def test_restored_entries_are_refused_even_in_a_programmatically_built_map(
-  tmp_path, record_only_store
+@pytest.mark.parametrize('extent', [None, 0, 87, 88, 99])
+def test_restored_entry_settles_by_the_sum_of_span_lengths(
+  tmp_path, record_only_store, monkeypatch, capsys, extent
 ):
-  recording_map = RecordingMap(
-    tmp_path / 'recording-map.json',
-    {'record': [TrailEntry(lulid(), (Span(0, 1),), restored=True, ended=True)]},
-  )
-  with pytest.raises(RecordingMapError, match='restored'):
-    settle_record(recording_map, 'record', record_only_store, _items(1))
+  store = record_only_store
+  stored = _items(extent) if extent is not None else []
+  trail_id = lulid() if extent is None else _trail(store, stored)
+  earlier = TrailEntry(lulid(), (Span(0, 212),), restored=True, ended=True)
+  restored = TrailEntry(trail_id, (Span(212, 270), Span(280, 310)), restored=True, ended=True)
+  recording_map = _map(tmp_path, [earlier, restored])
+  append = store.append_records
+
+  def probe_only(identifier, offset, payloads, **kwargs):
+    assert (identifier, offset, payloads) == (trail_id, 0, [])
+    return append(identifier, offset, payloads, **kwargs)
+
+  monkeypatch.setattr(store, 'append_records', probe_only)
+  settled = settle_record(recording_map, 'record', store, _items(310))
+  reloaded = RecordingMap.load(recording_map.path.parent)
+  if extent in (88, 99):
+    assert settled is not None
+    assert (settled.entry, settled.extent) == (restored, 88)
+    assert reloaded.records == {'record': [earlier, restored]}
+  else:
+    assert settled is None
+    assert reloaded.records == {}
+    diagnostics = capsys.readouterr().err
+    assert f'gave up trail {trail_id}' in diagnostics
+    assert f'gave up trail {earlier.id}' in diagnostics
 
 
 @pytest.mark.parametrize('extent', [None, True, -1, '1'])

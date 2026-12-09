@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, get_args
@@ -17,6 +18,7 @@ from bro.trails.model import canonical_tools_sha256, validate_end_outcome
 from bro.workspace.paths import runtime_base
 
 FORMAT = 2
+RUNS = Path('bro/runs')
 STEP_KINDS = frozenset(get_args(StepKind))
 
 
@@ -28,7 +30,7 @@ def private_directory(path: Path) -> None:
 
 
 def new_path(directory: Optional[Path] = None) -> Path:
-  return (runtime_base() / 'bro' / 'runs' if directory is None else directory) / f'{lulid()}.jsonl'
+  return (runtime_base() / RUNS if directory is None else directory) / f'{lulid()}.jsonl'
 
 
 def _now() -> str:
@@ -50,7 +52,14 @@ class Entry:
   step_number: Optional[int]
 
 
-class _State:
+def entry_object(line: str) -> dict:
+  value = json.loads(line)
+  if not isinstance(value, dict):
+    raise ValueError('entry must be an object')
+  return value
+
+
+class LogValidator:
   def __init__(self) -> None:
     self.opened = False
     self.ended = False
@@ -70,6 +79,8 @@ class _State:
         raise ValueError('first entry must be open')
       if type(value.get('format')) is not int or value['format'] != FORMAT:
         raise UnsupportedFormat(f'unsupported run log format: {value.get("format")!r}')
+      if 'restored' in value and value['restored'] is not True:
+        raise ValueError('open.restored must be true when present')
       for field in ('version', 'bro', 'surface', 'hold'):
         if not isinstance(value.get(field), str) or len(value[field]) == 0:
           raise ValueError(f'open requires {field}')
@@ -143,7 +154,7 @@ class RunLog(Tracker):
 
   def __init__(self, path: Optional[Path] = None):
     self.path = new_path() if path is None else path
-    self._state = _State()
+    self._state = LogValidator()
     self._failed = False
     self._lock = threading.RLock()
 
@@ -247,7 +258,7 @@ class Reader:
     self.path = path
     self.offset = 0
     self.line_number = 0
-    self._state = _State()
+    self._state = LogValidator()
 
   def read(self, *, max_entries: int, max_bytes: int) -> list[Entry]:
     """Read at least one complete entry if present, even when it exceeds the bound."""
@@ -265,9 +276,7 @@ class Reader:
           break
         try:
           line = raw[:-1].decode('utf-8')
-          value = json.loads(line)
-          if not isinstance(value, dict):
-            raise ValueError('entry must be an object')
+          value = entry_object(line)
           step = state.accept(value)
         except (ValueError, TypeError, KeyError) as exception:
           error = UnsupportedFormat if isinstance(exception, UnsupportedFormat) else RunLogError
@@ -284,6 +293,11 @@ class Reader:
 class Snapshot:
   path: Path
   entries: list[Entry]
+  label: str | None = None
+
+  @property
+  def source(self) -> str:
+    return str(self.path) if self.label is None else self.label
 
   @property
   def opened(self) -> dict[str, Any]:
@@ -324,27 +338,31 @@ def read(path: Path) -> Snapshot:
   return Snapshot(path.resolve(), entries)
 
 
-def chain(log: Snapshot, bound: int) -> list[tuple[Snapshot, int]]:
+def chain(
+  log: Snapshot, bound: int, *, load: Callable[[Path], Snapshot] = read
+) -> list[tuple[Snapshot, int]]:
   result = []
   seen = set()
   while True:
     if log.path in seen:
-      raise RunLogError(f'{log.path}: run log chain contains a cycle')
+      raise RunLogError(f'{log.source}: run log chain contains a cycle')
     seen.add(log.path)
     if type(bound) is not int or not 0 <= bound < len(log.steps):
-      raise RunLogError(f'{log.path}: step {bound!r} not found in run log')
+      raise RunLogError(f'{log.source}: step {bound!r} not found in run log')
     result.append((log, bound))
     pointer = log.opened.get('forked_from')
     if pointer is None:
       return list(reversed(result))
     parent = log.path.with_name(pointer['run'] + '.jsonl')
     try:
-      log = read(parent)
+      log = load(parent)
     except FileNotFoundError as exception:
-      raise RunLogError(f'{log.path}: forked_from names missing run log {parent}') from exception
+      raise RunLogError(f'{log.source}: forked_from names missing run log {parent}') from exception
     bound = pointer['step']
     if bound >= len(log.steps):
-      raise RunLogError(f'{result[-1][0].path}: forked_from names missing step {bound} in {parent}')
+      raise RunLogError(
+        f'{result[-1][0].source}: forked_from names missing step {bound} in {log.source}'
+      )
 
 
 def continuable(directory: Path) -> Optional[Path]:

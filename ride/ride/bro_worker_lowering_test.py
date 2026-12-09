@@ -49,7 +49,9 @@ from bro.workspace.paths import (
   CONTAINER_MINT_DIR,
   CONTAINER_PARTY_DIR,
   CONTAINER_SESSION_DIR,
+  CONTAINER_TRAILS_ROOT,
   MINT_DIR_ENV,
+  TRAILS_ROOT_ENV,
   workspace_dir,
   workspace_tree,
 )
@@ -105,6 +107,7 @@ def _do_ride_environment(workspace_name: str, record: Mission) -> dict[str, str]
     ),
     'RIDE_ISOLATION': 'boxed',
     'RIDE_RUNTIME': '/runtime',
+    TRAILS_ROOT_ENV: str(CONTAINER_TRAILS_ROOT),
   }
 
 

@@ -245,6 +245,7 @@ PYTEST_FILES = [
   'local/bro/local/tool_files_test.py',
   'bro/run_lifecycle_test.py',
   'harnesses/native/harness/bro/native/fork_test.py',
+  'harnesses/native/harness/bro/native/restoring_test.py',
   'harnesses/native/harness/bro/native/llm_test.py',
   'harnesses/native/harness/bro/native/loop_test.py',
   'harnesses/native/harness/bro/native/wire_test.py',
@@ -288,6 +289,8 @@ PYTEST_FILES = [
   'bro/trails/search_text_test.py',
   'bro/trails/search_text_yaml_test.py',
   'bro/trails/contract_test.py',
+  'bro/trails/history_test.py',
+  'bro/trails/store_test.py',
   'bro/trails/local_test.py',
   'bro/trails/projectors_test.py',
   'bro/trails/legacy/wire_projection_test.py',
@@ -305,6 +308,7 @@ PYTEST_FILES = [
   'bro/trails/display/textual_test.py',
   'bro/trails/display/_reflow_test.py',
   'bro/trails/record/recording_map_test.py',
+  'bro/trails/record/restoring_test.py',
   'bro/trails/record/settling_test.py',
   'bro/trails/record/spine_test.py',
   'bro/trails/record/session_test.py',
@@ -353,6 +357,7 @@ PYTEST_FILES = [
   'ride/ride/authority_scope_test.py',
   'ride/ride/authority_launch_test.py',
   'ride/ride/trails_test.py',
+  'ride/ride/trail_resume_test.py',
   'bro/worker_types_test.py',
   'ride/ride/bro_worker_test.py',
   'ride/ride/bro_worker_lowering_test.py',
@@ -374,6 +379,7 @@ PYTEST_FILES = [
   'harnesses/claude/harness/bro/claude/interrupt_test.py',
   'harnesses/claude/harness/bro/claude/session_end_test.py',
   'harnesses/claude/harness/bro/claude/session_start_test.py',
+  'harnesses/claude/harness/bro/claude/restoring_test.py',
   'harnesses/claude/harness/bro/claude/claude_config_test.py',
   'ride/ride/alias_test.py',
   'ride/ride/cli_test.py',
@@ -556,6 +562,7 @@ LLM_PYTEST_FILES = [
   'harnesses/claude/harness/bro/claude/silent_turn_reminder_llm_test.py',
   'harnesses/claude/harness/bro/claude/permission_mode_llm_test.py',
   'harnesses/claude/harness/bro/claude/resume_llm_test.py',
+  'harnesses/claude/harness/bro/claude/restore_llm_test.py',
 ]
 # conformance probes: each launches real sessions on every installed harness under
 # every supported recipe (`conformance_test_helper.RECIPES`), so its stage, like

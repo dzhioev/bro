@@ -6,6 +6,7 @@ import base64
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -197,10 +198,23 @@ class HistoryStep:
   extras: dict[str, Any]
 
 
+class ReplayStepError(ValueError):
+  def __init__(self, index: int, error: Exception):
+    super().__init__(str(error))
+    self.index = index
+
+
 @dataclass(frozen=True)
 class Prefix:
   system_prompt: str
   steps: tuple[HistoryStep, ...]
+
+  def replay_items(self, encode: Callable[[HistoryStep], Iterable[dict]]) -> Iterable[dict]:
+    for index, step in enumerate(self.steps):
+      try:
+        yield from encode(step)
+      except (KeyError, TypeError, ValueError, AttributeError, IndexError) as error:
+        raise ReplayStepError(index, error) from error
 
 
 @dataclass(frozen=True)
@@ -261,7 +275,8 @@ class Wire(ABC):
   OWNED: ClassVar[frozenset[str]]
 
   @abstractmethod
-  def __init__(self, recipe: Recipe, secrets: dict): ...
+  def __init__(self, recipe: Recipe, secrets: dict | None):
+    """With no credential material, prepare local replay state only."""
 
   @abstractmethod
   async def exchange(

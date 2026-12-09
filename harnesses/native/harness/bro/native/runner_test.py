@@ -671,6 +671,25 @@ class TestSend:
     assert len(llm_instances) == 2
 
   @pytest.mark.asyncio
+  async def test_run_after_chat_starts_a_fresh_one_shot_log(self):
+    from bro.native.run_log import read
+    from bro.registry import create_bro
+
+    runner = Runner(create_bro('bro'), EchoSpec(model='echo'))
+    with runner:
+      assert await runner.send('chat input', surface='call') == 'chat input'
+    assert runner.run_log is not None
+    previous = read(runner.run_log)
+
+    assert await runner.run('one-shot input', surface='ask') == 'one-shot input'
+    assert runner.run_log is not None and runner.run_log != previous.path
+    current = read(runner.run_log)
+    assert previous.opened['interactive'] is True
+    assert current.opened['interactive'] is False
+    assert 'forked_from' not in current.opened
+    assert [step.body for step in current.steps if step.kind == 'user_input'] == ['one-shot input']
+
+  @pytest.mark.asyncio
   async def test_send_creates_llm_with_the_guided_hold(self):
     captured = await _captured_holds(lambda runner: runner.send('input', surface='test'))
     assert captured == ['guided']

@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from bro.llm.resolved import ResolvedRecipe
+from bro.native.echo_declaration import Recipe as EchoRecipe
 from bro.native.launch.run import run_main
 
 
@@ -12,7 +14,8 @@ def in_process_run(monkeypatch):
   bro.name = 'dev'
   runner = MagicMock(name='runner')
   runner.run = AsyncMock(return_value='done')
-  monkeypatch.setattr('bro.native.launch.run.launch_recipe', lambda name, args: None)
+  recipe = ResolvedRecipe(EchoRecipe(model='echo'), 'test')
+  monkeypatch.setattr('bro.native.launch.run.launch_recipe', lambda name, args: recipe)
   monkeypatch.setattr('bro.registry.create_bro', lambda name: bro)
   monkeypatch.setattr(
     'bro.native.launch.run.Runner', lambda declared, recipe, activity_file, run_log: runner
@@ -103,3 +106,53 @@ def test_bro_run_uses_the_live_installation_stack(monkeypatch, tmp_path, home_se
   assert launch_recipe('eyebro', {'llm': None, 'resolved_recipe': None}).recipe == bind_recipe(
     'openai:gpt-5.6-terra'
   )
+
+
+@pytest.mark.parametrize('flag', ['--at', '--resume-notice'])
+def test_one_shot_fork_options_require_fork(in_process_run, caplog, flag):
+  assert run_main(['bro', 'dev', 'hello', flag, '1'], program=['bro', 'run']) == 1
+  assert 'requires --fork' in caplog.text
+  in_process_run.run.assert_not_awaited()
+
+
+@pytest.mark.credential_gate
+def test_fork_checks_credentials_before_opening_the_new_log(tmp_path, monkeypatch, capsys):
+  from bro.base import credentials
+  from bro.native.run_log_test_helper import conversation_log
+  from bro.openai.declaration import Recipe as OpenAIRecipe
+
+  monkeypatch.setattr(credentials, 'available', lambda name: False)
+  origin = conversation_log(tmp_path / 'origin.jsonl', recipe=OpenAIRecipe(model='gpt-6.1-sol'))
+  origin.step('user_input', 'earlier')
+  destination = tmp_path / 'destination.jsonl'
+  argv = ['bro', 'bro', 'next', '--fork', str(origin.path), '--run-log', str(destination)]
+  assert run_main(argv, program=['bro', 'run']) == 1
+  assert 'bro cannot start: missing credentials: openai' in capsys.readouterr().err
+  assert not destination.exists()
+
+
+def test_fork_reports_a_destination_it_cannot_open_without_replacing_it(tmp_path, capsys):
+  from bro.native.run_log_test_helper import conversation_log
+
+  origin = conversation_log(tmp_path / 'origin.jsonl')
+  origin.step('user_input', 'earlier')
+  destination = tmp_path / 'destination.jsonl'
+  destination.write_text('keep this file')
+
+  argv = ['bro', 'bro', 'next', '--fork', str(origin.path), '--run-log', str(destination)]
+  assert run_main(argv, program=['bro', 'run']) == 1
+  assert capsys.readouterr().err.count(str(destination)) == 1
+  assert destination.read_text() == 'keep this file'
+
+
+def test_fork_does_not_handle_an_exchange_error_as_a_setup_refusal(tmp_path, monkeypatch):
+  from bro.native.run_log_test_helper import conversation_log
+
+  def fail_exchange(self, request):
+    raise ValueError('exchange failed')
+
+  origin = conversation_log(tmp_path / 'origin.jsonl')
+  origin.step('user_input', 'earlier')
+  monkeypatch.setattr('bro.native.echo.Echo._respond', fail_exchange)
+  with pytest.raises(ValueError, match='exchange failed'):
+    run_main(['bro', 'bro', 'next', '--fork', str(origin.path)], program=['bro', 'run'])

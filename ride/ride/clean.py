@@ -1,4 +1,5 @@
 import contextlib
+import shutil
 from typing import Optional
 
 from bro.base import log
@@ -13,10 +14,28 @@ from ride.workspace.model import (
   UnrecognisedWorkspace,
   Workspace,
   WorkspaceActive,
+  hold_abandoned_workspace_creations,
   hold_workspace_removal,
   remove_workspace_path,
   workspace_path_is_active,
 )
+
+
+def _clean_abandoned_workspace_creations(*, dry_run: bool) -> bool:
+  failed = False
+  with hold_abandoned_workspace_creations() as paths:
+    for path in paths:
+      if dry_run:
+        log.info('would remove abandoned workspace creation %s', path.name)
+        continue
+      try:
+        shutil.rmtree(path)
+      except OSError as error:
+        log.error('cannot remove abandoned workspace creation %s: %s', path.name, error)
+        failed = True
+      else:
+        log.info('removed abandoned workspace creation %s', path.name)
+  return not failed
 
 
 def clean_workspaces(
@@ -58,6 +77,7 @@ def clean_workspaces(
     log.error('cannot check for active sessions: %s', error)
     return 1
 
+  creations_cleaned = _clean_abandoned_workspace_creations(dry_run=dry_run)
   removed = 0
   removed_names: set[str] = set()
   skipped = 0
@@ -143,4 +163,4 @@ def clean_workspaces(
   for name in installed_harness_names():
     get_harness(name).clean_cache(dry_run=dry_run)
   log.info('cleaned %d workspace(s), skipped %d, failed %d', removed, skipped, failed)
-  return 1 if failed > 0 else 0
+  return 1 if failed > 0 or not creations_cleaned else 0

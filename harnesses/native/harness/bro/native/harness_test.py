@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import ClassVar, Optional
 from unittest.mock import MagicMock, Mock
@@ -33,8 +34,8 @@ from bro.monitor import (
 from bro.native import dev_mcp, recorder
 from bro.native.jobs import Job, Registry
 from bro.native.jobs_test_helper import StalledSupervisor
-from bro.native.run_log import RunLog
-from bro.native.run_log_test_helper import echo_call, open_log, session_environment
+from bro.native.run_log import RunLog, new_path
+from bro.native.run_log_test_helper import echo_call, history_trail, open_log, session_environment
 from bro.native.wake_queue import WakeQueue
 from bro.openai.declaration import Recipe
 from bro.trails.store import default_store
@@ -43,9 +44,15 @@ from bro.workspace.launch_facts import (
   Launch,
   Launches,
   resume_notice,
+  trail_resume_notice,
 )
 from bro.workspace.launch_facts_test_helper import FACTS
-from bro.workspace.paths import CONTAINER_PARTY_DIR, CONTAINER_SESSION_DIR
+from bro.workspace.paths import (
+  CONTAINER_PARTY_DIR,
+  CONTAINER_SESSION_DIR,
+  CONTAINER_TRAILS_ROOT,
+  TRAILS_ROOT_ENV,
+)
 from ride.authority_test_helper import mission
 from ride.do_ride import SessionRun, encode_resolved_recipe
 from ride.repo_attachment import repository_attachment
@@ -236,15 +243,41 @@ class TestNativeArgv:
 
     assert runs == [('--hold=guided', 'unattended')]
 
-  def test_resume_carries_the_local_log_and_recorded_recipe(self, monkeypatch, tmp_path):
+  @pytest.mark.parametrize('solo,verb,prompt', [(False, 'chat', None), (True, 'run', 'next')])
+  def test_resume_carries_the_local_log_and_recorded_recipe(
+    self, monkeypatch, tmp_path, solo, verb, prompt
+  ):
     session = self._session_dir(monkeypatch, tmp_path)
-    previous = session / 'bro' / 'runs' / 'previous.jsonl'
+    previous = new_path(session / 'bro' / 'runs')
     open_log(previous).step('user_input', 'earlier')
-    run = _run(resume=True, prompt=None)
+    run = _run(resume=True, solo=solo, prompt=prompt)
     argv = self._argv(run, monkeypatch)
-    assert argv[:2] == ['/venv/bin/bro', 'chat'] and argv[-2:] == ['--', 'dev']
+    assert argv[:2] == ['/venv/bin/bro', verb]
+    assert argv[argv.index('--') + 1 :] == (['dev'] if prompt is None else ['dev', prompt])
     assert argv[argv.index('--fork') + 1] == str(previous)
+    assert '--at' not in argv
     assert json.loads(argv[argv.index('--resolved-recipe') + 1]) == run.resolved_recipe
+
+  def test_resume_refuses_a_new_log_name_that_would_hide_the_continuation(
+    self, monkeypatch, tmp_path, caplog
+  ):
+    directory = self._session_dir(monkeypatch, tmp_path) / 'bro' / 'runs'
+    previous = directory / '02.jsonl'
+    target = directory / '01.jsonl'
+    open_log(previous).step('user_input', 'first')
+    monkeypatch.setattr(bro_harness, 'new_path', lambda directory: target)
+    recorder = Mock()
+    monkeypatch.setattr(bro_harness, 'session_recorder', recorder)
+    agent = Mock()
+    monkeypatch.setattr('ride.do_ride.run_agent', agent)
+    assert bro_harness.BRO.run_session(_run(resume=True), FACTS) == 1
+    assert (
+      f'cannot continue run log {previous}: the new run log {target} would not sort after it'
+      in caplog.text
+    )
+    assert not (directory.parent.parent / LAUNCH_FACTS_FILENAME).exists()
+    recorder.assert_not_called()
+    agent.assert_not_called()
 
   def test_resume_without_a_local_log_fails(self, monkeypatch, tmp_path, caplog):
     self._session_dir(monkeypatch, tmp_path)
@@ -333,6 +366,38 @@ class TestResumeNotice:
     assert notice == expected
     assert ('- the runtime was updated' in expected.splitlines()) == (facts != baseline)
 
+  @pytest.mark.parametrize('adds_history', [False, True])
+  def test_restored_notice_follows_the_newest_log_that_contributed_history(
+    self, monkeypatch, adds_history
+  ):
+    from bro.trails.record.restoring import restore_records
+    from ride.workspace.metadata import WorkspaceMetadata
+    from ride.workspace.model import UnboxedWorkspace
+
+    writer = open_log(self.directory.parent / 'original.jsonl', interactive=True)
+    writer.step('user_input', 'the restored request')
+    echo_call(writer)
+    workspace = UnboxedWorkspace('restored-notice', WorkspaceMetadata(Isolation.UNBOXED))
+    [record] = bro_harness.BRO.restored_records(
+      workspace, (history_trail(writer.path, 'original'),)
+    )
+    restore_records(self.directory.parent, (record,))
+
+    next_log, notice = self._launch(monkeypatch, self.EARLIER, resume=True)
+    assert notice == trail_resume_notice()
+    continued = RunLog(next_log)
+    continued.start(
+      'dev', {'type': 'echo', 'model': 'echo'}, 'system', RunFork(record.path.stem, 2), True, 'test'
+    )
+    if adds_history:
+      continued.step('user_input', 'a request in this workspace')
+    continued.end('ok')
+
+    _, notice = self._launch(monkeypatch, self.UPDATED, resume=True)
+    assert notice == (
+      resume_notice(self.UPDATED, self.EARLIER) if adds_history else trail_resume_notice()
+    )
+
   def test_a_history_whose_lifetime_registered_nothing_has_no_baseline(self, monkeypatch):
     runs = self.directory / 'bro' / 'runs'
     writer = open_log(runs / '01m7a.jsonl', interactive=True)
@@ -396,6 +461,7 @@ class TestContainerSession:
       ride_session.INSTALL_DIRECTORY_ENV: ride_session.CONTAINER_INSTALL_DIRECTORY,
       ride_session.RESOLVED_RECIPE_ENV: ride_session.encode_resolved_recipe(spec.resolved_recipe),
       'RIDE_SESSION_DIR': str(CONTAINER_SESSION_DIR),
+      TRAILS_ROOT_ENV: str(CONTAINER_TRAILS_ROOT),
     }
     assert launch.base_ref == 'abc123'
     assert not launch.tty
@@ -874,7 +940,7 @@ def test_resume_records_the_named_log_and_settles_the_pointer(
   pointer = trail_pointer.path()
   assert pointer is not None
   trail_pointer.write(pointer, 'stale')
-  previous = session / 'bro' / 'runs' / 'previous.jsonl'
+  previous = new_path(session / 'bro' / 'runs')
   open_log(previous).step('user_input', 'earlier')
   monkeypatch.setenv('RIDE_SUMMONER', '{"trail_id":"parent","step":7,"call_id":"call-7"}')
   paths = []
@@ -1020,6 +1086,50 @@ def operator_ride(runtime, *arguments, input=''):
     env=environment,
     timeout=120,
   )
+
+
+@pytest.mark.parametrize('explicit_bound', [False, True])
+def test_operator_can_continue_a_recorded_conversation_for_one_input(
+  operator_runtime, explicit_bound
+):
+  import subprocess
+
+  from bro.native.run_log import RUNS, chain, read
+  from bro.workspace.paths import runtime_base
+
+  root, environment = operator_runtime
+  command = [str(root / 'venv' / 'bin' / 'bro')]
+  run = partial(subprocess.run, env=environment, text=True, capture_output=True, timeout=30)
+  conversation = run(
+    [*command, 'chat', 'bro', 'first exchange', '--llm', 'echo:echo'],
+    input='another exchange\n',
+  )
+  assert conversation.returncode == 0, conversation.stderr
+  directory = runtime_base() / RUNS
+  [original] = directory.glob('*.jsonl')
+  old = read(original)
+  replies = [step.number for step in old.steps if step.kind == 'llm_call']
+  bound = replies[0] if explicit_bound else replies[-1]
+  flags = [str(original), '--at', str(bound)] if explicit_bound else []
+  result = run([*command, 'run', 'bro', 'one input', '--fork', *flags])
+  assert result.returncode == 0, result.stderr
+  assert result.stdout == 'one input\n'
+
+  [new] = (path for path in directory.glob('*.jsonl') if path != original)
+  continued = read(new)
+  assert continued.opened['forked_from'] == {'run': original.stem, 'step': bound}
+  assert old.opened['interactive'] is True and continued.opened['interactive'] is False
+  assert continued.opened['recipe'] == old.opened['recipe']
+  assert continued.prompt != old.prompt
+  assert continued.entries[-1].value['reason'] == 'ok'
+  assert [step.kind for step in continued.steps] == ['system_prompt', 'user_input', 'llm_call']
+  assert [
+    step.body
+    for segment, through in chain(continued, continued.steps[-1].number)
+    for step in segment.steps[: through + 1]
+    if step.kind == 'user_input'
+  ] == ['first exchange', *([] if explicit_bound else ['another exchange']), 'one input']
+  assert not list(directory.parent.rglob(LAUNCH_FACTS_FILENAME))
 
 
 @pytest.mark.parametrize('recording', ['local', 'disabled', 'unreachable', 'write'])
@@ -1308,5 +1418,179 @@ def test_operator_resume_completes_a_recorder_stopped_before_the_log_ended(
     assert store.get_trail(current).get('forked_from') == {
       'trail_id': previous,
       'step': len(first.steps) - 1,
+      'kind': 'resume',
+    }
+
+
+def _user_inputs(log) -> list[str]:
+  from bro.native.run_log import chain
+
+  return [
+    step.body
+    for segment, bound in chain(log, len(log.steps) - 1)
+    for step in segment.steps[: bound + 1]
+    if step.kind == 'user_input'
+  ]
+
+
+def test_operator_asks_a_dropped_solo_run_a_follow_up_from_its_trail(operator_runtime):
+  from bro.native.run_log import read
+  from bro.trails.local import LocalStore
+
+  runtime, environment = operator_runtime
+  launch = ('solo', '--runtime-bundle', str(runtime), '--unboxed', '--hold', 'unattended')
+  result = operator_ride(
+    operator_runtime, *launch, '--harness', 'bro', '--llm', 'echo:echo', 'bro', 'recorded-input'
+  )
+  assert result.returncode == 0, result.stderr
+  data = Path(environment['XDG_DATA_HOME']) / 'ride'
+  assert not [path for path in (data / 'workspaces').iterdir() if not path.name.startswith('.')]
+  with LocalStore(data / 'trails' / 'store') as store:
+    [recorded] = store.iter_trails()
+
+  result = operator_ride(
+    operator_runtime,
+    *launch,
+    '--workspace',
+    'follow-up',
+    '--from-trail',
+    recorded['id'],
+    'bro',
+    'follow-up-input',
+  )
+  assert result.returncode == 0, result.stderr
+  assert result.stdout == 'follow-up-input\n'
+  restored, continued = (
+    read(path)
+    for path in sorted(
+      (data / 'workspaces' / 'follow-up' / 'session' / 'bro' / 'runs').glob('*.jsonl')
+    )
+  )
+  assert restored.opened['restored'] is True
+  assert continued.opened['forked_from']['run'] == restored.path.stem
+  assert continued.opened['recipe'] == recorded['run'].get('recipe')
+  assert _user_inputs(continued) == ['recorded-input', 'follow-up-input']
+  with LocalStore(data / 'trails' / 'store') as store:
+    [follow_up] = [header for header in store.iter_trails() if header['id'] != recorded['id']]
+  assert follow_up.get('forked_from') == {
+    'trail_id': recorded['id'],
+    'step': recorded['extent'] - 1,
+    'kind': 'trail',
+  }
+  assert f'--from-trail {recorded["id"]}' in follow_up['run'].get('launch', '')
+
+
+class _SignallingStore:
+  """a local store that wakes waiters on each append its server makes."""
+
+  def __init__(self, root: Path):
+    from bro.trails.local import LocalStore
+
+    outer = self
+    self.appended = threading.Condition()
+
+    class Store(LocalStore):
+      def append_records(self, trail_id, offset, records, *, tools=None):
+        response = super().append_records(trail_id, offset, records, tools=tools)
+        with outer.appended:
+          outer.appended.notify_all()
+        return response
+
+    self.store = Store(root)
+
+  def wait_for_rows(self, extent: int) -> str:
+    """the one trail that holds `extent` rows, once one does."""
+
+    def reached() -> list[str]:
+      return [header['id'] for header in self.store.iter_trails() if header['extent'] >= extent]
+
+    with self.appended:
+      assert self.appended.wait_for(reached, timeout=30), f'no trail reached {extent} rows'
+    [trail] = reached()
+    return trail
+
+
+def _reply(process, text: str) -> None:
+  import select
+
+  process.stdin.write(text + '\n')
+  process.stdin.flush()
+  assert select.select([process.stdout], [], [], 30)[0], f'no reply to {text}'
+  assert process.stdout.readline().strip() == text
+
+
+def test_operator_branches_a_running_conversation_and_resumes_the_branch(
+  tmp_path, operator_runtime
+):
+  import subprocess
+
+  from bro.native.run_log import read
+
+  runtime, environment = operator_runtime
+  signalling = _SignallingStore(tmp_path / 'store')
+  with signalling.store as store, recording_server(store) as url:
+    (Path(environment['BRO_STORE']) / 'creds' / 'trails.cred').write_text(
+      json.dumps({'backend': 'service', 'base_url': url, 'token': 'all'})
+    )
+    along = ('along', '--runtime-bundle', str(runtime), '--unboxed', '--hold', 'unattended')
+    workspaces = Path(environment['XDG_DATA_HOME']) / 'ride' / 'workspaces'
+    command = [
+      str(runtime / 'venv' / 'bin' / 'ride'),
+      *along,
+      *('--workspace', 'original', '--harness', 'bro', '--llm', 'echo:echo', 'bro'),
+    ]
+    with (
+      (tmp_path / 'original.stderr').open('w') as diagnostics,
+      subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=diagnostics,
+        text=True,
+        env=environment,
+      ) as process,
+    ):
+      _reply(process, 'first-input')
+      _reply(process, 'second-input')
+      records = workspaces / 'original' / 'session'
+      (path,) = (records / 'bro' / 'runs').glob('*.jsonl')
+      original = read(path)
+      trail = signalling.wait_for_rows(len(original.steps))
+      [first_reply, _] = [step.number for step in original.steps if step.kind == 'llm_call']
+
+      result = operator_ride(
+        operator_runtime,
+        *along,
+        *('--workspace', 'branch', '--from-trail', trail, '--at', str(first_reply), 'bro'),
+        input='branch-input\n',
+      )
+      assert result.returncode == 0, result.stderr
+      assert process.poll() is None
+      assert store.get_trail(trail)['end'] is None
+      assert process.stdin is not None
+      process.stdin.close()
+      assert process.wait(timeout=30) == 0, (tmp_path / 'original.stderr').read_text()
+
+    assert 'branch-input' in result.stdout
+    branch_records = workspaces / 'branch' / 'session'
+    restored, branched = sorted((branch_records / 'bro' / 'runs').glob('*.jsonl'))
+    assert _user_inputs(read(branched)) == ['first-input', 'branch-input']
+    mapping = json.loads((branch_records / 'recording-map.json').read_text())['records']
+    [branch_trail] = mapping[branched.stem]['trails']
+    assert store.get_trail(branch_trail['id']).get('forked_from') == {
+      'trail_id': trail,
+      'step': first_reply,
+      'kind': 'trail',
+    }
+
+    result = operator_ride(operator_runtime, 'resume', 'branch', input='resumed-input\n')
+    assert result.returncode == 0, result.stderr
+    resumed = max((branch_records / 'bro' / 'runs').glob('*.jsonl'))
+    assert _user_inputs(read(resumed)) == ['first-input', 'branch-input', 'resumed-input']
+    mapping = json.loads((branch_records / 'recording-map.json').read_text())['records']
+    [resumed_trail] = mapping[resumed.stem]['trails']
+    assert store.get_trail(resumed_trail['id']).get('forked_from') == {
+      'trail_id': branch_trail['id'],
+      'step': len(read(branched).steps) - 1,
       'kind': 'resume',
     }

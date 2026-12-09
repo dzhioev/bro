@@ -164,7 +164,8 @@ Token permissions are independent:
 | `admin` | Import trails, delete them, rebuild indexes and check integrity. |
 
 Grant a token only the permissions its holder needs.
-A recorder can use a write-only token; an operator who exports as well as administers needs both `read` and `admin`.
+A recorder can use a write-only token; an operator who exports as well as administers needs both `read` and `admin`,
+and the `ride` that continues a trail from the service needs `read`.
 
 ### Background reindexing
 
@@ -278,6 +279,9 @@ a block combining a tool call and its result names both steps, as in `143–144 
 `--chain` shows fork ancestors first, each through its inclusive fork step, with a boundary naming each trail.
 A missing parent, an out-of-range fork step or a cycle stops the chain there;
 a notice marks the break before the history that could be read.
+A history read for continuation instead requires the complete chain, including every row through each fork bound, and refuses a trail still under import.
+It takes the named trail through the selected step, or through the extent its header counted when read.
+`ride along` and `ride solo` continue a recorded conversation from such a history with `--from-trail` and `--at`, in a new workspace, on the harness that recorded it ([ride](ride.md#continuing-a-conversation-from-its-trail)).
 `rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
 
 `rewind system-prompt` and `rewind tools` print what the latest record at or before `--step` set, reading through fork ancestors;

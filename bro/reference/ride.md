@@ -67,12 +67,67 @@ it is the lowest layer of that environment, beneath the launch's own variables a
 — by recording the `--env` addition `BRO_LOG_LEVEL=LEVEL`, so every party member and a resume carry it the same way;
 the launcher's own `--log` never reaches the session.
 
+### Continuing a conversation from its trail
+
+`--from-trail TRAIL_ID [--at STEP]` on either mode verb continues the conversation a trail records, a *trail resume*:
+
+```
+ride along --from-trail 01m7k0a… --repo git@github.com:me/project.git --into fix-branch dev
+ride solo  --from-trail 01m7k0a… --at 41 -w follow-up dev 'why did you drop the retry?'
+```
+
+The history is the trail's fork chain, through `STEP` of the named trail or through its last row.
+The launch writes it into a workspace it creates as the record its harness keeps, and the session then continues that record as a resume does:
+the bro harness from the history's latest consistent step, and Claude Code by its own loading of the transcript.
+The first trail the session records for the restored record forks from the trail that holds the history's last item, with the edge kind `trail` ("Session recording"):
+on the bro harness that is the session's first trail, and on Claude the first stretch it adds to the restored transcript, so a session that turns to another transcript first, as after `/clear`, records that one by its own rules.
+It continues a conversation whose workspace is gone, one recorded on another host that reads the same store, or an earlier step of a conversation still running elsewhere.
+`--at` requires `--from-trail`, `--from-trail` is refused with `--summoned`, and `ride resume` takes neither.
+
+The trail gives the launch two defaults:
+without `--harness`, the harness the trail declares (`run.harness`), which `--harness` may only repeat;
+and without `--llm`, the recipe it declares (`run.recipe`), with the source `trail <id>`, checked for admission and harness support as `ride resume` checks a recorded recipe.
+Everything else resolves as for any start
+— the tree and its attachments, the hold, the credentials and the authority
+— and the trail contributes nothing more.
+The workspace is always a new one:
+`-w NAME` names it and is refused where `NAME` exists, and no tree is copied from another workspace.
+
+The launcher reads the history from the store the host picks of `ride.cli` select (`user.creds`, then `user.tools["ride.cli"].creds`), whichever of `ride`, `ask` and `call` started the launch,
+or from the local store where they select no `trails` credential;
+a `ride` started inside a session reads under the store `BRO_STORE` directs, the session's own `trails` credential.
+A service needs a token that holds the `read` permission ([trails](trails.md#running-the-service)).
+Before any workspace exists, the launch is refused, naming what it met, when:
+
+- the store refuses the read or holds no such trail;
+- the chain is broken, returns to a trail it passed, or holds a trail still being imported;
+- `STEP` is not a step of the named trail, or the named trail holds no row;
+- a trail of the chain was recorded by another harness than the launch's;
+- the trail declares no `run.bro` or another bro than the launch's, or, without `--llm`, no recipe or one the launch cannot run;
+- the session would record to another store than the one the history was read from, unless it runs with `--no-trails`.
+  Two `trails` configurations name one store when their backend and its location agree, whatever their tokens:
+  a service's `base_url`, a PostgreSQL connection's `host`, `hostaddr`, `port` and `dbname`, or a local store's root,
+  which for an unboxed session is the runtime root's whatever `RIDE_TRAILS_ROOT` names for the launcher;
+- the harness cannot write the history as its record or continue it under the launch's recipe;
+- `-w` names a workspace that exists.
+
+The launch then creates its workspace with the session lock already held ("One session per workspace"),
+prepares its tree at the launch's base, writes the record files and the recording map the history becomes,
+and records the session spec last, replacing `resume.json` whole.
+A failure before the spec is recorded removes the workspace;
+a launcher that dies there leaves a workspace that holds no session, which `ride resume` and a further trail resume of that name refuse and `ride clean` removes, with `--force` where it has an attachment.
+Once the spec is recorded the workspace holds the session, which `ride resume` continues even when its first launch then fails.
+The launch line the session runs under (`RIDE_COMMAND`) carries both flags, so the first trail's header shows them;
+the recorded spec carries neither, so every later `ride resume` of the workspace is a regular one under the harness and the recipe the trail resume resolved.
+
 ### Lifecycle verbs
 
 - `ride resume <workspace> [--llm RECIPE]` runs the recorded recipe and source unless `--llm` replaces them, with optional `--cred`, `--grant`, `--revoke`, and `--limit` adjustments.
   Native sessions continue from their local run-log chain, including when recording was disabled or the trail store is unreachable.
   A native workspace predating run log format 2 is refused rather than migrated.
   Resuming a solo run opens an interactive conversation in the same workspace, preserving its recorded hold.
+  A workspace a trail resume created resumes the same way;
+  until one of its lifetimes adds to the restored history, its notice says that another session recorded the conversation.
   A resume checks the recorded recipe for admission and harness support before starting.
   `--llm` replaces it on the recorded harness, with source `--llm`;
   only the replacement is checked for admission, so a retired recorded model can resume with a listed model or with `+passthrough`.
@@ -92,7 +147,8 @@ the launcher's own `--log` never reaches the session.
 - `ride list` lists every workspace, its activity state, when its session last marked activity, its attachment, and its subject.
   Live badges are `[o]` boxed and `.o.` unboxed;
   idle badges are `[-]` boxed and `.-.` unboxed.
-- `ride clean` removes inactive clean workspaces, managed URL mirrors no workspace references, unlocked runtime bundles, and each installed harness's unused host caches;
+- `ride clean` removes inactive clean workspaces, abandoned workspace staging directories, managed URL mirrors no workspace references, unlocked runtime bundles, and each installed harness's unused host caches.
+  It waits for ongoing workspace creation to finish before looking for abandoned staging directories.
   `--force` permits dirty workspaces and removal when an attached repository no longer exists, while `--dry-run` reports only.
 - `ride exec <workspace> [command ...]` enters a running boxed workspace in its start directory.
   The exec process is outside the running session's process tree and has no broker channel of its own.
@@ -110,7 +166,8 @@ the launcher's own `--log` never reaches the session.
 ## Harness selection
 
 `--harness` selects any name registered by this installation's `bro.harnesses` entry points.
-A root selects `--harness`, otherwise its bro's stack's `harness`.
+A root selects `--harness`, otherwise its bro's stack's `harness`;
+a trail resume selects the harness its trail declares instead ("Continuing a conversation from its trail").
 A summon selects its `harness` field, otherwise the child's stack's `summon-harness`, otherwise that stack's `harness`;
 a `summon-harness` in any layer wins over the `harness` fallback.
 A manual commit selects the operator's `--harness`, otherwise the child's stack's `harness`.
@@ -127,6 +184,7 @@ an unsupported provider is refused with the installed harnesses that serve it.
 ### Recipe selection
 
 The configured recipe is the last `llm.<harness>` entry in the bro's [home-layer stack](#home-settings), with its source layer.
+A trail resume without `--llm` runs the recipe its trail declares instead ("Continuing a conversation from its trail").
 Two layers never combine into one recipe, and a layer naming only `bro` leaves `claude` to earlier layers.
 Personas declare no recipe.
 `ride scope` prints the recipe and source or the refusal a launch would meet.
@@ -151,6 +209,9 @@ It prepares either a container `Launch` or an explicit process launch, and a ses
 - session preparation and the run under `do-ride` inside the prepared workspace, consumed by both isolations;
 - a runtime probe for `ride check-harness`, host setup, runtime-image contributions, and relocatable-bundle assets;
 - session existence with its resume-refusal wording and the subject read;
+- for a trail resume, `history_refusal(history, recipe)`, why it cannot write a history as its record or continue it under the recipe, or nothing,
+  and `restored_records(workspace, history)`, the record files that hold the history in the workspace with their recording-map entries, oldest first;
+  neither writes a file;
 - the boxed extras (env, mounts) and the unboxed runner-env preparation.
 
 `scope_recipe` takes no session, so surfaces with no session
@@ -407,6 +468,7 @@ The launcher's ambient git authentication performs mirror fetches and first-laun
 A workspace is one directory, `<runtime-root>/workspaces/<name>/`, holding its writable tree plus everything the launch machinery records about it.
 Workspace names are global, so every lifecycle verb identifies one by name from any directory.
 A name is one path component, and one a launch cannot use fails naming it rather than reaching the filesystem.
+Workspace enumeration ignores dot-prefixed staging directories, which are not workspace names.
 A directory with a usable workspace name but no readable record is enumerated as unrecognised ("Runtime state"):
 
 ```
@@ -416,10 +478,11 @@ A directory with a usable workspace name but no readable record is enumerated as
     <attachment name>/  host-provided attachment, such as a repo clone
   lock                the session lock ("One session per workspace")
   exit                how the last session ended (below)
-  resume.json         the spec `ride resume` relaunches ("Lifecycle verbs")
+  resume.json         the spec `ride resume` relaunches ("Lifecycle verbs"), replaced whole
   session.log         the launching process's mid-session output ("The broker channel")
   session/            what the running session records about itself:
     current-trail.json            the trail the session records into ("Summoning another bro")
+    recording-map.json            which trails hold which parts of each record ("Session recording")
     session-recorder-health.json  the recording health signal ("Session recording")
     watch/                        the session's watch declarations, offsets, and output
     results/                      the session's kept tool results (`bro/AGENTS.md`, "Kept results")
@@ -438,6 +501,7 @@ Harness state keyed by directory, including Claude's project and trusted path, u
 The tree sits in its own subdirectory rather than being the workspace directory itself:
 a container bind-mounts it as `/tree`, and the records must stay outside that mount.
 Whichever harness ran it, everything a session leaves behind is one of these records, so removing the workspace directory is what reclaims it.
+A trail resume writes the records it restores from trails into the same places before its first session starts ("Continuing a conversation from its trail").
 Of the last three, `session/` is the unconditional one
 — every session records into it, whichever harness runs it.
 It is the only record the session reaches from *inside* itself:
@@ -721,6 +785,11 @@ Whatever the isolation and harness, the outer:
 A second concurrent session on one workspace would mutate the same files and share the gitignored token-accounting state, so a launch holds an exclusive `flock` on the workspace's `lock` file
 — taken atomically against a racing launcher, released even when the holder dies without unwinding, and covering the whole launch rather than a window inside it.
 A refused launch names the holding pid.
+When a launch needs to prepare records before its first session, it can publish a fresh workspace with the session lock already held:
+its record and lock are created in a staging directory, then the directory is renamed into place without releasing the lock.
+A start or cleaner verifies that the lock it acquired is still the lock at the named path before acting.
+Older processes can see the published lock, but an older start or cleaner that already opened the lock of a removed workspace cannot detect its replacement;
+let those operations finish before reusing the name.
 The broker transfers the same lock into a started unboxed child's process handle until that child settles.
 `ride list` and `ride clean` read the same lock as their liveness signal;
 a boxed workspace additionally counts a running container bound to its mount, which is what a launcher killed outright leaves behind.
@@ -1295,7 +1364,8 @@ removing a bundle also removes its unused runtime volume, while Docker keeps an 
 
 `do-ride solo|along --workspace NAME --harness H [--resume] [--attachment JSON] --hold HOLD [--] <bro> [prompt]` (`ride/ride/do_ride.py`) runs one session in a prepared workspace.
 It has its own parser:
-there is no `--in-place`, no outer machinery flags or combination refusals, and `--resume` is an ordinary session flag.
+there is no `--in-place`, no outer machinery flags or combination refusals, and `--resume` is an ordinary session flag,
+which continues the workspace's newest record for `ride resume` and for a trail resume alike.
 The launcher puts the bro and the prompt past `--`, so a prompt that reads as a flag stays the prompt.
 Unboxed isolation runs it from the snapshot venv and boxed isolation from the mounted runtime volume;
 both expose only pinned session shims plus system paths.
@@ -1466,6 +1536,14 @@ For a boxed member of a joined party that records locally, the host adopts the m
 If adoption is refused, the member's records are kept even after a clean exit.
 The recorder publishes its current trail id to the session's trail pointer, which summon control uses to attribute child sessions to their summoner.
 Continuation uses the harness's record files, not the trail pointer or store.
+
+The recording map relates spans of each local record to their trails.
+A restored entry maps history read from a trail outside the workspace's recording, as a trail resume writes it ("Continuing a conversation from its trail").
+The recorder can check that the store holds the mapped rows using only write permission;
+its probe sends no rows, and it never modifies a restored trail.
+A continuation whose last history step is held by a restored trail gets an edge of kind `trail`;
+a Claude transcript that copies those records still gets a `branch` edge.
+If a restored trail is missing or holds too few rows, the recorder discards that record's map entries and records the local history as its own.
 
 The recorder beats the recording health file (`bro/monitor/health.py`) on every attempt, naming the log where a failure's cause is read, and `ride banner` surfaces it.
 The beat carries the outcome and the age at which the reader must give the recorder up, so both a recorder that fails loudly and one that is simply gone

@@ -36,6 +36,9 @@ from ride.workspace.store import ScopedSecrets
 
 if TYPE_CHECKING:
   from bro.bro import BaseBro, LiveRun
+  from bro.llm import llm
+  from bro.trails.history import History
+  from bro.trails.record.restoring import RestoredRecord
   from bro.workspace.launch_facts import LaunchFacts
   from ride.do_ride import SessionRun
   from ride.session import SessionSpec
@@ -202,6 +205,19 @@ class ClaudeHarness(Harness):
 
   def read_subject(self, workspace: Workspace) -> str | None:
     return read_subject(workspace)
+
+  def history_refusal(self, history: 'History', recipe: 'llm.Recipe | None' = None) -> str | None:
+    from bro.claude.restoring import history_refusal
+
+    del recipe
+    return history_refusal(history)
+
+  def restored_records(
+    self, workspace: Workspace, history: 'History'
+  ) -> tuple['RestoredRecord', ...]:
+    from bro.claude.restoring import restored_records
+
+    return restored_records(workspace, history)
 
   def container_extras(
     self, spec: 'SessionSpec', workspace: Workspace, scoped: ScopedSecrets

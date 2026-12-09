@@ -17,8 +17,8 @@ from bro.bro import RAISE_EXIT_STATUS, AnswerDelivered, BroRaised
 from bro.launch.llm_flags import add_llm_flags
 from bro.llm.observer import Observer
 from bro.mcp import HOLDS
-from bro.native.launch.resume import RESUME_LATEST
-from bro.native.launch.run import HOLD_HELP, add_resolved_recipe_flag, launch_recipe
+from bro.native.launch.resume import add_fork_flags, fork_option_error
+from bro.native.launch.run import HOLD_HELP, add_resolved_recipe_flag, select_launch_recipe
 from bro.native.runner import Runner
 from bro.run_lifecycle import RunLifecycle
 from bro.trails.display import (
@@ -31,11 +31,6 @@ from bro.trails.display import (
   PresetName,
   StreamRenderer,
   preset,
-)
-
-FORK_HELP = (
-  "continue a run log: pass its path, or omit the value for the bro's newest run log. "
-  'prior exchanges are rendered as history; the recorded recipe is kept unless --llm replaces it'
 )
 
 INTERRUPTED_NOTICE = '⨯ interrupted'
@@ -280,18 +275,9 @@ def chat_main(argv: list[str], *, program: list[str]) -> Optional[int]:
   )
   parser.add_argument('bro', help='bro name')
   parser.add_argument('what', nargs='?', help='first message to send to the bro')
-  parser.add_argument(
-    '--fork', nargs='?', const=RESUME_LATEST, default=None, metavar='RUN_LOG', help=FORK_HELP
-  )
+  add_fork_flags(parser, interactive=True)
   parser.add_argument(
     '--activity-file', type=Path, default=None, env=False, help=base_args.SUPPRESS
-  )
-  parser.add_argument(
-    '--at',
-    type=int,
-    default=None,
-    metavar='STEP_ID',
-    help='with --fork: fork the conversation at this step instead of the latest consistent point',
   )
   add_llm_flags(parser)
   add_resolved_recipe_flag(parser)
@@ -299,24 +285,14 @@ def chat_main(argv: list[str], *, program: list[str]) -> Optional[int]:
   parser.add_argument(
     '--run-log', type=Path, default=None, env=False, help='save the run log at this path'
   )
-  parser.add_argument('--resume-notice', default=None, env=False, help=base_args.SUPPRESS)
   args = parser.parse(argv)
 
-  if args['at'] is not None and args['fork'] is None:
-    log.error('--at names a fork point; it requires --fork')
-    return 1
-  if args['resume_notice'] is not None and args['fork'] is None:
-    log.error('--resume-notice opens a continued conversation; it requires --fork')
+  if (refusal := fork_option_error(args)) is not None:
+    log.error('%s', refusal)
     return 1
 
   try:
-    if args['fork'] is not None and args['llm'] is None and args['resolved_recipe'] is None:
-      from ride.authority_reading import Reading
-
-      Reading.take()
-      resolved_recipe = None
-    else:
-      resolved_recipe = launch_recipe(args['bro'], args)
+    resolved_recipe = select_launch_recipe(args['bro'], args)
   except (KeyError, NotImplementedError, ValueError) as error:
     log.error('%s', error)
     return 1

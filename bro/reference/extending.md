@@ -24,7 +24,8 @@ A distribution contributes through these `[project.entry-points]` groups of its 
 - `bro.attachment_types` — typed workspace attachment objects, `<name> = "<module>:<object>"`;
   each object derives from `ride.attachments.AttachmentType` and its `name` matches the entry ([ride](ride.md#attachments))
 - `bro.harnesses` — one installed driving-harness object per entry, `<name> = "<module>:<object>"`;
-  each object derives from `bro.harness.Harness`, its `name` matches the entry, and a managed harness also implements `ride.harness.SessionHarness`
+  each object derives from `bro.harness.Harness`, its `name` matches the entry, and a managed harness also implements `ride.harness.SessionHarness`,
+  the operations [ride's harness seam](ride.md#harness-seam) lists, among them the two a trail resume asks of the harness that recorded the trail
 - `bro.file_types` — file-type declarations, `<name> = "<module>:<object>"`;
   each object is a `bro.files.FileType` whose `name` matches the entry ("Adding a file type" below)
 - `bro.llm.providers` — provider declaration modules, `<name> = "bro.<name>.declaration"`;

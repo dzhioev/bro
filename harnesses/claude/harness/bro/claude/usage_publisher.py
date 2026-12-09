@@ -6,6 +6,8 @@ plus the transcripts of the subagents that segment spawned, reading on every
 transcript write, and replaces the file whenever the totals grow. Claude writes
 one record per content block of a response, each repeating the response's
 usage, so a response is billed once by the transcript projector.
+A restored line, and a copy of one that `/branch` wrote keeping its uuid, holds
+another session's usage and is not counted.
 """
 
 import contextlib
@@ -18,7 +20,14 @@ from typing import Optional
 
 from bro.base import log
 from bro.claude.claude_config import latest_jsonl, transcript_clock_now
-from bro.claude.transcripts import read_lines_after, subagent_transcripts, watching
+from bro.claude.restored_lines import RestoredLines
+from bro.claude.transcripts import (
+  parse_line,
+  read_lines_after,
+  record_uuid,
+  subagent_transcripts,
+  watching,
+)
 from bro.claude_trails.projector import CLAUDE_PROJECTOR
 from bro.llm.usage import (
   Counts,
@@ -32,7 +41,7 @@ from bro.llm.usage import (
   zero,
 )
 from bro.trails.model import Fold
-from bro.trails.projectors import empty_fold, parse_record
+from bro.trails.projectors import empty_fold
 
 # a read without a write to wake it, for one the watch missed
 _IDLE_READ_SECONDS = 3.0
@@ -48,16 +57,23 @@ class _TranscriptUsage:
 class SessionUsage:
   """the billed usage of a session's transcripts, read as they grow."""
 
-  def __init__(self, projects_dir: Path, *, started_after: float) -> None:
+  def __init__(self, projects_dir: Path, *, started_after: float, restored: RestoredLines) -> None:
     self._projects_dir = projects_dir
     self._started_after = started_after
+    self._restored = restored
+    self._restored_uuids: Optional[frozenset[str]] = None
     self._segment: Optional[Path] = None
     self._transcripts: dict[Path, _TranscriptUsage] = {}
     self._version: Optional[str] = None
 
   def refresh(self) -> Optional[Usage]:
     """the session's cumulative usage once what its transcripts grew by is read;
-    None before the session has billed any."""
+    None before the session has billed any. Raises `ValueError` where a
+    transcript no longer holds the restored lines it was written with, whose
+    copies could then not be told."""
+    if self._restored_uuids is None:
+      self._restored_uuids = self._restored.uuids(self._projects_dir)
+    restored_uuids = self._restored_uuids
     segment = latest_jsonl(self._projects_dir)
     if segment is None or segment.stat().st_mtime < self._started_after:
       return None
@@ -67,12 +83,13 @@ class SessionUsage:
       transcript = self._transcripts.setdefault(path, _TranscriptUsage())
       lines, transcript.offset = read_lines_after(path, transcript.offset)
       for line in lines:
-        transcript.fold, _ = CLAUDE_PROJECTOR.fold(transcript.fold, transcript.step, line)
+        record = parse_line(line)
+        if not self._is_restored(path, transcript.step, record, restored_uuids):
+          transcript.fold, _ = CLAUDE_PROJECTOR.fold(transcript.fold, transcript.step, line)
+          version = record.get('version') if record is not None else None
+          if isinstance(version, str):
+            self._version = version
         transcript.step += 1
-        record = parse_record(line)
-        version = record.get('version') if record is not None else None
-        if isinstance(version, str):
-          self._version = version
     per_model: dict[str, Counts] = {}
     for transcript in self._transcripts.values():
       for model, raw in transcript.fold['usage'].items():
@@ -83,6 +100,14 @@ class SessionUsage:
       raise ValueError(f'{segment} bills usage but names no Claude Code version')
     return Usage(agent=f'Claude Code {self._version}', per_model=per_model)
 
+  def _is_restored(
+    self, path: Path, step: int, record: Optional[dict], restored_uuids: frozenset[str]
+  ) -> bool:
+    if self._restored.holds(path.stem, step):
+      return True
+    uuid = record_uuid(record)
+    return uuid is not None and uuid in restored_uuids
+
   def _start_segment(self, segment: Path) -> None:
     self._segment = segment
     self._transcripts.clear()
@@ -90,15 +115,18 @@ class SessionUsage:
 
 
 @contextlib.contextmanager
-def publishing_usage(projects_dir: Path, target: Path) -> Generator[None]:
+def publishing_usage(projects_dir: Path, target: Path, restored: RestoredLines) -> Generator[None]:
   """keep `target` holding the cumulative usage of the session claude records in
-  `projects_dir` while the block runs, reading the transcripts once more as it
+  `projects_dir`, `restored` being the lines the session takes as restored,
+  while the block runs, reading the transcripts once more as it
   ends; it holds a pending record from before the block starts. A failure to
   read or publish releases the publisher lock the records name and replaces
   `target` with the failure, and one that cannot be recorded there raises as the
   block ends."""
   target.parent.mkdir(parents=True, exist_ok=True)
-  session = SessionUsage(projects_dir, started_after=transcript_clock_now(projects_dir))
+  session = SessionUsage(
+    projects_dir, started_after=transcript_clock_now(projects_dir), restored=restored
+  )
   stop = threading.Event()
   with (
     watching(projects_dir) as changes,
