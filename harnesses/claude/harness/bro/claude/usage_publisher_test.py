@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from bro.claude.restored_lines import RestoredLines
 from bro.claude.usage_publisher import SessionUsage, publishing_usage
 from bro.llm import usage
 from bro.llm.usage import Usage
@@ -14,6 +15,8 @@ from bro.llm.usage import Usage
 OPUS = 'claude-opus-5'
 HAIKU = 'claude-haiku-4-5-20251001'
 SEGMENT = '786d6a80-6929-4c9b-aac7-4fdfbe98ec3c'
+BRANCH = '0b5e3a4c-6f0e-4c39-9d8e-2a51d6b0c7a1'
+NONE_RESTORED = RestoredLines({})
 
 
 def C(input=0, cache_write=0, cache_read=0, output=0):
@@ -48,7 +51,7 @@ def _append(path: Path, *records: dict) -> None:
 def _session(tmp_path: Path) -> tuple[Path, SessionUsage]:
   projects = tmp_path / 'projects'
   projects.mkdir()
-  return projects, SessionUsage(projects, started_after=time.time() - 1)
+  return projects, SessionUsage(projects, started_after=time.time() - 1, restored=NONE_RESTORED)
 
 
 class TestSessionUsage:
@@ -135,7 +138,9 @@ class TestSessionUsage:
     segment = projects / f'{SEGMENT}.jsonl'
     _append(segment, _assistant('m1', output=7))
     os.utime(segment, (0, 0))
-    assert SessionUsage(projects, started_after=time.time()).refresh() is None
+    assert (
+      SessionUsage(projects, started_after=time.time(), restored=NONE_RESTORED).refresh() is None
+    )
 
   def test_a_newer_segment_starts_the_count_afresh(self, tmp_path):
     projects, session = _session(tmp_path)
@@ -148,6 +153,74 @@ class TestSessionUsage:
     current = session.refresh()
     assert current is not None
     assert current.per_model == {OPUS: C(output=3)}
+
+
+def _billed(message_id: str, uuid: str, **counts) -> dict:
+  return {**_assistant(message_id, **counts), 'uuid': uuid}
+
+
+class TestRestoredLines:
+  """a transcript restored from trails, whose first two lines are restored, and
+  a lifetime that continues it."""
+
+  @pytest.fixture
+  def restored(self, tmp_path) -> tuple[Path, RestoredLines]:
+    projects = tmp_path / 'projects'
+    _append(
+      projects / f'{SEGMENT}.jsonl',
+      _billed('recorded-1', 'u1', version='2.1.200', output=100),
+      _billed('recorded-2', 'u2', version='2.1.200', output=200),
+    )
+    return projects, RestoredLines({SEGMENT: (range(2),)})
+
+  def _usage(self, projects: Path, restored: RestoredLines) -> SessionUsage:
+    return SessionUsage(projects, started_after=time.time() - 1, restored=restored)
+
+  def test_a_continued_transcript_counts_only_the_lifetimes_own_lines(self, restored):
+    projects, lines = restored
+    session = self._usage(projects, lines)
+    _append(projects / f'{SEGMENT}.jsonl', _billed('own', 'u3', output=7))
+    assert session.refresh() == Usage(agent='Claude Code 2.1.300', per_model={OPUS: C(output=7)})
+
+  def test_copies_of_restored_lines_in_a_branch_count_nothing(self, restored):
+    projects, lines = restored
+    session = self._usage(projects, lines)
+    _append(projects / f'{BRANCH}.jsonl', *self._copies(projects), _billed('own', 'u3', output=7))
+    os.utime(projects / f'{SEGMENT}.jsonl', (time.time() - 0.5, time.time() - 0.5))
+    assert session.refresh() == Usage(agent='Claude Code 2.1.300', per_model={OPUS: C(output=7)})
+
+  def _copies(self, projects: Path) -> list[dict]:
+    origin = (projects / f'{SEGMENT}.jsonl').read_text().splitlines()
+    return [{**json.loads(line), 'forkedFrom': {'sessionId': SEGMENT}} for line in origin]
+
+  @pytest.mark.parametrize('lost', ['gone', 'short'])
+  def test_restored_lines_no_longer_held_fail_the_count_naming_their_transcript(
+    self, tmp_path, monkeypatch, restored, lost
+  ):
+    projects, lines = restored
+    origin = projects / f'{SEGMENT}.jsonl'
+    _append(projects / f'{BRANCH}.jsonl', *self._copies(projects), _billed('own', 'u3', output=7))
+    if lost == 'gone':
+      origin.unlink()
+    else:
+      origin.write_text(origin.read_text().splitlines()[0] + '\n')
+    target = tmp_path / 'usage.json'
+    with publishing_usage(projects, target, lines):
+      pass
+    monkeypatch.setenv(usage.USAGE_FILE_VARIABLE, str(target))
+    with pytest.raises(usage.UsageUnavailable, match=f'restored transcript {origin}'):
+      usage.current_usage()
+
+  def test_a_transcript_of_restored_lines_alone_bills_nothing(self, restored):
+    projects, lines = restored
+    os.utime(projects / f'{SEGMENT}.jsonl')
+    assert self._usage(projects, lines).refresh() is None
+
+  def test_a_transcript_without_restored_lines_counts_every_line(self, restored):
+    projects, _ = restored
+    os.utime(projects / f'{SEGMENT}.jsonl')
+    current = self._usage(projects, NONE_RESTORED).refresh()
+    assert current is not None and current.per_model == {OPUS: C(output=300)}
 
 
 def _await_published(target: Path) -> None:
@@ -181,7 +254,7 @@ class TestPublishingUsage:
     projects = tmp_path / 'projects'
     projects.mkdir()
     target = tmp_path / 'state' / 'usage.json'
-    with publishing_usage(projects, target):
+    with publishing_usage(projects, target, NONE_RESTORED):
       _append(projects / f'{SEGMENT}.jsonl', _assistant('m1', output=7))
       _await_published(target)
       assert usage.read_usage_file(target) == Usage(
@@ -195,7 +268,7 @@ class TestPublishingUsage:
     projects.mkdir()
     target = tmp_path / 'usage.json'
     segment = projects / f'{SEGMENT}.jsonl'
-    with publishing_usage(projects, target):
+    with publishing_usage(projects, target, NONE_RESTORED):
       _append(segment, _assistant('m1', output=7))
       _await_published(target)
       _append(segment, _assistant('m2', output=3))
@@ -207,7 +280,7 @@ class TestPublishingUsage:
     target = tmp_path / 'usage.json'
     unversioned = _assistant('m1', output=7)
     del unversioned['version']
-    with publishing_usage(projects, target):
+    with publishing_usage(projects, target, NONE_RESTORED):
       _append(projects / f'{SEGMENT}.jsonl', unversioned)
       _await_published(target)
     monkeypatch.setenv(usage.USAGE_FILE_VARIABLE, str(target))
@@ -229,7 +302,7 @@ class TestPublishingUsage:
     with (
       _restoring_modes(state),
       pytest.raises(PermissionError),
-      publishing_usage(projects, target),
+      publishing_usage(projects, target, NONE_RESTORED),
     ):
       if billed_before:
         _append(segment, _assistant('m1', output=7))
@@ -250,5 +323,5 @@ class TestPublishingUsage:
     projects.mkdir()
     target = tmp_path / 'usage.json'
     usage.write_usage_file(target, Usage(agent='Claude Code 2.1.1', per_model={OPUS: C(output=1)}))
-    with publishing_usage(projects, target):
+    with publishing_usage(projects, target, NONE_RESTORED):
       assert usage.read_usage_file(target) is None

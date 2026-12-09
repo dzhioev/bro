@@ -14,11 +14,12 @@ import bro.claude.runner as ride_runner
 from bro import brash_policy, watches
 from bro.brash import Policy
 from bro.bro import BaseBro
-from bro.claude.claude_argv import ClaudeLaunch
+from bro.claude.claude_argv import ClaudeLaunch, build_claude_launch
 from bro.claude.claude_plugin import REWAKE_RECORD_ENV
 from bro.claude.fake_claude_test_helper import fake_claude_env
 from bro.claude.interrupt import StreamedRun
 from bro.claude.mcp import MCPEndpoint
+from bro.claude.restored_lines import RestoredLines
 from bro.claude.shell_prefix import SHELL_PREFIX_ENV
 from bro.claude.waiter_state import WaiterState
 from bro.llm import usage
@@ -26,6 +27,12 @@ from bro.llm.usage import Usage
 from bro.mcp import ANY, brash
 from bro.monitor import SESSION_DIR_ENV, trail_pointer
 from bro.summon import RUNTIME_ENV, SUMMONED_ENV
+from bro.trails.record.recording_map import (
+  FILENAME as RECORDING_MAP_FILENAME,
+  RecordingMap,
+  Span,
+  TrailEntry,
+)
 from bro.workspace.launch_facts import FILENAME as LAUNCH_FACTS_FILENAME, Launches
 from bro.workspace.launch_facts_test_helper import FACTS
 from ride.do_ride import SessionRun
@@ -82,12 +89,16 @@ def _fake_claude(environment: dict[str, str]) -> Path:
   return Path(environment['PATH'].partition(':')[0]) / 'claude'
 
 
-def _billed_record(*, output: int) -> dict:
+def _billed_record(*, output: int, uuid: str = 'u1') -> dict:
   return {
     'type': 'assistant',
+    'uuid': uuid,
     'version': '2.1.300',
-    'message': {'id': 'm1', 'model': 'claude-opus-5', 'usage': {'output_tokens': output}},
+    'message': {'id': uuid, 'model': 'claude-opus-5', 'usage': {'output_tokens': output}},
   }
+
+
+_RESTORED = '8c1d7e44-0000-4000-8000-000000000000'
 
 
 class _Harness:
@@ -217,6 +228,58 @@ class TestSessionRun:
       assert ride_runner.run_session(_spec(), FACTS) == 1
       assert str(h.session_dir / LAUNCH_FACTS_FILENAME) in caplog.text
       assert h.run_claude.call_count == 0
+
+  def test_a_malformed_recording_map_fails_the_launch_naming_it(
+    self, monkeypatch, tmp_path, caplog
+  ):
+    monkeypatch.chdir(tmp_path)
+    with _Harness(tmp_path) as h:
+      h.session_dir.mkdir()
+      (h.session_dir / RECORDING_MAP_FILENAME).write_text('{"format": 1}')
+      assert ride_runner.run_session(_spec(), FACTS) == 1
+      assert str(h.session_dir / RECORDING_MAP_FILENAME) in caplog.text
+      assert h.run_claude.call_count == 0
+
+  def test_the_lines_restored_as_it_starts_stay_restored_when_the_recorder_gives_them_up(
+    self, monkeypatch, tmp_path
+  ):
+    monkeypatch.chdir(tmp_path)
+    with _Harness(tmp_path) as harness:
+      transcript = harness.projects_dir / f'{_RESTORED}.jsonl'
+      transcript.parent.mkdir()
+      recorded = [_billed_record(output=100, uuid='u1'), _billed_record(output=200, uuid='u2')]
+      transcript.write_text(''.join(json.dumps(record) + '\n' for record in recorded))
+      recording_map = RecordingMap(harness.session_dir / RECORDING_MAP_FILENAME)
+      entry = TrailEntry('t-restored', (Span(0, 2),), restored=True, ended=True)
+      recording_map.records[_RESTORED] = [entry]
+      recording_map.save()
+
+      def _give_up(*_arguments, **_options) -> MagicMock:
+        RecordingMap.load(harness.session_dir).set_entries(_RESTORED, [])
+        return MagicMock()
+
+      published: list[Usage] = []
+
+      def _run(binary, argv, environment, transcripts) -> ride_runner.Run:
+        with transcript.open('a') as lines:
+          lines.write(json.dumps(_billed_record(output=7, uuid='u3')) + '\n')
+        target = Path(environment[usage.USAGE_FILE_VARIABLE])
+        deadline = time.monotonic() + 10
+        while (current := usage.read_usage_file(target)) is None:
+          assert time.monotonic() < deadline, 'the session usage was never published'
+          time.sleep(0.05)
+        published.append(current)
+        return ride_runner.Run(0, stopped=False)
+
+      harness.start_recorder.side_effect = _give_up
+      harness.run_claude.side_effect = _run
+      assert ride_runner.run_session(_spec(resume=True), FACTS) == 0
+      assert RecordingMap.load(harness.session_dir).records == {}
+      restored = harness.build.call_args.kwargs['restored_lines']
+      assert restored == RestoredLines({_RESTORED: (range(2),)})
+      assert published[0].per_model == {
+        'claude-opus-5': {'input': 0, 'cache_write': 0, 'cache_read': 0, 'output': 7}
+      }
 
   def test_the_waiter_starts_afresh_and_is_stood_down_once_claude_exits(
     self, monkeypatch, tmp_path
@@ -717,6 +780,22 @@ class TestSoloSession:
         assert ride_runner.run_session(_spec(solo=True), FACTS) == 5
       solo.assert_called_once()
       harness.run_claude.assert_not_called()
+
+  def test_a_resume_continues_its_transcript_in_print_mode_with_the_prompt(
+    self, monkeypatch, tmp_path
+  ):
+    monkeypatch.chdir(tmp_path)
+    with _Harness(tmp_path) as harness:
+      harness.projects_dir.mkdir()
+      (harness.projects_dir / f'{_RESTORED}.jsonl').write_text('{}\n')
+      harness.build.side_effect = build_claude_launch
+      with patch('bro.claude.runner._run_claude_root_solo', return_value=0) as solo:
+        assert ride_runner.run_session(_spec(solo=True, resume=True, prompt='why?'), FACTS) == 0
+      binary, argv, _, prompt = solo.call_args.args
+      assert binary == harness.pinned_claude
+      assert '-p' in argv
+      assert argv[argv.index('--resume') + 1] == _RESTORED
+      assert prompt == 'why?'
 
   def test_a_failed_exit_is_logged_and_a_clean_one_is_not(self, monkeypatch, tmp_path, caplog):
     monkeypatch.chdir(tmp_path)

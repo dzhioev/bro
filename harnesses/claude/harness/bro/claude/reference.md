@@ -32,8 +32,8 @@ the runner resolves the actual session id later, from its cwd's projects dir.
 
 The runner (`harnesses/claude/harness/bro/claude/runner.py`) then, in order:
 refuses a session whose own Claude configuration could take a call around the gate of a tool it is served behind one, and under a finite command list writes the session's brash policy (both in "The claude argv" below);
-resolves a resume's Claude session id;
-reads the session's `launch-facts.json`, failing on a malformed file;
+resolves a resume's Claude session id, which a `ride solo` resume continues in print mode with its prompt;
+reads the session's `launch-facts.json` and the lines its recording map lists as restored, failing on a malformed file;
 starts the session-local MCP server (see "Session-local MCP serving");
 builds the Claude argv (see "The claude argv");
 starts the session recorder daemon (see "Session recording");
@@ -49,10 +49,22 @@ for each transcript Claude Code starts writing, at startup, on a resume, `/branc
 On a resume it returns the notice as its additional context, which Claude Code writes as a `hook_additional_context` attachment ahead of the next user line and sends with it.
 The baseline is the transcript's newest entry below its last line carrying a `uuid`, since Claude Code appends lines without one even to a session closed before any input;
 an entry this lifetime registered gives no notice.
+A line carries a `uuid` when it parses as an object whose `uuid` member is a string (`bro.claude.transcripts`).
+
+A lifetime's restored lines are the transcript lines a trail resume wrote (see "Claude state"):
+those the recording map lists in a restored trail's spans when the runner reads it, before it starts the usage publisher and the recorder (`bro.claude.restored_lines`).
+The runner hands them to the hook through its command line and to the publisher, neither of which reads the map,
+so they stay the lifetime's restored lines when its recorder gives the restored entries up.
+A resume whose transcript's last line carrying a `uuid` is restored continues another session's conversation:
+the hook returns the trail resume's notice in place of the regular one, without a baseline,
+and does so again for a later lifetime while the lifetimes between kept no line in that history.
 
 The runner exports `claude/usage.json` in the session state dir as the session's usage file (`BRO_USAGE_FILE`, `bro.llm.usage`),
 which a runner thread keeps current from the session's newest transcript segment and the transcripts of the subagents it spawned,
 reading on every transcript write and billing each response once.
+It counts no restored line, nor a line of another transcript that carries a restored line's `uuid`:
+the copies `/branch` writes keep their originals' `uuid`, `message.id` and `message.usage`.
+Where a restored transcript no longer holds its restored lines, their copies cannot be told, and the usage file reports the session's usage unavailable, naming the transcript.
 
 Claude Code runs a Bash command in a login shell whenever its startup shell snapshot is missing, and a login profile that resets PATH there, Debian's `/etc/profile` or the user's own, drops the session commands.
 The runner therefore pins the shell through `CLAUDE_CODE_SHELL` and routes every command through a `CLAUDE_CODE_SHELL_PREFIX` script (`bro.claude.shell_prefix`)
@@ -230,6 +242,18 @@ A Claude session keeps its Claude Code state in the workspace's `claude/` state 
 and its runtime artifacts under the session records' `claude/`
 — recorder and projector logs, the live statusLine projection, the usage file and its publisher lock, and the persistent Claude temp root.
 The session records' `launch-facts.json` names each transcript a lifetime began to write.
+
+A trail resume writes the history it continues as one transcript under a new session id in the projects dir of the workspace's start directory (`bro.claude.restoring`):
+the rows of every trail of the chain through its bound, root first, one record per line,
+and a recording map listing one restored trail per chain trail with the lines written from it.
+The restored lines keep what they say of the session that wrote them, its session id, working directory and Claude Code release among it,
+and Claude Code resumes the transcript as it reads it, on the branch of its last line where the recorded session rewound.
+What Claude Code kept beside the recorded transcript, its subagent transcripts, oversized tool results and file checkpoints, is in no trail and does not come back.
+The harness refuses a history it cannot write so:
+a trail of another record format than `claude` version 1,
+a record that is not one line holding a JSON object,
+a line carrying a `uuid` without a `timestamp` that is an ISO 8601 time naming its offset, which the recorder orders transcripts by,
+and a history without a line carrying a `uuid`.
 A member that joined a party keeps its private Claude state under `party/<member>/claude/`, which a boxed join reaches through the party mount as `CLAUDE_CONFIG_DIR=/var/ride/party/<member>/claude`.
 Removing the workspace reclaims all of it.
 No Claude Code hooks are wired for clone creation or workspace provisioning, which `ride` owns.

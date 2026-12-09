@@ -1,5 +1,6 @@
-"""the credential a live probe signs Claude Code in with, the terminal a probe
-runs its TUI on, and the session state a ride runner would own around it.
+"""the credential a live probe signs Claude Code in with, the Claude config and
+transcripts of a probe's own sessions, the terminal a probe runs its TUI on, and
+the session state a ride runner would own around it.
 
 A probe holds undocumented Claude Code behavior at the version managed sessions
 run, so it drives that pinned release, the `claude` fixture, rather than whichever
@@ -7,6 +8,7 @@ run, so it drives that pinned release, the `claude` fixture, rather than whichev
 
 import contextlib
 import fcntl
+import json
 import os
 import pty
 import re
@@ -16,7 +18,8 @@ import struct
 import subprocess
 import termios
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +28,7 @@ import pytest
 from bro import watches
 from bro.base import credentials
 from bro.base.suite_environment import host_credential_store
+from bro.claude.claude_config import _SESSION_SETTINGS_JSON
 from bro.claude.waiter_state import WaiterState
 from bro.monitor import SESSION_DIR_ENV
 
@@ -37,6 +41,73 @@ def claude_token() -> str | None:
 REQUIRES_CLAUDE_CREDENTIAL = pytest.mark.skipif(
   claude_token() is None, reason='needs the claude_code credential'
 )
+
+SESSION_TIMEOUT_SECONDS = 600
+AWAIT_SECONDS = 180.0
+_POLL_SECONDS = 0.2
+
+
+def claude_config(config: Path, trusted: Path) -> Path:
+  """`config` made a Claude config dir under the session settings, trusting the
+  project at `trusted`."""
+  config.mkdir(parents=True, exist_ok=True)
+  state = {
+    'hasCompletedOnboarding': True,
+    'projects': {str(trusted): {'hasTrustDialogAccepted': True}},
+  }
+  (config / '.claude.json').write_text(json.dumps(state))
+  (config / 'settings.json').write_text(json.dumps(_SESSION_SETTINGS_JSON))
+  return config
+
+
+def claude_environment(config: Path) -> dict[str, str]:
+  environment = {
+    name: value
+    for name, value in os.environ.items()
+    if name not in ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'ANTHROPIC_API_KEY')
+  }
+  environment.update(CLAUDE_CODE_OAUTH_TOKEN=claude_token() or '', CLAUDE_CONFIG_DIR=str(config))
+  return environment
+
+
+def wait_until(condition: Callable[[], bool], what: str) -> None:
+  deadline = time.monotonic() + AWAIT_SECONDS
+  while not condition():
+    assert time.monotonic() < deadline, f'{what} within {AWAIT_SECONDS:.0f}s'
+    time.sleep(_POLL_SECONDS)
+
+
+def session_transcripts(projects: Path) -> list[Path]:
+  """the session transcripts under a Claude projects dir, leaving out subagents'."""
+  return sorted(projects.glob('*/*.jsonl'))
+
+
+def transcript_records(path: Path) -> list[dict]:
+  return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def replied(records: list[dict], word: str) -> bool:
+  return any(
+    record.get('type') == 'assistant'
+    and any(
+      block.get('type') == 'text' and word in block.get('text', '')
+      for block in record['message']['content']
+    )
+    for record in records
+  )
+
+
+def print_turn(claude: Path, config: Path, cwd: Path, prompt: str, *arguments: str) -> None:
+  """run one print-mode turn of `prompt` on Haiku."""
+  subprocess.run(
+    [str(claude), '-p', '--model', 'haiku', *arguments, prompt],
+    cwd=cwd,
+    env=claude_environment(config),
+    stdin=subprocess.DEVNULL,
+    check=True,
+    capture_output=True,
+    timeout=SESSION_TIMEOUT_SECONDS,
+  )
 
 
 @contextlib.contextmanager
@@ -94,6 +165,13 @@ class Terminal:
         lambda: expected in _visible(bytes(self._drawn[since:])), timeout=timeout
       )
     assert drawn, f'the terminal did not draw {text!r} within {timeout:.0f}s'
+
+  def press(self, keys: bytes, *, drawn: str) -> None:
+    """press `keys`, and wait until the terminal has drawn `drawn` in response."""
+    with self._grown:
+      mark = len(self._drawn)
+    os.write(self._parent_end, keys)
+    self.await_drawn(drawn, since=mark)
 
   def type_line(self, text: str) -> None:
     """type `text`, and press enter once the terminal has drawn it."""

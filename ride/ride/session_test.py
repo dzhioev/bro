@@ -2056,6 +2056,7 @@ def test_configured_record_reaches_harness_argv_and_banner(
   from bro.base import host_config
   from bro.claude.claude_argv import build_claude_launch
   from bro.claude.mcp import MCPEndpoint
+  from bro.claude.restored_lines import RestoredLines
   from bro.llm.providers import format_recipe
   from bro.llm.resolved import ResolvedRecipe
   from bro.native.harness import BRO
@@ -2134,6 +2135,7 @@ def test_configured_record_reaches_harness_argv_and_banner(
       plugin_dir=None,
       launch_facts=FACTS,
       earlier_launches=0,
+      restored_lines=RestoredLines({}),
     )
     assert built.argv[built.argv.index('--model') + 1] == resolved.recipe.model
     assert built.argv[built.argv.index('--effort') + 1] == 'high'
