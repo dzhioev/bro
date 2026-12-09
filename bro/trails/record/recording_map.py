@@ -6,9 +6,10 @@ import tempfile
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, get_args
 
 from bro.base.lulid import is_lulid
+from bro.trails.model import EdgeKind, is_trail_id
 
 FILENAME = 'recording-map.json'
 
@@ -58,6 +59,14 @@ class TrailEntry:
       offset += span.end - span.start
     return None
 
+  def closed_extent(self) -> int:
+    extent = 0
+    for span in self.spans:
+      if span.end is None:
+        raise ValueError('trail has an open span')
+      extent += span.end - span.start
+    return extent
+
   def close(self, extent: int) -> 'TrailEntry':
     """close the open span at the first item the trail does not hold."""
     if not _ordinal(extent):
@@ -93,10 +102,13 @@ def _entry(value: Any) -> TrailEntry:
     'forked_from',
   }:
     raise ValueError('trail entry has an invalid shape')
-  if not is_lulid(value['id']):
-    raise ValueError('trail id must be a lulid')
   if not isinstance(value['restored'], bool) or not isinstance(value['ended'], bool):
     raise ValueError('restored and ended must be booleans')
+  if value['restored']:
+    if not is_trail_id(value['id']):
+      raise ValueError('restored trail id is not a store trail id')
+  elif not is_lulid(value['id']):
+    raise ValueError('trail id must be a lulid')
   raw_spans = value['spans']
   if not isinstance(raw_spans, list) or len(raw_spans) == 0:
     raise ValueError('spans must be a non-empty list')
@@ -112,39 +124,31 @@ def _entry(value: Any) -> TrailEntry:
     spans.append(Span(*span))
   edge = value['forked_from']
   if edge is not None:
-    required = {'trail_id', 'step_id'}
-    if not value['restored']:
-      required.add('kind')
     if (
       not isinstance(edge, dict)
-      or not required.issubset(edge)
-      or not set(edge).issubset({'trail_id', 'step_id', 'kind'})
-      or not isinstance(edge['trail_id'], str)
-      or len(edge['trail_id']) == 0
+      or set(edge) != {'trail_id', 'step_id', 'kind'}
+      or not is_trail_id(edge['trail_id'])
       or not _ordinal(edge['step_id'])
-      or ('kind' in edge and edge['kind'] not in ('resume', 'trail', 'branch'))
+      or edge['kind'] not in get_args(EdgeKind)
     ):
       raise ValueError('forked_from has an invalid edge shape')
-  return TrailEntry(value['id'], tuple(spans), value['restored'], value['ended'], edge)
+  entry = TrailEntry(value['id'], tuple(spans), value['restored'], value['ended'], edge)
+  if entry.restored and entry.closed_extent() == 0:
+    raise ValueError('restored trail spans must hold at least one item')
+  return entry
 
 
-def _decode(value: Any) -> tuple[dict[str, list[TrailEntry]], Optional[list[str]]]:
+def _decode(value: Any) -> dict[str, list[TrailEntry]]:
   if (
     not isinstance(value, dict)
-    or not {'format', 'records'}.issubset(value)
-    or not set(value).issubset({'format', 'records', 'restoring'})
+    or set(value) != {'format', 'records'}
     or type(value['format']) is not int
     or value['format'] != 1
     or not isinstance(value['records'], dict)
   ):
     raise ValueError('expected a format-1 recording map')
-  restoring = value.get('restoring')
-  if 'restoring' in value and (
-    not isinstance(restoring, list)
-    or not all(isinstance(path, str) and len(path) > 0 for path in restoring)
-  ):
-    raise ValueError('restoring must be a list of file names')
   records = {}
+  trail_ids: set[str] = set()
   for record_id, record in value['records'].items():
     if not isinstance(record_id, str) or len(record_id) == 0:
       raise ValueError('record id must be a non-empty string')
@@ -156,10 +160,11 @@ def _decode(value: Any) -> tuple[dict[str, list[TrailEntry]], Optional[list[str]
     ):
       raise ValueError(f'record {record_id!r} must have a non-empty trails list')
     entries = [_entry(entry) for entry in record['trails']]
-    if len({entry.id for entry in entries}) != len(entries):
-      raise ValueError(f'record {record_id!r} has duplicate trail entries')
     previous_end = 0
     for entry_index, entry in enumerate(entries):
+      if entry.id in trail_ids:
+        raise ValueError(f'record {record_id!r} has a duplicate trail id {entry.id}')
+      trail_ids.add(entry.id)
       for span_index, span in enumerate(entry.spans):
         if previous_end is None or span.start < previous_end:
           raise ValueError(f'record {record_id!r} has unordered or overlapping spans')
@@ -169,7 +174,7 @@ def _decode(value: Any) -> tuple[dict[str, list[TrailEntry]], Optional[list[str]
           raise ValueError('only the last span of the last trail may be open')
         previous_end = span.end
     records[record_id] = entries
-  return records, restoring
+  return records
 
 
 @dataclass
@@ -187,11 +192,7 @@ class RecordingMap:
     except FileNotFoundError:
       return cls(path)
     try:
-      records, restoring = _decode(json.loads(raw))
-      if restoring is not None:
-        raise ValueError('restoring records are not supported by the recorder')
-      if any(entry.restored for entries in records.values() for entry in entries):
-        raise ValueError('restored entries are not supported by the recorder')
+      records = _decode(json.loads(raw))
     except ValueError as exception:
       raise RecordingMapError(f'invalid recording map {path}: {exception}') from exception
     return cls(path, records)

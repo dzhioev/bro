@@ -10,7 +10,7 @@ which lines of which transcript is the session's recording map
 edge from that map and the transcripts alone:
 
 - a transcript the map knows continues its last trail: the new trail starts at
-  the line after the last held one, with a `resume` edge to that line's step;
+  the line after the last held one, with a `resume` or `trail` edge to that step;
 - a transcript the map does not know may copy one it knows, its origin
   (`/branch`, `--fork-session`): the one its first record's
   `forkedFrom.sessionId` names, or else the one carrying the longest run of its
@@ -67,14 +67,14 @@ from bro.monitor import SESSION_DIR_ENV, health, session_dir, trail_pointer
 from bro.summon import summoned_by_from_env
 from bro.trails.model import Declared, Edge
 from bro.trails.projectors import Message, parse_record
-from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span, TrailEntry
+from bro.trails.record.recording_map import RecordingMap, RecordingMapError, Span
 from bro.trails.record.session import ManagedSession, managed_session
 from bro.trails.record.settling import (
   SettledTrail,
   give_up_record,
+  held_extent,
   settle_record,
   trail_extent,
-  verify_trail,
 )
 from bro.trails.record.spine import MappedStart, Recording
 from bro.trails.store import (
@@ -264,7 +264,7 @@ class _Planner:
     self._transcripts: dict[str, _Transcript] = {}
     self._settled: dict[str, Optional[SettledTrail]] = {}
     self._extents: dict[str, int] = {}
-    self._verified: dict[str, bool] = {}
+    self._held_extents: dict[str, Optional[int]] = {}
 
   def plan(self, record_id: str) -> Optional[_Plan]:
     """the trail to start for `record_id`, or None while it holds nothing to
@@ -302,7 +302,11 @@ class _Planner:
         return None
       return _Plan(
         (Span(first),),
-        {'trail_id': settled.entry.id, 'step': settled.extent - 1, 'kind': 'resume'},
+        {
+          'trail_id': settled.entry.id,
+          'step': settled.extent - 1,
+          'kind': 'trail' if settled.entry.restored else 'resume',
+        },
         settled.extent if settled.entry.spans[-1].end is None else None,
       )
     first_record = transcript.first_record()
@@ -338,8 +342,7 @@ class _Planner:
       settled = settle_record(self._map, record_id, self._store, self._transcript(record_id).lines)
       self._settled[record_id] = settled
       if settled is not None:
-        self._extents[settled.entry.id] = settled.extent
-        self._verified[settled.entry.id] = True
+        self._held_extents[settled.entry.id] = settled.extent
     return self._settled[record_id]
 
   def _extent(self, trail_id: str) -> int:
@@ -349,13 +352,6 @@ class _Planner:
       except TrailNotFound:
         self._extents[trail_id] = 0
     return self._extents[trail_id]
-
-  def _verify(self, record_id: str, entry: TrailEntry) -> bool:
-    if entry.id not in self._verified:
-      self._verified[entry.id] = verify_trail(
-        self._store, entry, self._extent(entry.id), self._transcript(record_id).lines
-      )
-    return self._verified[entry.id]
 
   def _origin(self, transcript: _Transcript, first: int) -> Optional[str]:
     """the known record a transcript the map does not know copies."""
@@ -391,12 +387,18 @@ class _Planner:
       step = entry.step_at(line)
       if step is None:
         continue
-      if step >= self._extent(entry.id):
-        return None
-      if not self._verify(record_id, entry):
+      if entry.id not in self._held_extents:
+        extent = self._extent(entry.id)
+        if not entry.restored and step >= extent:
+          return None
+        self._held_extents[entry.id] = held_extent(
+          self._store, entry, extent, self._transcript(record_id).lines
+        )
+      held = self._held_extents[entry.id]
+      if held is None:
         give_up_record(self._map, record_id)
         return None
-      return (entry.id, step)
+      return (entry.id, step) if step < held else None
     if len(entries) == 0 or line >= entries[0].spans[-1].start or entries[0].forked_from is None:
       return None
     parent_trail = entries[0].forked_from['trail_id']

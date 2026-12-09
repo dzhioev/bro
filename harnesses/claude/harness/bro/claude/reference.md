@@ -317,11 +317,14 @@ it waits for the followed transcript to go quiet, unless Claude has exited.
 The pinned release writes lines without a `uuid` (`cost-state`, `last-prompt`) to the transcript it switches from just after it starts writing the one it enters;
 those the recorder has not read when it moves open that transcript's next trail.
 The header names the transcript and the pinned Claude Code release separately.
-`harnesses/claude/harness/bro/claude/trail_recorder.py` owns transcript acquisition and decides each trail's edge from the session's recording map (`bro.trails`) and the transcripts alone.
-Nothing reopens a trail:
-the pinned release's `--resume` and `/resume` append to the transcript in place rather than copying its history, and the lifetime's trail gets a `resume` edge;
-`/branch` and `--fork-session` copy a transcript's records into a new one, whose trail takes its own lines with a `branch` edge;
-`/clear` opens a root.
+The recorder decides each trail's edge from the session's recording map and the transcripts:
+
+- The pinned release's `--resume` and `/resume` append to the transcript in place.
+  The new trail starts after the last held line, with a `trail` edge if that line was restored or a `resume` edge otherwise.
+- `/branch` and `--fork-session` copy records into a new transcript.
+  Its trail takes its own lines with a `branch` edge to the last held copy's original, even when the original is restored.
+- `/clear` opens a root.
+
 The recorder republishes the session's trail pointer as it turns from one transcript to another.
 The daemon's stderr goes to `claude/session-recorder.log` in the session state dir, the log its recording health beats name (`bro/reference/ride.md`, "Session recording");
 the statusLine and `ride banner` surface that signal.
