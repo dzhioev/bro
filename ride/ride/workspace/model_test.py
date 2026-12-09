@@ -1,3 +1,5 @@
+import contextlib
+import fcntl
 import os
 import subprocess
 import sys
@@ -15,6 +17,7 @@ from ride.workspace.model import (
   IsolationMismatch,
   UnboxedWorkspace,
   Workspace,
+  WorkspaceExists,
 )
 
 
@@ -269,6 +272,77 @@ class TestSessionLock:
     with pytest.raises(model.WorkspaceActive):
       with model.hold_workspace_removal(workspace.path, {str(workspace.tree)}):
         pass
+
+
+@pytest.mark.parametrize('claim', ['start', 'clean'])
+def test_claim_refuses_an_open_lock_from_a_removed_namesake(claim, monkeypatch):
+  previous = Workspace.create('reused', (), Isolation.UNBOXED)
+  previous.tree.mkdir()
+  flock = fcntl.flock
+  with contextlib.ExitStack() as lifetime:
+    replacing = False
+
+    def replace_before_flock(handle, operation):
+      nonlocal replacing
+      if not replacing:
+        assert operation == fcntl.LOCK_EX | fcntl.LOCK_NB
+        assert os.path.samestat(previous.lockfile.stat(), os.fstat(handle.fileno()))
+        replacing = True
+        with model.hold_workspace_removal(previous.path, set()):
+          previous.remove()
+        replacement = lifetime.enter_context(
+          Workspace.create_locked('reused', (), Isolation.UNBOXED)
+        )
+        assert not os.path.samestat(replacement.lockfile.stat(), os.fstat(handle.fileno()))
+      flock(handle, operation)
+
+    monkeypatch.setattr(fcntl, 'flock', replace_before_flock)
+    context = (
+      previous.hold_session_lock()
+      if claim == 'start'
+      else model.hold_workspace_removal(previous.path, set())
+    )
+    with pytest.raises(model.WorkspaceChanged, match='reused.*changed while taking its lock'):
+      with context:
+        pytest.fail('a lock from the removed workspace authorized access to its replacement')
+    assert Workspace.open('reused').is_active(set())
+
+
+def test_locked_creation_refuses_an_existing_workspace_and_leaves_no_staging_directory(tmp_path):
+  attachment = repository_attachment(tmp_path, 'existing')
+  original = Workspace.create('existing', (attachment,), Isolation.UNBOXED)
+  contents = set(workspaces_dir().iterdir())
+
+  with pytest.raises(WorkspaceExists, match='workspace existing exists'):
+    with Workspace.create_locked('existing', (), Isolation.UNBOXED):
+      pytest.fail('creation reused an existing workspace')
+
+  assert set(workspaces_dir().iterdir()) == contents
+  assert Workspace.open('existing').attachments == (attachment,)
+  assert not original.lockfile.exists()
+
+
+def test_locked_creation_refuses_to_replace_an_occupied_name_without_metadata():
+  path = workspaces_dir() / 'occupied'
+  path.mkdir(parents=True)
+
+  with pytest.raises(WorkspaceExists):
+    with Workspace.create_locked('occupied', (), Isolation.UNBOXED):
+      pytest.fail('creation replaced an occupied name')
+
+  assert path.is_dir() and not list(path.iterdir())
+  assert not [entry for entry in workspaces_dir().iterdir() if entry != path and entry.is_dir()]
+
+
+def test_locked_creation_keeps_the_lock_until_the_caller_removes_the_workspace():
+  with Workspace.create_locked('abandoned', (), Isolation.UNBOXED) as workspace:
+    assert Workspace.open('abandoned').metadata == workspace.metadata
+    with pytest.raises(model.SessionBusy):
+      with Workspace.ensure('abandoned', (), Isolation.UNBOXED).hold_session_lock():
+        pytest.fail('a second session took the new workspace')
+    workspace.remove()
+
+  assert not workspace.path.exists()
 
 
 class TestExternalTreeWorkspace:

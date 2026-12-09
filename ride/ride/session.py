@@ -88,7 +88,13 @@ from ride.workspace.docker import (
   member_install_dir,
 )
 from ride.workspace.metadata import Isolation
-from ride.workspace.model import AttachmentMismatch, IsolationMismatch, SessionBusy, Workspace
+from ride.workspace.model import (
+  AttachmentMismatch,
+  IsolationMismatch,
+  SessionBusy,
+  Workspace,
+  WorkspaceChanged,
+)
 from ride.workspace.store import ScopedSecrets, materialize_scoped_store
 
 _SESSION_INPUT_FIELDS = frozenset(
@@ -730,7 +736,7 @@ def _start_session(
         commit_id=prepared.commit_id,
       )
       return _finish_session(spec, workspace, code)
-  except SessionBusy as error:
+  except (SessionBusy, WorkspaceChanged) as error:
     log.error('%s', error)
     return 1
 

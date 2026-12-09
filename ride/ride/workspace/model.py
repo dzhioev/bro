@@ -3,6 +3,7 @@ import fcntl
 import os
 import shutil
 import subprocess
+import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -29,14 +30,31 @@ from ride.workspace.metadata import (
   write_metadata,
 )
 
+_CREATION_PREFIX = '.creating-'
+_LOCK_FILE = 'lock'
+
 
 @contextlib.contextmanager
-def _hold_workspace_namespace() -> Generator[None]:
+def _hold_workspace_namespace() -> Generator[Path]:
   root = workspaces_dir()
   root.mkdir(parents=True, exist_ok=True)
   with (root / '.lock').open('a+') as handle:
     fcntl.flock(handle, fcntl.LOCK_EX)
-    yield
+    yield root
+
+
+@contextlib.contextmanager
+def hold_abandoned_workspace_creations() -> Generator[list[Path]]:
+  """List abandoned staging directories and hold the namespace through their removal."""
+  if not workspaces_dir().exists():
+    yield []
+    return
+  with _hold_workspace_namespace() as root:
+    yield sorted(
+      path
+      for path in root.iterdir()
+      if path.name.startswith(_CREATION_PREFIX) and not path.is_symlink() and path.is_dir()
+    )
 
 
 def _resolve_external_tree(tree: Optional[Path], isolation: Isolation) -> Optional[Path]:
@@ -59,6 +77,42 @@ class SessionBusy(RuntimeError):
 
 class WorkspaceActive(RuntimeError):
   pass
+
+
+class WorkspaceExists(ValueError):
+  pass
+
+
+class WorkspaceChanged(RuntimeError):
+  pass
+
+
+def _require_current_lock(lockfile: Path, descriptor: int) -> None:
+  try:
+    if os.path.samestat(lockfile.lstat(), os.fstat(descriptor)):
+      return
+  except FileNotFoundError:
+    pass
+  raise WorkspaceChanged(f'workspace {lockfile.parent.name!r} changed while taking its lock')
+
+
+@contextlib.contextmanager
+def _hold_session_lock(lockfile: Path, name: str) -> Generator[None]:
+  handle = os.fdopen(os.open(lockfile, os.O_RDWR | os.O_CREAT, 0o644), 'r+')
+  with contextlib.closing(handle):
+    try:
+      fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+      raise SessionBusy(
+        f'session already active on workspace {name!r} '
+        f'(pid {handle.read().strip()}); refusing to start a second'
+      ) from error
+    _require_current_lock(lockfile, handle.fileno())
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    yield
 
 
 class IsolationMismatch(ValueError):
@@ -141,7 +195,7 @@ def workspace_path_is_active(path: Path, mounts: set[str]) -> bool:
   if str(path / 'tree') in mounts:
     return True
   try:
-    handle = os.fdopen(os.open(path / 'lock', os.O_RDONLY), 'r')
+    handle = os.fdopen(os.open(path / _LOCK_FILE, os.O_RDONLY), 'r')
   except FileNotFoundError:
     return False
   with contextlib.closing(handle):
@@ -158,12 +212,14 @@ def hold_workspace_removal(path: Path, mounts: set[str]) -> Generator[None]:
   """Claim a workspace against session starts until the removal finishes."""
   if str(path / 'tree') in mounts:
     raise WorkspaceActive(path.name)
-  handle = os.fdopen(os.open(path / 'lock', os.O_RDWR | os.O_CREAT, 0o644), 'r+')
+  lockfile = path / _LOCK_FILE
+  handle = os.fdopen(os.open(lockfile, os.O_RDWR | os.O_CREAT, 0o644), 'r+')
   with contextlib.closing(handle):
     try:
       fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exception:
       raise WorkspaceActive(path.name) from exception
+    _require_current_lock(lockfile, handle.fileno())
     yield
 
 
@@ -218,7 +274,7 @@ class Workspace(ABC):
 
   @property
   def lockfile(self) -> Path:
-    return self.path / 'lock'
+    return self.path / _LOCK_FILE
 
   @property
   def resume_file(self) -> Path:
@@ -251,28 +307,9 @@ class Workspace(ABC):
     self._release_tree(force=force)
     self._remove_dir()
 
-  @contextlib.contextmanager
-  def hold_session_lock(self) -> Generator[None]:
-    """hold this workspace's session lock for the block, or raise `SessionBusy`.
-
-    One session per workspace: concurrent sessions would mutate the same files
-    and share the workspace's gitignored state. The flock is the lock — the pid
-    written into the file only names the holder in the refusal.
-    """
-    handle = os.fdopen(os.open(self.lockfile, os.O_RDWR | os.O_CREAT, 0o644), 'r+')
-    with contextlib.closing(handle):
-      try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-      except BlockingIOError as e:
-        raise SessionBusy(
-          f'session already active on workspace {self.name!r} '
-          f'(pid {handle.read().strip()}); refusing to start a second'
-        ) from e
-      handle.seek(0)
-      handle.truncate()
-      handle.write(str(os.getpid()))
-      handle.flush()
-      yield
+  def hold_session_lock(self) -> contextlib.AbstractContextManager[None]:
+    """Hold this workspace's session lock for the block, or raise `SessionBusy`."""
+    return _hold_session_lock(self.lockfile, self.name)
 
   def is_active(self, mounts: set[str]) -> bool:
     """Whether a session currently owns this workspace."""
@@ -333,15 +370,13 @@ class Workspace(ABC):
     return _ISOLATIONS[metadata.isolation](name, metadata)
 
   @classmethod
-  def _create(
+  def _resolve_creation_tree(
     cls,
     name: str,
     attachments: tuple[Attachment, ...],
     isolation: Isolation,
-    *,
-    throwaway: bool,
     tree: Optional[Path],
-  ) -> 'Workspace':
+  ) -> Optional[str]:
     resolved_tree = _resolve_external_tree(tree, isolation)
     if resolved_tree is not None and attachments:
       raise ValueError('an external tree requires a detached workspace')
@@ -356,17 +391,25 @@ class Workspace(ABC):
             f'external workspace tree {resolved_tree} is already recorded by workspace '
             f'{workspace.name!r}'
           )
+    return None if resolved_tree is None else str(resolved_tree)
+
+  @classmethod
+  def _create(
+    cls,
+    name: str,
+    attachments: tuple[Attachment, ...],
+    isolation: Isolation,
+    *,
+    throwaway: bool,
+    tree: Optional[Path],
+  ) -> 'Workspace':
+    recorded_tree = cls._resolve_creation_tree(name, attachments, isolation, tree)
     path = workspace_dir(name)
     if path.exists():
       read_metadata(name)
       raise ValueError(f'workspace {name!r} already exists')
-    metadata = WorkspaceMetadata(
-      isolation=isolation,
-      attachments=attachments,
-      throwaway=throwaway,
-      tree=None if resolved_tree is None else str(resolved_tree),
-    )
-    write_metadata(name, metadata)
+    metadata = WorkspaceMetadata(isolation, attachments, throwaway, recorded_tree)
+    write_metadata(path, metadata)
     return _ISOLATIONS[isolation](name, metadata)
 
   @classmethod
@@ -381,6 +424,36 @@ class Workspace(ABC):
   ) -> 'Workspace':
     with _hold_workspace_namespace():
       return cls._create(name, attachments, isolation, throwaway=throwaway, tree=tree)
+
+  @classmethod
+  @contextlib.contextmanager
+  def create_locked(
+    cls,
+    name: str,
+    attachments: tuple[Attachment, ...],
+    isolation: Isolation,
+    *,
+    throwaway: bool = False,
+    tree: Optional[Path] = None,
+  ) -> Generator['Workspace']:
+    """Publish a fresh workspace already session-locked, or raise `WorkspaceExists`.
+
+    The caller decides whether to keep the workspace or remove it before leaving the block.
+    """
+    path = workspace_dir(name)
+    with contextlib.ExitStack() as session:
+      with _hold_workspace_namespace():
+        recorded_tree = cls._resolve_creation_tree(name, attachments, isolation, tree)
+        metadata = WorkspaceMetadata(isolation, attachments, throwaway, recorded_tree)
+        workspace = _ISOLATIONS[isolation](name, metadata)
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=_CREATION_PREFIX) as directory:
+          staged = Path(directory)
+          write_metadata(staged, metadata)
+          session.enter_context(_hold_session_lock(staged / _LOCK_FILE, name))
+          if os.path.lexists(path):
+            raise WorkspaceExists(f'workspace {name} exists')
+          staged.rename(path)
+      yield workspace
 
   @classmethod
   def ensure(

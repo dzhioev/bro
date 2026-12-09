@@ -33,7 +33,8 @@ a globally named tree plus its recorded typed attachments, lock, exit record, re
   attach suspension, Docker inspection, and the bridge gateway a container reaches its launcher through
 - `image_locks.py` — the stable host-wide lock paths and process-lifetime reservation, build, and removal protocol shared by runtime and worker images
 - `metadata.py` — strict `workspace.json` records, typed attachments, boxed/unboxed isolation, optional external-tree identity and read errors
-- `model.py` — workspace factories, namespace/session locking, external-tree ownership, attachment preparation and start-directory selection, marked unreadable records in enumeration, inspection, clean-exit records, and isolation-specific teardown
+- `model.py` — workspace factories, namespace/session locking, external-tree ownership, attachment preparation and start-directory selection, marked unreadable records in enumeration, inspection, clean-exit records, and isolation-specific teardown.
+  `Workspace.create_locked` takes the namespace lock before the session lock and releases the namespace after publication, so callers may hold the session lock for their full lifetime without blocking other creations.
 - `clones.py` — the repo type's clone creation, upstream retargeting, base checkout, and submodule initialization
 - `containers.py` — boxed execution and attachment plus the broker availability gate
 - `spawn.py` — boxed, unboxed-process, and member-exec broker spawner adapters, each selected by the launch that owns it.

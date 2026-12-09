@@ -110,6 +110,7 @@ The public authority reference is `bro/reference/permissions.md`; scenario-first
   `--llm` replaces the recipe on the recorded harness, with a same-wire check for native continuation.
   Trail pointers attribute summons and banner trails, not continuation history.
 - Workspace state is global under `runtime_base()/workspaces/`, with each workspace's typed attachments recorded in metadata.
+  Pre-session preparation that requires exclusive ownership from publication uses a fresh workspace published with its session lock already held ("One session per workspace" in `bro/reference/ride.md`).
   Runtime bundles live under `runtime_base()/runtime/`;
   managed URL mirrors under `runtime_base()/repos/`.
   Their flocks serialize fetch/cleanup, mirrors never prune, and `ride clean` removes one only when no workspace references its URL.
