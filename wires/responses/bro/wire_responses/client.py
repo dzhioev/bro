@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from openai import AsyncOpenAI, pydantic_function_tool
@@ -12,6 +14,7 @@ from bro.llm.records import Chaining, DecodedCall, Unknown
 from bro.llm.retry import retry_llm
 from bro.llm.wire import (
   Content,
+  HistoryStep,
   Input,
   Leg,
   Notification,
@@ -80,11 +83,17 @@ class Responses(Wire):
   CHAINING: ClassVar[Chaining] = CHAINING
   OWNED = frozenset({'model', 'input', 'tools', 'previous_response_id'})
 
-  def __init__(self, recipe: Recipe, secrets: dict):
+  def __init__(self, recipe: Recipe, secrets: dict | None):
     self.recipe = recipe
-    self.client = AsyncOpenAI(api_key=secrets['api_key'], base_url=recipe.ENDPOINT)
+    self._api_key = None if secrets is None else secrets['api_key']
     self._last_response_id: str | None = None
     self._input_prefix: list[dict] = []
+
+  @cached_property
+  def client(self) -> AsyncOpenAI:
+    if self._api_key is None:
+      raise RuntimeError('a wire opened for local replay cannot contact the provider')
+    return AsyncOpenAI(api_key=self._api_key, base_url=self.recipe.ENDPOINT)
 
   def _encode(self, item: Input) -> dict:
     if isinstance(item, SystemPrompt):
@@ -180,17 +189,21 @@ class Responses(Wire):
       raise LLMStopped(decoded.stop, decoded.stop_reason)
     return result.model_validate_json(parse_response(raw, decoded))
 
+  def _replay(self, step: HistoryStep) -> Iterator[dict]:
+    if step.kind in {'user_input', 'notification'}:
+      yield self._encode(UserMessage((Text(step.body),)))
+    elif step.kind == 'llm_call' and 'stopped' not in step.extras:
+      for item in step.body['response']['output']:
+        if not _is_compaction(item):
+          yield _replay_item(item)
+    elif step.kind == 'tool_result':
+      yield self._encode(ToolOutput(step.extras['call_id'], step.body))
+
   def restore(self, prefix: Prefix) -> None:
-    items: list[dict] = [{'role': 'system', 'content': prefix.system_prompt}]
-    for step in prefix.steps:
-      if step.kind in {'user_input', 'notification'}:
-        items.append(self._encode(UserMessage((Text(step.body),))))
-      elif step.kind == 'llm_call' and 'stopped' not in step.extras:
-        for item in step.body['response']['output']:
-          if not _is_compaction(item):
-            items.append(_replay_item(item))
-      elif step.kind == 'tool_result':
-        items.append(self._encode(ToolOutput(step.extras['call_id'], step.body)))
+    items = [
+      {'role': 'system', 'content': prefix.system_prompt},
+      *prefix.replay_items(self._replay),
+    ]
     self._last_response_id = None
     self._input_prefix = items
 

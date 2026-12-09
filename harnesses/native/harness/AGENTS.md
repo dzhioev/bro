@@ -53,6 +53,7 @@ regenerate its scripts and committed `bro/native/_entrypoints.py` with `sync-scr
 - `bro/native/fork.py` — continuation of a local run-log chain through its selected consistent point.
   It checks every replayed call's wire, retains the recorded prompt when its session part matches the launch, and seeds a server chain or restores the prefix.
   A replay prefix keeps each ancestor's own step numbers.
+- `bro/native/restoring.py` — bounded trails as native run logs and their map entries, with record and replay validation before publication.
 - `bro/native/run_log.py` — the format-2 append-only run log, tracker, bounded validating reader, snapshots and bounded ancestor chains.
 - `bro/native/trail_recorder.py` (`bro.native.trail-recorder`) — mapped lifetime trails, predecessor completion, bounded step-line recording, health and trail publication.
 - `bro/native/recorder.py` — recorder readiness and context-managed lifetime.
@@ -91,19 +92,18 @@ Run-log locations, session recording and resume behavior are in `bro/native/refe
 they execute the selected bro in the calling process with ambient credentials.
 
 - `run.py` — parser and execution for `bro run <bro> <input>`.
-  It accepts the `--llm` recipe text and `--hold`.
+  It accepts the `--llm` recipe text and `--hold`, and `--fork [RUN_LOG] [--at STEP_ID]` to continue local history for one input.
   It creates the bro under the resolved native recipe, runs it under the ask display preset, and writes a run log with surface `ask`.
 - `call.py` — parser and UI for `bro chat <bro> [what]`.
   An omitted message opens an empty REPL.
   The stream UI owns stdin through one daemon reader and races its line queue against the run wake queue without abandoning a read.
   The Textual UI awaits the same wake queue in a worker;
   either calls `Runner.wake()` when background news arrives while idle.
-  `--fork [RUN_LOG] [--at STEP_ID]` continues a local log under its recorded recipe unless `--llm` replaces it;
-  omitting the path selects the bro's newest run log of any surface.
+  Its fork renders the bounded chain as history.
   The suppressed `--resolved-recipe` (here and on `bro run`) is the managed bro harness's exact-recipe contract:
   it carries the resolved-recipe record the launch admitted and excludes `--llm`.
 - `call_tui.py` — Textual `ChatApp`, turn cancellation, message input, and the display-session integration.
-- `resume.py` — run-log chain projection and `bro.native.fork.fork` orchestration used by public and managed native continuation.
+- `resume.py` — shared fork options, run-log selection and chain projection for the two launchers.
 
 Core's `llm_flags.py` registers `--llm` with complete recipe text.
 Recipe resolution belongs to `ride.authority_scope.resolve_recipe`.
