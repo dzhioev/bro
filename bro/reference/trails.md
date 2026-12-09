@@ -274,6 +274,8 @@ a block combining a tool call and its result names both steps, as in `143–144 
 `--chain` shows fork ancestors first, each through its inclusive fork step, with a boundary naming each trail.
 A missing parent, an out-of-range fork step or a cycle stops the chain there;
 a notice marks the break before the history that could be read.
+A history read for continuation instead requires the complete chain, including every row through each fork bound, and refuses a trail still under import.
+It takes the named trail through the selected step, or through the extent its header counted when read.
 `rewind show --follow ID` and `rewind steps --follow ID` read new rows until the trail ends.
 
 `rewind system-prompt` and `rewind tools` print what the latest record at or before `--step` set, reading through fork ancestors;

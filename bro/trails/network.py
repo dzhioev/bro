@@ -8,7 +8,7 @@ import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from bro.base.retry import RetryPolicy, exponential_backoff, retry
 from bro.trails import wire
@@ -63,24 +63,12 @@ class HTTPStatusError(Exception):
 
 class NetworkStore(TrailsStore):
   def __init__(self, base_url: str, token: str, *, timeout: float = 30.0):
-    parsed = urlsplit(base_url)
-    if (
-      parsed.hostname is None
-      or parsed.username is not None
-      or parsed.query
-      or parsed.fragment
-      or not (
-        parsed.scheme == 'https'
-        or parsed.scheme == 'http'
-        and parsed.hostname in wire.LOOPBACK_HOSTS
-      )
-    ):
-      raise InvalidRequest('trails service base_url requires https or loopback http')
+    parsed = wire.parse_service_base_url(base_url)
     self._prefix = parsed.path.rstrip('/') + '/v2'
     self._connection_type = (
       http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
     )
-    self._host = parsed.hostname
+    self._host = parsed.host
     self._port = parsed.port
     self._token = token
     self._timeout = timeout
