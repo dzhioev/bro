@@ -783,17 +783,19 @@ The harness seam (`ride/ride/harness.py`) gains two operations, neither of which
 Every trail of a history contributes rows:
 an earlier trail through its bound, which it holds (§6.2, check 2), and the named trail by check 3.
 
-The launcher creates the workspace (§6.2) so that it appears under its name with its session lock already held:
+The launcher creates the workspace (§6.2) so that it appears under its name with its session lock already held.
+It does so under the lock that serializes workspace creation, which it takes first and holds throughout:
 
 - it makes the workspace's directory under another name, one that is no workspace's and that no enumeration of the workspaces takes,
   writes the workspace's own record there, and takes the session lock in it;
-- under the lock that serializes workspace creation, it gives the directory its name where no workspace holds that name,
-  and is refused as under check 8 where one does.
+- it gives the directory its name where no workspace holds that name,
+  and where one does it removes the directory and is refused as under check 8.
 
 From the moment the workspace can be seen it is therefore this launch's, and stays so until the session ends:
 no other start can enter it, and no `ride clean`, of this runtime or an earlier one, can claim it, since both go through that session lock.
-A launcher that dies before it names the directory leaves it under the other name, holding the workspace's record alone,
-and `ride clean` removes such a directory once nobody holds its lock.
+A launcher that dies before it names the directory leaves it under the other name, with or without its record.
+`ride clean` takes the creation lock before it looks for such directories and removes each one it finds:
+while it holds that lock no launcher is creating a workspace, so every such directory is one a launcher left.
 The launcher then brings the launch's tree and the history into the workspace in this order:
 
 1. It prepares the workspace's tree as the launch resolved it: an attachment's clone at the launch's base (`--into`), which the session spec does not carry.
@@ -1149,7 +1151,7 @@ What remains is trail resume:
 - `ride/ride/cli.py`, `session.py`, `do_ride.py` — the two flags on the mode verbs, the header read that resolves the harness and the recipe, §6.2's checks,
   the restore ahead of the recorded session spec, the removal of a workspace whose restore failed, and `--resume` on the `do-ride` command of a trail resume.
 - `ride/ride/workspace/model.py`, `clean.py` — a workspace created under another name with its session lock held and then given its name, only where none holds that name,
-  and the removal of such a directory a dead launcher left (§6.1, §6.4).
+  and the removal, under the creation lock, of such a directory a dead launcher left (§6.1, §6.4).
 - `ride/ride/harness.py` — `history_refusal` and `restored_records` on `SessionHarness`.
 - `bro/trails/history.py` (new) — the history value, and its read through `TrailsStore`.
 - `bro/trails/store.py` — whether two `trails` configurations name one store, and how a refusal names a store (§6.2).
@@ -1211,7 +1213,8 @@ For trail resume:
   one interrupted between two run logs, leaving the newest in place and a chain `ride resume` would refuse;
   a `ride clean` and another start that reach the workspaces directory while the workspace is being created, neither of which finds it before its lock is held,
   and a `ride clean` at the moment it gets its name, which finds it active;
-  a launcher that dies before it names the directory, whose leftover `ride clean` removes;
+  a `ride clean` that arrives while a launcher has made the directory and not yet locked it, which waits for the creation lock and removes nothing of that launcher's;
+  a launcher that dies before it writes the record, and one that dies before it names the directory, whose leftovers `ride clean` removes;
   a launch with `--into` at a commit other than the repository's `HEAD` that fails after the session spec is recorded,
   whose `ride resume` runs in the tree at that commit, boxed and unboxed.
 - **The start.**
