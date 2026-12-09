@@ -92,7 +92,8 @@ the launcher's own `--log` never reaches the session.
 - `ride list` lists every workspace, its activity state, when its session last marked activity, its attachment, and its subject.
   Live badges are `[o]` boxed and `.o.` unboxed;
   idle badges are `[-]` boxed and `.-.` unboxed.
-- `ride clean` removes inactive clean workspaces, managed URL mirrors no workspace references, unlocked runtime bundles, and each installed harness's unused host caches;
+- `ride clean` removes inactive clean workspaces, abandoned workspace staging directories, managed URL mirrors no workspace references, unlocked runtime bundles, and each installed harness's unused host caches.
+  It waits for ongoing workspace creation to finish before looking for abandoned staging directories.
   `--force` permits dirty workspaces and removal when an attached repository no longer exists, while `--dry-run` reports only.
 - `ride exec <workspace> [command ...]` enters a running boxed workspace in its start directory.
   The exec process is outside the running session's process tree and has no broker channel of its own.
@@ -407,6 +408,7 @@ The launcher's ambient git authentication performs mirror fetches and first-laun
 A workspace is one directory, `<runtime-root>/workspaces/<name>/`, holding its writable tree plus everything the launch machinery records about it.
 Workspace names are global, so every lifecycle verb identifies one by name from any directory.
 A name is one path component, and one a launch cannot use fails naming it rather than reaching the filesystem.
+Workspace enumeration ignores dot-prefixed staging directories, which are not workspace names.
 A directory with a usable workspace name but no readable record is enumerated as unrecognised ("Runtime state"):
 
 ```
@@ -722,6 +724,11 @@ Whatever the isolation and harness, the outer:
 A second concurrent session on one workspace would mutate the same files and share the gitignored token-accounting state, so a launch holds an exclusive `flock` on the workspace's `lock` file
 — taken atomically against a racing launcher, released even when the holder dies without unwinding, and covering the whole launch rather than a window inside it.
 A refused launch names the holding pid.
+When a launch needs to prepare records before its first session, it can publish a fresh workspace with the session lock already held:
+its record and lock are created in a staging directory, then the directory is renamed into place without releasing the lock.
+A start or cleaner verifies that the lock it acquired is still the lock at the named path before acting.
+Older processes can see the published lock, but an older start or cleaner that already opened the lock of a removed workspace cannot detect its replacement;
+let those operations finish before reusing the name.
 The broker transfers the same lock into a started unboxed child's process handle until that child settles.
 `ride list` and `ride clean` read the same lock as their liveness signal;
 a boxed workspace additionally counts a running container bound to its mount, which is what a launcher killed outright leaves behind.
