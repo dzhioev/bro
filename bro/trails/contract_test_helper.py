@@ -823,7 +823,6 @@ class StoreContract:
         message(1, when, 'tool_call', tool_name='Read\0File', call_id='repeat', arguments='target'),
         message(1, when, 'tool_result', call_id='repeat', content='target'),
         message(1, when, 'tool_result', call_id='unknown', content='target'),
-        message(1, when, 'notification', event='prompt_snapshot', content='target'),
         message(1, when, 'system_prompt', content='target'),
         message(1, when, 'notification', event='other', content='target'),
         message(1, timestamp(clock.now + timedelta(days=1)), 'assistant', content='target'),
@@ -848,7 +847,7 @@ class StoreContract:
       }
       hits = [hit for page in search_pages(store, query, limit=1) for hit in page['hits']]
       assert [(hit['trail_id'], hit['step'], hit['position']) for hit in hits] == [
-        (trail, 1, position) for position in (0, 1, 2, 3, 6)
+        (trail, 1, position) for position in (0, 1, 2, 3, 5)
       ]
       assert hits[0]['lines'] == [{'text': 'target', 'match': True, 'spans': [(0, 6)]}]
       tools = search_pages(store, {**query, 'tool': 'Read*', 'types': 'tool_*'}, limit=1)
@@ -857,9 +856,9 @@ class StoreContract:
         ('tool_result', 'Read\0File'),
       ]
       prompts = store.search({**query, 'types': 'system_prompt'})
-      assert [hit['type'] for hit in prompts['hits']] == ['notification', 'system_prompt']
+      assert [hit['type'] for hit in prompts['hits']] == ['system_prompt']
       included = store.search({**query, 'system_prompts': True})
-      assert [hit['position'] for hit in included['hits']] == list(range(7))
+      assert [hit['position'] for hit in included['hits']] == list(range(6))
       with pytest.raises(TrailNotFound):
         store.search({'pattern': 'target', 'trails': [lulid()]})
 

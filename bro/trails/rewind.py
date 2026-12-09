@@ -200,7 +200,7 @@ def _command_system_prompt(client: TrailsStore, args: dict[str, Any]) -> int:
   step = _in_force_step(header, args)
   prompt = reading.system_prompt_in_force(client, header, step)
   if prompt is None:
-    raise base_args.CLIError(f'no system prompt is in force at step {step} of trail {header["id"]}')
+    raise base_args.CLIError(f'trail {header["id"]} records no system prompt through step {step}')
   _emit_document(prompt if prompt.endswith('\n') else f'{prompt}\n', args, paging=True)
   return 0
 
@@ -210,7 +210,7 @@ def _command_tools(client: TrailsStore, args: dict[str, Any]) -> int:
   step = _in_force_step(header, args)
   tools = reading.tools_in_force(client, header, step)
   if tools is None:
-    raise base_args.CLIError(f'no tool list is in force at step {step} of trail {header["id"]}')
+    raise base_args.CLIError(f'trail {header["id"]} records no tool list through step {step}')
   _emit_document(f'{json.dumps(tools, ensure_ascii=False, indent=2)}\n', args, paging=True)
   return 0
 

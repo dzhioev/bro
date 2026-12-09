@@ -185,6 +185,15 @@ def _request(shape_hash: str) -> str:
   return json.dumps({'type': 'api-request', 'shapeHash': shape_hash, 'keep': 0, 'tail': []})
 
 
+_BOUNDARY = '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__'
+
+
+def _snapshot(version: str | None, segments: list, **fields) -> str:
+  envelope = {} if version is None else {'version': version}
+  attachment = {'type': 'prompt_snapshot', 'systemPrompt': segments, **fields}
+  return json.dumps({'type': 'attachment', **envelope, 'attachment': attachment})
+
+
 def test_in_force_reads_follow_the_latest_request_to_its_shape():
   system = [
     {'type': 'text', 'text': 'You are Claude Code.'},
@@ -226,8 +235,69 @@ def test_in_force_reads_take_a_shape_without_system_or_tools_as_empty():
       [_request('image'), _shape('image', {'system': [{'type': 'image'}]})],
       'system must be text',
     ),
+    ([_snapshot(None, ['No release named.'])], 'names no release'),
+    ([_snapshot('2.1.296oops', ['Trailing text.'])], 'names no release'),
   ],
 )
 def test_in_force_reads_refuse_a_request_whose_shape_cannot_be_read(records, error):
   with pytest.raises(ValueError, match=error):
     CLAUDE_PROJECTOR.system_prompt(iter(records))
+
+
+def test_a_request_shape_and_a_sole_snapshot_project_the_same_system_prompt():
+  shape = {
+    'system': [
+      {'type': 'text', 'text': 'You are Claude Code.'},
+      {'type': 'text', 'text': '\nCached persona.'},
+      {'type': 'text', 'text': 'Dynamic one.\n\nDynamic two.'},
+    ]
+  }
+  snapshot = _snapshot(
+    '2.1.280',
+    ['\nCached persona.', _BOUNDARY, 'Dynamic one.', 'Dynamic two.'],
+    cliPrefix='You are Claude Code.',
+  )
+  [from_shape] = CLAUDE_PROJECTOR.messages(1, _shape('fixture', shape))
+  [from_snapshot] = CLAUDE_PROJECTOR.messages(2, snapshot)
+  assert from_shape['type'] == from_snapshot['type'] == 'system_prompt'
+  assert from_snapshot.get('content') == from_shape.get('content')
+  assert from_shape.get('content') == ''.join(block['text'] for block in shape['system'])
+
+
+@pytest.mark.parametrize(
+  'record',
+  [
+    _snapshot('2.1.322', ['Repeated by the request shape.']),
+    _snapshot(None, ['No release named.']),
+    _snapshot('2.1.296oops', ['A release with trailing text.']),
+    _snapshot('2.1.280', [{'type': 'text'}]),
+    json.dumps({'type': 'api-request-shape', 'shapeHash': 'broken', 'shape': {'system': [1]}}),
+  ],
+  ids=['repeated', 'unversioned', 'malformed-release', 'malformed-snapshot', 'malformed-shape'],
+)
+def test_a_prompt_record_without_a_readable_sole_prompt_projects_raw(record):
+  [event] = CLAUDE_PROJECTOR.messages(0, record)
+  assert event['type'] == 'harness_event' and event.get('raw') == record
+
+
+def test_in_force_reads_take_sole_snapshots_and_skip_repeated_ones():
+  tools = [{'name': 'Read', 'description': 'Read a file.', 'schema': {}}]
+  older = [
+    _snapshot('2.1.296', ['\nPersona.']),
+    json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'Go.'}}),
+    _snapshot('2.1.296', ['\nPersona.'], cliPrefix='Prefix.', tools=tools),
+  ]
+  assert CLAUDE_PROJECTOR.system_prompt(list(reversed(older[:1]))) == '\nPersona.'
+  assert CLAUDE_PROJECTOR.tools(list(reversed(older[:2]))) is None
+  assert CLAUDE_PROJECTOR.system_prompt(list(reversed(older))) == 'Prefix.\nPersona.'
+  assert CLAUDE_PROJECTOR.tools(list(reversed(older))) == tools
+
+  newer = [
+    _snapshot('2.1.322', ['Snapshot text.'], tools=tools),
+    _shape('current', {'system': 'Shape text.', 'tools': []}),
+    _request('current'),
+  ]
+  assert CLAUDE_PROJECTOR.system_prompt(list(reversed(newer[:1]))) is None
+  assert CLAUDE_PROJECTOR.tools(list(reversed(newer[:1]))) is None
+  assert CLAUDE_PROJECTOR.system_prompt(list(reversed(newer))) == 'Shape text.'
+  assert CLAUDE_PROJECTOR.tools(list(reversed(newer))) == []
