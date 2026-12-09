@@ -69,10 +69,9 @@ class TestRemoveContainerDir:
   def test_plain_rmtree_when_host_owned(self, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(model.shutil, 'rmtree', lambda p: calls.append(p))
-    monkeypatch.setattr(
-      model.subprocess, 'run', lambda *a, **k: pytest.fail('docker must not be invoked')
+    model._remove_container_dir(
+      tmp_path / 'ws', lambda: pytest.fail('a host-owned removal must not look up an image')
     )
-    model._remove_container_dir(tmp_path / 'ws', image='example/session:x')
     assert calls == [tmp_path / 'ws']
 
   def test_missing_dir_is_noop(self, monkeypatch, tmp_path):
@@ -80,10 +79,9 @@ class TestRemoveContainerDir:
       raise FileNotFoundError
 
     monkeypatch.setattr(model.shutil, 'rmtree', boom)
-    monkeypatch.setattr(
-      model.subprocess, 'run', lambda *a, **k: pytest.fail('docker must not be invoked')
+    model._remove_container_dir(
+      tmp_path / 'gone', lambda: pytest.fail('a missing dir must not look up an image')
     )
-    model._remove_container_dir(tmp_path / 'gone', image='example/session:x')
 
   def test_escalates_to_root_container_on_eperm(self, monkeypatch, tmp_path):
     def boom(_):
@@ -98,7 +96,7 @@ class TestRemoveContainerDir:
 
     monkeypatch.setattr(model.subprocess, 'run', fake_run)
     target = tmp_path / 'ws'  # never created -> path.exists() is False afterwards
-    model._remove_container_dir(target, image='example/session:x')
+    model._remove_container_dir(target, lambda: 'example/session:x')
     argv = seen['argv']
     assert argv[:5] == ['docker', 'run', '--rm', '-u', '0']
     assert '--entrypoint' in argv and argv[argv.index('--entrypoint') + 1] == 'rm'
@@ -111,7 +109,7 @@ class TestRemoveContainerDir:
 
     monkeypatch.setattr(model.shutil, 'rmtree', boom)
     with pytest.raises(RuntimeError, match='no session image'):
-      model._remove_container_dir(tmp_path / 'ws', image=None)
+      model._remove_container_dir(tmp_path / 'ws', lambda: None)
 
   def test_raises_when_docker_rm_fails(self, monkeypatch, tmp_path):
     def boom(_):
@@ -122,7 +120,7 @@ class TestRemoveContainerDir:
       model.subprocess, 'run', lambda *a, **k: _FakeProc(returncode=1, stderr='denied')
     )
     with pytest.raises(RuntimeError, match='docker rm failed: denied'):
-      model._remove_container_dir(tmp_path / 'ws', image='example/session:x')
+      model._remove_container_dir(tmp_path / 'ws', lambda: 'example/session:x')
 
   def test_raises_when_dir_survives_docker_rm(self, monkeypatch, tmp_path):
     def boom(_):
@@ -133,7 +131,7 @@ class TestRemoveContainerDir:
     survivor = tmp_path / 'ws'
     survivor.mkdir()  # still present after the mocked docker rm
     with pytest.raises(RuntimeError, match='still present'):
-      model._remove_container_dir(survivor, image='example/session:x')
+      model._remove_container_dir(survivor, lambda: 'example/session:x')
 
 
 class TestBoxedWorkspaceRemove:
@@ -143,7 +141,7 @@ class TestBoxedWorkspaceRemove:
     monkeypatch.setattr(
       model,
       '_remove_container_dir',
-      lambda path, image: removed.update(path=path, image=image),
+      lambda path, cleanup_image: removed.update(path=path, image=cleanup_image()),
     )
     workspace = _container('ws', tmp_path)
     workspace.record_session_end(0)

@@ -440,8 +440,9 @@ def check_rows(trail_id: str, extent: int, rows: Iterable[StoredRow]) -> Checked
   return {'trail_id': trail_id, 'extent': extent, 'digest': digest, 'ok': ok and extent == count}
 
 
-def local_root() -> Path:
-  return paths.trails_dir() / 'store'
+def local_root(trails_root: Path | None = None) -> Path:
+  """The local store's root under `trails_root`, by default the trails root this process resolves."""
+  return (paths.trails_dir() if trails_root is None else trails_root) / 'store'
 
 
 def resolve_config(store: credentials.Store) -> dict[str, Any]:

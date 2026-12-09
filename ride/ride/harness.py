@@ -10,6 +10,8 @@ from ride.workspace.store import ScopedSecrets
 
 if TYPE_CHECKING:
   from bro.llm.llm import Recipe
+  from bro.trails.history import History
+  from bro.trails.record.restoring import RestoredRecord
   from bro.workspace.launch_facts import LaunchFacts
   from ride.do_ride import SessionRun
   from ride.session import SessionSpec
@@ -53,6 +55,15 @@ class SessionHarness(Protocol):
   def missing_session_error(self, workspace: Workspace) -> str: ...
 
   def read_subject(self, workspace: Workspace) -> str | None: ...
+
+  def history_refusal(self, history: History, recipe: Recipe | None) -> str | None:
+    """Why the harness cannot write `history` as its record or continue it under
+    `recipe`, or None; without a recipe, only whether it can write it."""
+    ...
+
+  def restored_records(self, workspace: Workspace, history: History) -> tuple[RestoredRecord, ...]:
+    """The record files that hold `history` in `workspace`, oldest first; writes none."""
+    ...
 
   def prepare_session(self, run: SessionRun) -> None: ...
 

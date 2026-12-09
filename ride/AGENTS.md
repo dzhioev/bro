@@ -21,6 +21,8 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/session.py` — harness-neutral session lifecycle:
   recorded `SessionSpec`, attachment-contract resolution, auth/scope preflight, and the workspace lock,
   resume records, keep/drop finish behavior, and the one started-party launcher that prepares attached or detached workspaces in either isolation for roots and spawned children.
+- `ride/trail_resume.py` — a trail resume's history:
+  its read under `ride.cli`'s picks, the harness and recipe the named trail defaults, the checks that refuse a launch before its workspace exists, the workspace's locked creation, and the restore that precedes its session spec.
 - `ride/attachments.py` — attachment records, requests, the type contract and lazy `bro.attachment_types` registry.
 - `ride/repo_attachment.py` — the `repo` type: names, bases, preparation, session facts, provisioning, inheritance and lifecycle.
   Its git machinery is `ride/repository.py` (checkout/URL resolution and managed mirrors), `ride/workspace/clones.py` (independent clones), and `ride/identity.py` (git identities).
@@ -67,11 +69,12 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
   the runtime-carrying generic record a launch token resolves to, including the type, talk, owner tree, environment, and type-owned JSON extension.
   The launch control writes it and an interactive or solo bro `--summoned` launch claims it once;
   that claim records the worker's workspace name — the attribution source for the expected peer.
-- `ride/trails.py` — local-trails mounts for launch descriptions whose computed scope records locally.
+- `ride/trails.py` — local-trails mounts for launch descriptions whose computed scope records locally, and the `trails` configuration and local root a session records to.
 - `ride/identity.py` — managed-session git identities:
   the bro a session commits as, and the launching human it credits, read from the attachment's own git configuration.
 - `ride/harness.py`
-  — the `SessionHarness` protocol (scope, auth, session reads, preparation, the runtime probe, host-cache cleanup, image/host/bundle provisioning, and the launch hooks), the metadata-derived harness roster, and the lazy checked resolver.
+  — the `SessionHarness` protocol (scope, auth, session reads, a trail resume's history refusal and restored records, preparation, the runtime probe, host-cache cleanup, image/host/bundle provisioning, and the launch hooks),
+  the metadata-derived harness roster, and the lazy checked resolver.
   The framework identity, prompt facts, and `bro.harnesses` registry live in `bro/harness/__init__.py`.
 - `ride/host_check.py` — `ride check-host`: the host prerequisites a launch needs, each probed and given its macOS or Ubuntu fix;
   `--install` first runs the fixes that need no root.
@@ -109,6 +112,11 @@ The public authority reference is `bro/reference/permissions.md`; scenario-first
 - A bro resume continues the session's local run-log chain without reading trails, with its recorded resolved recipe and source, its set option values and newly computed defaults.
   `--llm` replaces the recipe on the recorded harness, with a same-wire check for native continuation.
   Trail pointers attribute summons and banner trails, not continuation history.
+- A trail resume (`--from-trail`) is the one launch that reads trails:
+  it reads and checks the whole history before any workspace exists, creates a new workspace with its session lock held,
+  and writes the restored records and their map before the session spec, so a workspace holds a session only once its restore is complete.
+  A failure before the spec removes the workspace; the session then starts as a resume.
+  `from_trail` and `at` are launch inputs that the recorded spec never carries.
 - Workspace state is global under `runtime_base()/workspaces/`, with each workspace's typed attachments recorded in metadata.
   Pre-session preparation that requires exclusive ownership from publication uses a fresh workspace published with its session lock already held ("One session per workspace" in `bro/reference/ride.md`).
   Runtime bundles live under `runtime_base()/runtime/`;
