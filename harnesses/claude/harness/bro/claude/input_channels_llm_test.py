@@ -11,7 +11,6 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -232,16 +231,6 @@ def _contains(value: Any, text: str) -> bool:
   return False
 
 
-def _objects(value: Any) -> Iterable[dict]:
-  if isinstance(value, dict):
-    yield value
-    for item in value.values():
-      yield from _objects(item)
-  elif isinstance(value, list):
-    for item in value:
-      yield from _objects(item)
-
-
 def _notice(messages: list[dict], event: str) -> dict:
   matches = [message for message in messages if message.get('event') == event]
   assert len(matches) >= 1, [message.get('event') for message in messages]
@@ -270,40 +259,13 @@ def test_claude_trail_records_every_model_input_channel(
   )
   messages = _messages(store, header)
 
-  snapshots = [
-    message['content'] for message in messages if message.get('event') == 'prompt_snapshot'
-  ]
-  snapshot = next(
-    content
-    for content in snapshots
-    if any(
-      isinstance(item.get('cliPrefix'), str) and len(item['cliPrefix']) > 0
-      for item in _objects(content)
-    )
-  )
   appended_prompt = session_append_prompt('unattended', 'bro', interactive=False, reach=None)
-  assert _contains(snapshot, appended_prompt)
-  system_prompts = [item['systemPrompt'] for item in _objects(snapshot) if 'systemPrompt' in item]
+  system_prompts = [
+    message['content'] for message in messages if message.get('type') == 'system_prompt'
+  ]
   assert any(
-    _contains(system_prompt, appended_prompt)
-    and any(text not in appended_prompt for text in _strings(system_prompt))
-    for system_prompt in system_prompts
+    appended_prompt in prompt and len(prompt) > len(appended_prompt) for prompt in system_prompts
   )
-  native_tool_schemas = [
-    schema
-    for item in _objects(snapshot)
-    if item.get('name') == 'Read'
-    for schema in [_tool_schema(item)]
-    if schema is not None
-  ]
-  assert any(len(schema) > 0 for schema in native_tool_schemas)
-
-  tool_notices = [
-    message
-    for message in messages
-    if message.get('event') in {'prompt_snapshot', 'deferred_tools_record', 'deferred_tools_delta'}
-  ]
-  assert any(_contains(message, _MCP_DESCRIPTION) for message in tool_notices)
   assert _contains(_notice(messages, 'instructions'), _CLAUDE_INSTRUCTIONS)
   assert _contains(_notice(messages, 'hook_additional_context'), _HOOK_CONTEXT)
   assert any(
@@ -322,21 +284,14 @@ def test_claude_trail_records_every_model_input_channel(
   )
 
   last_step = header['extent'] - 1
-  system_prompt = reading.system_prompt_in_force(store, header, last_step)
-  assert system_prompt is not None and appended_prompt in system_prompt
+  assert reading.system_prompt_in_force(store, header, last_step) in system_prompts
   tools = reading.tools_in_force(store, header, last_step) or []
-  assert any(tool.get('description') == _MCP_DESCRIPTION for tool in tools), tools
-
-
-def _strings(value: Any) -> Iterable[str]:
-  if isinstance(value, str):
-    yield value
-  elif isinstance(value, dict):
-    for item in value.values():
-      yield from _strings(item)
-  elif isinstance(value, list):
-    for item in value:
-      yield from _strings(item)
+  assert any(tool.get('name') == 'Read' and _tool_schema(tool) for tool in tools), tools
+  # a deferred MCP tool reaches the model by name, and with its description only once loaded
+  echo = [tool.get('description') for tool in tools if tool.get('name') == 'mcp__fixture__echo']
+  assert echo == [_MCP_DESCRIPTION] or (
+    not echo and _contains(_notice(messages, 'deferred_tools_delta'), 'mcp__fixture__echo')
+  )
 
 
 def test_claude_trail_records_agents_md_loaded_in_place_of_claude_md(

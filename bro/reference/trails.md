@@ -52,6 +52,10 @@ not the `llm_call` messages, which can share a response id.
 The projector also reads the records that set the system prompt and the tool list a call ran under:
 a `bro` trail's `system_prompt` step and each `llm_call`'s `tools_sha256`,
 and the `api-request-shape` record a `claude` trail's `api-request` names.
+Claude Code writes those request records from release 2.1.322 on.
+Releases 2.1.280 to 2.1.296 record the system prompt and the tool list only in `prompt_snapshot` attachments at session start, so a tool loaded later is missing from them;
+earlier releases record neither, and their trails have no system prompt or tool list to read.
+Each record holding a system prompt projects to a `system_prompt` message, and a `prompt_snapshot` that request records repeat projects to a raw `harness_event`.
 
 `trails reindex` leaves newer index and search stamps untouched and reports them as refused.
 Without a matching projector, the service answers message reads with HTTP 501.
@@ -284,6 +288,7 @@ A step that no record sets them for is an error.
 ### Searching recorded messages
 
 `rewind search` searches indexed message text, not the rendered transcript or the trail header.
+A trail's entries keep the message types of the projection that built them until a rebuild under the installed revisions, such as `trails reindex`.
 It searches newest trails first and each trail in step order;
 pass trail ids to restrict it to those trails, and `--chain` to include their fork ancestors in conversation order, each through its inclusive fork step.
 Ancestors of a selected trail need not match its trail selectors.
@@ -295,7 +300,7 @@ messages without timestamps match only an unbounded range.
 Use `--type` to select message types and `--tool` to select calls and results by tool name.
 Each takes the same comma-separated selector syntax.
 User inputs, assistant text, reasoning, tool calls, tool results, errors and notifications are searched by default.
-Use `--system-prompts` to include system prompts, or `--type system_prompt` to select only prompts, including prompt snapshots.
+Use `--system-prompts` to include system prompts, or `--type system_prompt` to select only prompts.
 A call is searched by its arguments;
 other messages are searched by their content, with text blocks joined by newlines and structured values rendered as YAML.
 

@@ -94,7 +94,7 @@ def test_malformed_text_block_is_not_silently_ignored() -> None:
 def test_entries_keep_row_positions_and_unmodified_metadata() -> None:
   call_id = 'call\x00id\n'
   name = 'Bash\t'
-  event = 'prompt_snapshot\x00\n'
+  event = 'instructions\x00\n'
   log = '\n'.join(
     [
       '44ae3626 2026-11-30 trails: add the PostgreSQL store and its test database',

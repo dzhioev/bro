@@ -134,14 +134,9 @@ class Search:
 
   def matches(self, entry: SearchKey) -> bool:
     kind = entry['type']
-    prompt = kind == 'system_prompt' or (
-      kind == 'notification' and entry.get('event') == 'prompt_snapshot'
-    )
-    if prompt and not self.system_prompts:
+    if kind == 'system_prompt' and not self.system_prompts:
       return False
-    if self.types is not None and not (
-      self.types.matches(kind) or prompt and self.types.matches('system_prompt')
-    ):
+    if self.types is not None and not self.types.matches(kind):
       return False
     if self.tool is not None and (
       kind not in ('tool_call', 'tool_result') or not self.tool.matches(entry.get('tool_name'))

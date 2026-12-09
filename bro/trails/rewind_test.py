@@ -171,7 +171,7 @@ def test_system_prompt_and_tools_read_what_a_resumed_bro_trail_ran_under(open_re
   assert 'Write é.' in printed('tools', child)
 
   assert run_cli('bro.trails.rewind', ['rewind', 'tools', parent, '--step', '0']) == 1
-  assert capsys.readouterr().err.endswith(f'no tool list is in force at step 0 of trail {parent}\n')
+  assert capsys.readouterr().err.endswith(f'trail {parent} records no tool list through step 0\n')
   assert run_cli('bro.trails.rewind', ['rewind', 'system-prompt', child, '--step', '3']) == 1
   assert 'step 3 lies outside the 3 rows' in capsys.readouterr().err
 
