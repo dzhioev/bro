@@ -148,7 +148,7 @@ this spell only says how a phase differs from a one-shot ask.
   Give only what it needs beyond its base and what your recipient restrictions allow:
   `@<bro>` for onward delegation, or `bro.placement=unboxed` / `bro.placement=join` for non-default placement.
   When a phase needs a credential kind its bro does not declare, pass the required instance if this coordinator may use the matching `bro.cred=<kind>+<instance>` permission.
-  Otherwise the kind and instance must come from `homes.<installation home>.bros.<phase-bro>` in the host configuration;
+  Otherwise the kind and instance must come from the phase bro's entries in the host configuration, `defaults.bros.<phase-bro>` or `homes.<installation home>.bros.<phase-bro>`;
   do not broaden every run of that bro when an authorized per-phase pass is available.
   Grant every reviewer or lander the phase's delivery plan summons, the target the delivery reference's plan check names (`man-source::read`, topic `delivery`).
   Coordinator-owned roles need targets here rather than in the author's grant.
@@ -339,11 +339,11 @@ re-fire it on that PR through [[resume pr]] rather than opening a second one.
 Set `into` to the commit its landing landed, as the integration phase answered it;
 size `timeout` for the step.
 Pass the step's credential instance when this coordinator may use its `bro.cred=kind+instance` permission;
-otherwise take it from the target bro's host-config entry.
+otherwise take it from the target bro's host-config entries.
 
 **Manual summon** where your summon check leaves the step to one:
 launched with what the user-owned session lacks, such as `--unboxed` where the step needs the host;
-the summon request still carries an authorized credential pass, while a credential this coordinator cannot pass comes from the host config's entry for that bro
+the summon request still carries an authorized credential pass, while a credential this coordinator cannot pass comes from the host config's entries for that bro
 
 Skip this phase when no `### Rollout` step follows the landing.
 Otherwise run the steps that follow it in order, one session each, a step starting once the previous step's check has passed.
@@ -376,7 +376,7 @@ every step's check passed and recorded on the page, or a failed step rolled back
 
 ### 6 — verify
 
-**Summon:** `into` the last landing's landed commit, which carries the whole work · pass a phase-only credential when authorized, otherwise take credentials from `homes.<installation home>.bros.<the phase bro>` in the host config
+**Summon:** `into` the last landing's landed commit, which carries the whole work · pass a phase-only credential when authorized, otherwise take credentials from the phase bro's entries in the host config
 
 Once the work is live
 — merged, and rolled out if it needed a rollout:

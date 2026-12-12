@@ -29,6 +29,10 @@ _RANGE = re.compile(r'(-?\d+)?\.\.(-?\d+)?')
 _TOKEN = re.compile(r'\s+|"(?:[^"\\]|\\.)*"|\?=|<=|>=|[{}\[\](),|&!*=+@]|[A-Za-z0-9_:/.-]+')
 
 
+class UnregisteredName(ValueError):
+  """A permission names a mission type, option, credential kind or target its installation lacks."""
+
+
 def _name(text: str) -> str:
   if _NAME.fullmatch(text) is None:
     raise ValueError(f'invalid name {text!r}')
@@ -413,16 +417,16 @@ class Syntax:
 
   def _domain(self, type: str, option: str) -> ValueSet:
     if type not in self.declarations:
-      raise ValueError(f'unknown mission type {type!r}')
+      raise UnregisteredName(f'unknown mission type {type!r}')
     if option.startswith('cred.') and option.removeprefix('cred.') not in self.credential_kinds:
-      raise ValueError(f'unknown credential kind {option.removeprefix("cred.")!r}')
+      raise UnregisteredName(f'unknown credential kind {option.removeprefix("cred.")!r}')
     if option not in self.declarations[type].options:
-      raise ValueError(f'unknown option {type}.{option}')
+      raise UnregisteredName(f'unknown option {type}.{option}')
     return self.declarations[type].options[option].domain
 
   def permission(self, parsed: ParsedPermission) -> Permission:
     if parsed.type not in self.declarations:
-      raise ValueError(f'unknown mission type {parsed.type!r}')
+      raise UnregisteredName(f'unknown mission type {parsed.type!r}')
     if parsed.option is None:
       return Permission(parsed.type)
     domain = self._domain(parsed.type, parsed.option)
@@ -436,7 +440,7 @@ class Syntax:
 
   def pattern(self, parsed: ParsedPattern, *, recipient: bool = False) -> Pattern:
     if parsed.type not in self.declarations:
-      raise ValueError(f'unknown mission type {parsed.type!r}')
+      raise UnregisteredName(f'unknown mission type {parsed.type!r}')
     values = {}
     required = set()
     unset = set()
@@ -529,7 +533,7 @@ class Syntax:
           and not entry.qualified
           and permission.type not in self.declarations
         ):
-          raise ValueError(f'unknown mission type or credential kind {permission.type!r}')
+          raise UnregisteredName(f'unknown mission type or credential kind {permission.type!r}')
         resolved = self.entry(entry)
         if action == 'grant':
           grants.append(resolved)

@@ -1,17 +1,19 @@
 """The optional host configuration, shared by installations of several homes.
 
-`defaults` and `homes.<home>` layer over packaged home settings; each home may
-hold `bros.<bro>` layers. Recipes are `llm` maps keyed by harness. A reading
-parses its own home in full and only the foreign bro entries it installs.
-`user.creds` and `user.tools.<canonical command>.creds` select credentials for
-ambient commands, independently of session policy. `operator` restricts starts.
+`defaults` and `homes.<home>` layer over packaged home settings, and each holds
+`bros.<bro>` entries: `defaults.bros.<bro>` applies wherever the bro is
+registered, `homes.<home>.bros.<bro>` in installations of that home only.
+Recipes are `llm` maps keyed by harness. No installation reads another home's
+section. `user.creds` and `user.tools.<canonical command>.creds` select
+credentials for ambient commands, independently of session policy. `operator`
+restricts starts.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -48,9 +50,11 @@ class ConfigLayer:
 
 
 @dataclass(frozen=True)
-class Home:
-  layer: ConfigLayer
-  bros: Mapping[str, ConfigLayer]
+class Section:
+  """`defaults` or `homes.<home>`: one layer and the bro entries it holds."""
+
+  layer: ConfigLayer = ConfigLayer()
+  bros: Mapping[str, ConfigLayer] = field(default_factory=dict)
 
   def __post_init__(self) -> None:
     object.__setattr__(self, 'bros', MappingProxyType(dict(self.bros)))
@@ -70,8 +74,8 @@ class _User:
 
 @dataclass(frozen=True)
 class Configuration:
-  defaults: ConfigLayer
-  homes: Mapping[str, Home]
+  defaults: Section
+  home: Section
   user: _User
   operator: Layer
 
@@ -97,6 +101,15 @@ def _scope_values(where: str, values: object, key: str) -> tuple[str, ...]:
   if not isinstance(values, list) or any(not isinstance(item, str) or not item for item in values):
     raise ValueError(f'{where}.{key} must be a list of non-empty strings')
   return tuple(values)
+
+
+def _authority_entries(
+  where: str, key: str, values: tuple[str, ...], *, operator: bool = False
+) -> Layer:
+  try:
+    return parse_layer(**{key: values}, operator=operator)
+  except ValueError as error:
+    raise ValueError(f'{where}: {error}') from error
 
 
 def parse_layer_config(value: object, *, source: str, level: str) -> ConfigLayer:
@@ -128,11 +141,9 @@ def parse_layer_config(value: object, *, source: str, level: str) -> ConfigLayer
     key: _scope_values(source, table.get(key, []), key)
     for key in ('grant', 'revoke', 'limit', 'creds')
   }
-  try:
-    parse_layer(grant=scope['grant'], revoke=scope['revoke'], limit=scope['limit'])
-    credentials.parse_picks(list(scope['creds']), where=source, field='creds')
-  except ValueError as error:
-    raise ValueError(f'{source}: {error}') from error
+  for key in ('grant', 'revoke', 'limit'):
+    _authority_entries(f'{source}.{key}', key, scope[key])
+  credentials.parse_picks(list(scope['creds']), where=f'{source}.creds', field='creds')
   return ConfigLayer(
     default_bro=names.get('default_bro'),
     harness=names.get('harness'),
@@ -146,61 +157,61 @@ def parse_layer_config(value: object, *, source: str, level: str) -> ConfigLayer
   )
 
 
+def _section(value: object, *, source: str, level: str, bros: Collection[str] | None) -> Section:
+  """Parse a layer with its `bros` object, reading only the entries `bros` names, or all."""
+  table = _object(value, source)
+  entries = _object(table.get('bros', {}), f'{source}.bros')
+  for bro in entries:
+    name(bro, f'{source}.bros')
+  return Section(
+    parse_layer_config(
+      {key: entry for key, entry in table.items() if key != 'bros'}, source=source, level=level
+    ),
+    {
+      bro: parse_layer_config(entry, source=f'{source}.bros.{bro}', level='bro')
+      for bro, entry in entries.items()
+      if bros is None or bro in bros
+    },
+  )
+
+
 def parse(
   value: object,
   *,
   source: str = '~/.bro.json',
   home: str | None = None,
-  bro_homes: Mapping[str, str] | None = None,
+  bros: Collection[str] = (),
 ) -> Configuration:
-  bro_homes = {} if bro_homes is None else bro_homes
+  """Read `defaults` with its entries for `bros`, and `homes.<home>` whole."""
   table = _object(value, source)
   _reject_unknown_fields(table, {'defaults', 'homes', 'user', 'operator'}, source)
-  defaults = parse_layer_config(
-    table.get('defaults', {}), source=f'{source}: defaults', level='defaults'
+  defaults = _section(
+    table.get('defaults', {}), source=f'{source}: defaults', level='defaults', bros=bros
   )
   raw_homes = _object(table.get('homes', {}), f'{source}: homes')
   for key in raw_homes:
     name(key, f'{source}: homes')
-  homes = {}
-  if home is not None and home in raw_homes:
-    where = f'{source}: homes.{home}'
-    owned = _object(raw_homes[home], where)
-    layer = parse_layer_config(
-      {key: entry for key, entry in owned.items() if key != 'bros'}, source=where, level='home'
-    )
-    bros = _object(owned.get('bros', {}), f'{where}.bros')
-    homes[home] = Home(
-      layer,
-      {
-        name(bro, f'{where}.bros'): parse_layer_config(
-          entry, source=f'{where}.bros.{bro}', level='bro'
-        )
-        for bro, entry in bros.items()
-      },
-    )
-  for bro, foreign in bro_homes.items():
-    if foreign == home or foreign not in raw_homes:
-      continue
-    section = _object(raw_homes[foreign], f'{source}: homes.{foreign}')
-    bros = _object(section.get('bros', {}), f'{source}: homes.{foreign}.bros')
-    if bro in bros:
-      parsed = parse_layer_config(
-        bros[bro], source=f'{source}: homes.{foreign}.bros.{bro}', level='bro'
-      )
-      previous = homes.get(foreign, Home(ConfigLayer(), {}))
-      homes[foreign] = Home(previous.layer, {**previous.bros, bro: parsed})
+  own = (
+    _section(raw_homes[home], source=f'{source}: homes.{home}', level='home', bros=None)
+    if home is not None and home in raw_homes
+    else Section()
+  )
   operator = _object(table.get('operator', {}), f'{source}: operator')
   _reject_unknown_fields(operator, {'revoke', 'limit'}, f'{source}: operator')
+  caps = {
+    key: _authority_entries(
+      f'{source}: operator.{key}',
+      key,
+      _scope_values(f'{source}: operator', operator.get(key, []), key),
+      operator=True,
+    )
+    for key in ('revoke', 'limit')
+  }
   return Configuration(
     defaults,
-    homes,
+    own,
     _user(Path(source), table.get('user', {})),
-    parse_layer(
-      revoke=_scope_values(f'{source}: operator', operator.get('revoke', []), 'revoke'),
-      limit=_scope_values(f'{source}: operator', operator.get('limit', []), 'limit'),
-      operator=True,
-    ),
+    Layer(revoke=caps['revoke'].revoke, limit=caps['limit'].limit),
   )
 
 
@@ -211,7 +222,7 @@ def _read() -> Configuration:
   except json.JSONDecodeError as error:
     raise CLIError(f'{path} is not valid json') from error
   except (TypeError, ValueError) as error:
-    raise CLIError(f'{path}: {error}') from error
+    raise CLIError(str(error)) from error
 
 
 def tool_selection(

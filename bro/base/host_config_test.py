@@ -115,32 +115,79 @@ def test_llm_shape_and_grammar_are_checked(value):
     host_config.parse_layer_config({'llm': value}, source='example', level='bro')
 
 
-def test_unrelated_home_values_are_not_parsed():
+def test_only_the_installation_home_is_parsed():
   parsed = host_config.parse(
-    {'homes': {'foreign': {'unknown': 1, 'bros': {'missing': None}}}},
+    {
+      'homes': {
+        'own': {'summon-depth': 1, 'bros': {'unregistered': {'summon-depth': 0}}},
+        'other': {'unknown': 1, 'bros': {'registered': None}},
+      }
+    },
     home='own',
-    bro_homes={'installed': 'own'},
+    bros=('registered',),
   )
-  assert parsed.homes == {}
+  assert parsed.home.layer.summon_depth == 1
+  assert tuple(parsed.home.bros) == ('unregistered',)
 
 
-def test_only_installed_foreign_bro_entries_are_shape_checked():
+def test_shared_bro_entries_are_parsed_only_for_the_named_bros():
   config = {
-    'homes': {
-      'foreign': {
-        'unknown': 1,
-        'bros': {
-          'installed': {'llm': {'missing-harness': 'missing-provider:model'}},
-          'other': None,
-        },
+    'defaults': {
+      'bros': {
+        'registered': {'creds': ['github+shared'], 'llm': {'absent': 'absent:model'}},
+        'other': {'unknown': 1},
       }
     }
   }
-  parsed = host_config.parse(config, home='own', bro_homes={'installed': 'foreign'})
-  assert tuple(parsed.homes['foreign'].bros) == ('installed',)
-  config['homes']['foreign']['bros']['installed'] = {'llm': []}
-  with pytest.raises(ValueError, match='homes.foreign.bros.installed.llm'):
-    host_config.parse(config, home='own', bro_homes={'installed': 'foreign'})
+  parsed = host_config.parse(config, bros=('registered',))
+  assert tuple(parsed.defaults.bros) == ('registered',)
+  assert parsed.defaults.bros['registered'].creds == ('github+shared',)
+  assert host_config.parse(config).defaults.bros == {}
+  config['defaults']['bros']['registered'] = {'llm': []}
+  with pytest.raises(ValueError, match=r'defaults.bros.registered.llm'):
+    host_config.parse(config, bros=('registered',))
+
+
+@pytest.mark.parametrize(
+  ('config', 'reason'),
+  [
+    ({'defaults': {'bros': []}}, 'defaults.bros must be an object'),
+    ({'defaults': {'bros': {'Bad': {}}}}, 'defaults.bros: invalid name'),
+    ({'defaults': {'creds': ['github+x']}}, 'defaults: unknown key.*creds'),
+    ({'defaults': {'bros': {'listed': {'bros': {}}}}}, 'defaults.bros.listed: unknown key.*bros'),
+  ],
+)
+def test_the_bros_object_belongs_to_defaults_and_every_reader_checks_it(config, reason):
+  with pytest.raises(ValueError, match=reason):
+    host_config.parse(config, bros=('listed',))
+
+
+@pytest.mark.parametrize(
+  ('config', 'prefix'),
+  [
+    ({'defaults': {'bros': {'listed': {'grant': ['@']}}}}, 'defaults.bros.listed.grant'),
+    ({'defaults': {'bros': {'listed': {'revoke': ['@x for @y']}}}}, 'defaults.bros.listed.revoke'),
+    ({'defaults': {'bros': {'listed': {'creds': ['cookies']}}}}, 'defaults.bros.listed.creds'),
+    ({'defaults': {'bros': {'listed': {'creds': ['a+b+c']}}}}, 'defaults.bros.listed.creds'),
+    ({'homes': {'own': {'limit': ['@x']}}}, 'homes.own.limit'),
+    ({'operator': {'revoke': ['@']}}, 'operator.revoke'),
+    ({'operator': {'limit': ['@x']}}, 'operator.limit'),
+  ],
+)
+def test_a_parse_refusal_names_its_layer_and_key_once(config, prefix):
+  with pytest.raises(ValueError) as failure:
+    host_config.parse(config, home='own', bros=('listed',))
+  message = str(failure.value)
+  assert message.startswith(f'~/.bro.json: {prefix}: ')
+  assert message.count('~/.bro.json') == 1
+
+
+def test_an_ambient_read_names_the_file_once(config_file):
+  path = config_file({'defaults': {'grant': ['@']}})
+  with pytest.raises(ValueError) as failure:
+    host_config.tool_selection(None)
+  assert str(failure.value).startswith(f'{path}: defaults.grant: ')
+  assert str(failure.value).count(str(path)) == 1
 
 
 def test_ambient_picks_do_not_require_a_launch_installation_marker(

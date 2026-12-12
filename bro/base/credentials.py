@@ -93,6 +93,12 @@ def parse_name(name: str) -> tuple[str, Optional[str]]:
   return match.group(1), match.group(2)
 
 
+def is_kind_name(text: str) -> bool:
+  """Whether `text` is spelled as a credential kind, registered or not."""
+  match = _NAME_GRAMMAR.fullmatch(text)
+  return match is not None and match.group(2) is None
+
+
 def storage_name(kind: str, instance: str) -> str:
   """The canonical stored spelling of one instance of `kind`."""
   return kind if instance == '' else f'{kind}+{instance}'
@@ -912,7 +918,10 @@ def parse_picks(entries: object, *, where: str, field: str) -> dict[str, str]:
   for entry in entries:
     if not isinstance(entry, str):
       raise ValueError(f'{where}: {field} selection {entry!r} must be a string')
-    kind, instance = parse_name(entry)
+    try:
+      kind, instance = parse_name(entry)
+    except ValueError as error:
+      raise ValueError(f'{where}: {error}') from error
     if instance is None:
       raise ValueError(
         f'{where}: selection {entry!r} names no instance; write '

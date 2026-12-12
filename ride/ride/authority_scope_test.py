@@ -16,7 +16,6 @@ from bro.base.condition import iff, when
 from bro.bro import BaseBro, feature
 from bro.harness import Harness
 from bro.mcp import MCPServerSpec, ToolLayer, creds
-from bro.native.echo_declaration import Recipe
 from bro.worker_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride.authority_launch import mission_view
@@ -103,7 +102,9 @@ def reading(installation, configuration=None, defaults=None, settings=None):
     **configuration.get('defaults', {}),
   }
   return Reading(
-    Configuration.parse({**configuration, 'defaults': defaults_layer}),
+    Configuration.parse(
+      {**configuration, 'defaults': defaults_layer}, bros=installation.registered_bros
+    ),
     defaults or {},
     installation,
     settings=settings or HomeSettings(summon_harness='native'),
@@ -527,11 +528,15 @@ def test_cheatsheet_examples_use_shipped_configuration_and_permission_grammar():
   for language, body in re.findall(r'```(\w+)\n(.*?)```', text, re.DOTALL):
     if language == 'json':
       data = json.loads(body)
+      bros = {
+        bro
+        for section in (data.get('defaults', {}), *data.get('homes', {}).values())
+        for bro in section.get('bros', {})
+      }
       for home in data.get('homes', {}) or {'test-home': {}}:
-        configuration = Configuration.parse(data, home=home, bro_homes={})
-        syntax.layer(configuration.defaults.layer)
+        configuration = Configuration.parse(data, home=home, bros=bros)
         syntax.layer(configuration.operator)
-        for section in configuration.homes.values():
+        for section in (configuration.defaults, configuration.home):
           syntax.layer(section.policy.layer)
           for policy in section.bros.values():
             syntax.layer(policy.layer)
@@ -701,24 +706,6 @@ def test_passthrough_cannot_be_overridden_or_set_on_a_manual_start(installation)
     BroType.option_values({'target': 'child', 'passthrough': 1}, source)
 
 
-def foreign_reading(installation, config):
-  installed = replace(installation, bro_homes={'child': 'foreign', 'other': 'test-home'})
-  config = {
-    'defaults': {
-      'harness': 'native',
-      'summon-harness': 'native',
-      'llm': {'native': 'echo:echo', 'auth': 'echo:echo'},
-    },
-    **config,
-  }
-  return Reading(
-    Configuration.parse(config, home='test-home', bro_homes=installed.bro_homes),
-    {},
-    installed,
-    home='test-home',
-  )
-
-
 def test_layer_winners_are_per_harness_for_roots_and_summons(installation):
   from ride.authority_scope import checked_recipe, resolve_recipe
 
@@ -773,104 +760,203 @@ def test_owned_recipes_bind_even_when_no_start_uses_them(installation, part):
 
 
 @pytest.mark.parametrize(
-  'entry',
+  ('entry', 'key'),
   [
-    {'harness': 'uninstalled'},
-    {'grant': ['missing-type']},
-    {'creds': ['missing+instance']},
-    {'llm': {'native': 'uninstalled:model'}},
+    ({'harness': 'uninstalled'}, 'harness'),
+    ({'grant': ['@uninstalled']}, 'grant'),
+    ({'revoke': ['@uninstalled']}, 'revoke'),
+    ({'grant': ['uninstalled-type']}, 'grant'),
+    ({'grant': ['bro.uninstalled']}, 'grant'),
+    ({'grant': ['bro.cred=uninstalled+instance']}, 'grant'),
+    ({'limit': ['@child for @uninstalled']}, 'limit'),
+    ({'grant': ['bro.add=[uninstalled]']}, 'grant'),
+    ({'revoke': ['bro.drop=[uninstalled]']}, 'revoke'),
+    ({'creds': ['uninstalled+instance']}, 'creds'),
+    ({'llm': {'native': 'uninstalled:model'}}, 'llm.native'),
   ],
 )
-def test_foreign_values_bind_only_when_their_bro_starts(installation, entry):
-  source = foreign_reading(installation, {'homes': {'foreign': {'bros': {'child': entry}}}})
-  source.rules.start(Request('bro', {'target': 'other'}), Authority.top(), source)
+def test_a_shared_bro_entry_is_validated_in_full_even_when_shadowed(installation, entry, key):
+  shadowing = {'harness': 'native', 'llm': {'native': 'echo:echo'}}
   with pytest.raises(ValueError) as failure:
-    # root selection uses harness, while normalization selects summon-harness.
-    source.resolve_harness(target='child')
-    source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
-  assert 'homes.foreign.bros.child' in str(failure.value)
-  assert 'install the plug-in' in str(failure.value)
-  assert 'homes.test-home.bros.child' in str(failure.value)
+    reading(
+      installation,
+      {
+        'defaults': {'bros': {'child': entry}},
+        'homes': {'test-home': {'bros': {'child': shadowing}}},
+      },
+    )
+  message = str(failure.value)
+  assert message.startswith(f'~/.bro.json: defaults.bros.child.{key}: ')
+  assert 'uninstalled' in message and message.count('~/.bro.json') == 1
+  assert message.count('belongs in') == 1
+  assert message.endswith('belongs in their homes.<home>.bros.child')
+
+
+def test_a_defaults_failure_points_at_the_home_entries(installation):
+  with pytest.raises(ValueError) as failure:
+    reading(installation, {'defaults': {'grant': ['@uninstalled']}})
+  message = str(failure.value)
+  assert message.startswith('~/.bro.json: defaults.grant: ')
+  assert message.endswith('belongs in their homes.<home>')
+
+
+def test_an_installation_layer_failure_names_its_key_once_without_a_pointer(installation):
+  with pytest.raises(ValueError) as failure:
+    reading(
+      installation, {'homes': {'test-home': {'bros': {'child': {'grant': ['@uninstalled']}}}}}
+    )
+  message = str(failure.value)
+  assert message.startswith('~/.bro.json: homes.test-home.bros.child.grant: ')
+  assert message.count('~/.bro.json') == 1 and 'uninstalled' in message and ';' not in message
 
 
 @pytest.mark.parametrize(
-  'entry',
+  ('entry', 'reason'),
   [
-    {'llm': []},
-    {'harness': 'Bad'},
-    {'summon-depth': -1},
-    {'unknown': []},
-    {'grant': ['invalid syntax']},
+    ({'llm': []}, 'defaults.bros.child.llm must be an object'),
+    ({'harness': 'Bad'}, 'defaults.bros.child.harness: invalid name'),
+    ({'summon-depth': -1}, 'defaults.bros.child.summon-depth must be a non-negative integer'),
+    ({'unknown': []}, 'defaults.bros.child: unknown key(s): unknown'),
+    ({'default-bro': 'other'}, 'defaults.bros.child: unknown key(s): default-bro'),
+    ({'bros': {}}, 'defaults.bros.child: unknown key(s): bros'),
+    (
+      {'grant': ['webview'], 'revoke': ['webview']},
+      'defaults.bros.child.revoke: cannot grant and revoke',
+    ),
+    ({'grant': ['webview for @*']}, 'defaults.bros.child.grant: '),
+    ({'grant': ['bro.target="bad name"']}, 'defaults.bros.child.grant: '),
+    ({'grant': ['bro.add=["Bad Kind"]']}, 'defaults.bros.child.grant: '),
+    ({'grant': ['bro.add=uninstalled']}, 'defaults.bros.child.grant: '),
+    ({'grant': ['bro.target=[uninstalled]']}, 'defaults.bros.child.grant: '),
   ],
 )
-def test_foreign_shape_errors_refuse_unrelated_starts(installation, entry):
-  with pytest.raises(ValueError, match='homes.foreign.bros.child'):
-    foreign_reading(installation, {'homes': {'foreign': {'bros': {'child': entry}}}})
+def test_a_failure_every_installation_finds_alike_carries_no_pointer(installation, entry, reason):
+  with pytest.raises(ValueError) as failure:
+    reading(installation, {'defaults': {'bros': {'child': entry}}})
+  assert reason in str(failure.value)
+  assert 'belongs in' not in str(failure.value)
 
 
-def test_own_bro_layer_shadows_foreign_scalars_and_recipes(installation):
-  from ride.authority_scope import resolve_recipe
+def test_a_shared_bro_entry_of_an_unregistered_bro_is_neither_read_nor_checked(installation):
+  source = reading(
+    installation,
+    {'defaults': {'bros': {'absent': {'grant': ['@missing'], 'llm': [], 'unknown': 1}}}},
+  )
+  assert source.bro_layers('child') == ()
+  source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
+  with pytest.raises(ValueError, match=r'defaults.bros: invalid name'):
+    reading(installation, {'defaults': {'bros': {'Bad': {}}}})
 
-  source = foreign_reading(
+
+def test_a_registered_but_unavailable_bro_keeps_its_entries_and_references(installation):
+  installed = replace(installation, unavailable_bros={'broken': 'import failed'})
+  source = reading(
+    installed,
+    {
+      'defaults': {'bros': {'broken': {'summon-depth': 0}, 'child': {'grant': ['@broken']}}},
+      'homes': {
+        'test-home': {
+          'default-bro': 'broken',
+          'limit': ['@child for @broken'],
+          'bros': {'broken': {'summon-depth': 1}},
+        }
+      },
+    },
+  )
+  assert [policy.source for policy in source.bro_layers('broken')] == [
+    'defaults.bros.broken',
+    'homes.test-home.bros.broken',
+  ]
+  source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
+  with pytest.raises(ValueError, match="bro 'broken' is unavailable: import failed"):
+    source.rules.start(Request('bro', {'target': source.default_bro}), Authority.top(), source)
+  with pytest.raises(ValueError, match=r'defaults.bros.broken.grant'):
+    reading(installed, {'defaults': {'bros': {'broken': {'grant': ['@missing']}}}})
+
+
+def test_another_homes_section_is_never_read(installation):
+  source = reading(
     installation,
     {
       'homes': {
-        'foreign': {
+        'other-home': {
+          'broken': True,
+          'grant': ['@missing'],
           'bros': {
-            'child': {
-              'harness': 'uninstalled',
-              'summon-harness': 'uninstalled',
-              'llm': {'native': 'uninstalled:model'},
-              'creds': ['cookies+foreign'],
-            }
+            'child': {'grant': ['@missing'], 'revoke': ['@other'], 'harness': 'missing'},
+            'absent': None,
+          },
+        }
+      }
+    },
+  )
+  assert source.bro_layers('child') == ()
+  mission = source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
+  assert mission.authority.evaluate(
+    Atom('bro', 'target', 'other'), Descriptor('bro'), installation.declarations
+  ).use.matches(Descriptor('bro', {'target': 'other'}))
+
+
+def test_the_installation_bro_entry_follows_the_shared_one(installation):
+  from ride.authority_scope import resolve_recipe
+
+  source = reading(
+    installation,
+    {
+      'defaults': {
+        'bros': {
+          'child': {
+            'harness': 'auth',
+            'summon-harness': 'auth',
+            'llm': {'native': 'echo:shared+passthrough'},
+            'creds': ['cookies+shared', 'active+shared'],
           }
-        },
+        }
+      },
+      'homes': {
         'test-home': {
+          'harness': 'native',
           'bros': {
             'child': {
               'harness': 'native',
-              'summon-harness': 'native',
-              'llm': {'native': 'echo:echo'},
+              'llm': {'native': 'echo:own+passthrough'},
               'creds': ['cookies+own'],
             }
-          }
-        },
-      }
+          },
+        }
+      },
     },
   )
+  assert [policy.source for policy in source.layers('child')][-2:] == [
+    'defaults.bros.child',
+    'homes.test-home.bros.child',
+  ]
   assert source.resolve_harness(target='child') == 'native'
-  assert source.resolve_harness(target='child', summon=True) == 'native'
+  assert source.resolve_harness(target='child', summon=True) == 'auth'
+  assert source.resolve_harness(target='other') == 'native'
   assert source.picks('child')['cookies'] == 'own'
+  assert source.picks('child')['active'] == 'shared'
+  assert 'cookies' not in source.picks('other')
   resolved = resolve_recipe(source, 'child', 'native')
   assert resolved.source == 'homes.test-home.bros.child'
+  assert resolved.recipe.dump()['model'] == 'own'
   source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
 
 
-def test_foreign_grants_fold_instead_of_shadowing(installation):
-  source = foreign_reading(
-    installation,
-    {
-      'homes': {
-        'foreign': {'bros': {'child': {'grant': ['webview']}}},
-        'test-home': {'bros': {'child': {'revoke': ['webview']}}},
-      }
-    },
+def test_the_installation_bro_entry_revokes_a_shared_grant(installation):
+  shared = {'defaults': {'bros': {'other': {'grant': ['webview']}}}}
+  source = reading(
+    installation, {**shared, 'homes': {'test-home': {'bros': {'other': {'revoke': ['webview']}}}}}
   )
-  mission = source.rules.start(Request('bro', {'target': 'child'}), Authority.top(), source)
+  mission = source.rules.start(Request('bro', {'target': 'other'}), Authority.top(), source)
   assert mission.authority.evaluate(
-    Atom('webview'), Descriptor('webview'), source.installation.declarations
+    Atom('webview'), Descriptor('webview'), installation.declarations
   ).use.is_empty
-  with pytest.raises(ValueError, match='homes.foreign.bros.child.authority'):
-    poisoned = foreign_reading(
-      installation,
-      {
-        'homes': {
-          'foreign': {'bros': {'child': {'grant': ['missing-type']}}},
-          'test-home': {'bros': {'child': {'grant': ['webview']}}},
-        }
-      },
-    )
-    poisoned.rules.start(Request('bro', {'target': 'child'}), Authority.top(), poisoned)
+  granted = reading(installation, shared)
+  mission = granted.rules.start(Request('bro', {'target': 'other'}), Authority.top(), granted)
+  assert mission.authority.evaluate(
+    Atom('webview'), Descriptor('webview'), installation.declarations
+  ).use.matches(Descriptor('webview'))
 
 
 def test_other_homes_are_not_read_and_missing_harness_recipes_are_grammar_only(installation):
@@ -935,19 +1021,6 @@ def test_reading_freezes_the_home_stack(tmp_path, installation, home_settings_fi
 def test_owned_user_and_operator_values_are_validated_with_their_layer(installation, config):
   with pytest.raises(ValueError, match='(user|operator).*missing'):
     reading(installation, config)
-
-
-def test_explicit_recipe_replaces_an_unbound_foreign_recipe(installation):
-  from ride.authority_scope import resolve_recipe
-
-  source = foreign_reading(
-    installation,
-    {'homes': {'foreign': {'bros': {'child': {'llm': {'native': 'uninstalled:model'}}}}}},
-  )
-  resolved = resolve_recipe(source, 'child', 'native', ('echo:echo', '--llm'))
-  assert resolved.recipe == Recipe(model='echo') and resolved.source == '--llm'
-  requested = Request('bro', {'target': 'child', 'provider': 'echo', 'model': 'echo'})
-  source.rules.start(requested, Authority.top(), source)
 
 
 @pytest.mark.parametrize('harness', ['native', 'uninstalled'])
@@ -1023,21 +1096,22 @@ def test_root_allowance_uses_the_last_general_layer(
 
 
 @pytest.mark.parametrize(
-  ('foreign_cap', 'own_cap', 'expected'), [(0, None, 0), (0, 8, 3), (8, 0, 0)]
+  ('shared_cap', 'own_cap', 'expected'), [(0, None, 0), (0, 8, 3), (8, 0, 0), (None, 1, 1)]
 )
 def test_bro_cap_last_wins_and_never_raises_the_received_allowance(
-  installation, foreign_cap, own_cap, expected
+  installation, shared_cap, own_cap, expected
 ):
-  installed = replace(installation, bro_homes={'child': 'foreign'})
-  config = {
-    'defaults': {'summon-depth': 3},
-    'homes': {
-      'foreign': {'bros': {'child': {'summon-depth': foreign_cap}}},
-      'test-home': {'bros': {'child': {} if own_cap is None else {'summon-depth': own_cap}}},
+  source = reading(
+    installation,
+    {
+      'defaults': {
+        'summon-depth': 3,
+        'bros': {'child': {} if shared_cap is None else {'summon-depth': shared_cap}},
+      },
+      'homes': {
+        'test-home': {'bros': {'child': {} if own_cap is None else {'summon-depth': own_cap}}}
+      },
     },
-  }
-  source = Reading(
-    Configuration.parse(config, home='test-home', bro_homes=installed.bro_homes), {}, installed
   )
   assert source.root_allowance('child').value == expected
   parent = source.root_allowance('other')

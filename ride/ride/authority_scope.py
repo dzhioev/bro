@@ -82,7 +82,7 @@ def resolve_recipe(
     installed.harnesses[harness].harness.check_recipe(recipe)
   except ValueError as error:
     if policy is not None:
-      raise reading.failure(policy, f'llm.{harness}', error, bro) from error
+      raise reading.failure(policy, f'llm.{harness}', error) from error
     raise ValueError(f'{source}: {error}') from error
   return ResolvedRecipe(recipe, source)
 
@@ -233,7 +233,7 @@ def _configured_entries(reading: Reading) -> tuple[Entry, ...]:
     return Predicate(f'configured={kind}+{instance}', holds)
 
   instances = {
-    kind: {reading.configured_picks(target).get(kind, '') for target in targets}
+    kind: {reading.picks(target).get(kind, '') for target in targets}
     for kind in installed.credential_kinds
   }
   return tuple(
@@ -273,7 +273,7 @@ def base(fixed: Descriptor, source: object) -> Authority:
     for permission in (*(f'@{name}' for name in bro._may_summon), *bro._may_launch):
       authority = authority.join(Authority((reading.syntax.entry(parse_entry(permission)),)))
   for policy in reading.layers(target):
-    authority = reading.resolve(policy, target).apply(authority)
+    authority = reading.resolve(policy).apply(authority)
   return authority
 
 
@@ -313,7 +313,7 @@ def existence(
     required.update(installed.provider_needs[provider])
   configured = set()
   for policy in reading.layers(target):
-    resolved = reading.resolve(policy, target)
+    resolved = reading.resolve(policy)
     configured.difference_update(resolved.drop)
     configured.update(resolved.hold)
   required.update(configured & held)

@@ -121,6 +121,9 @@ The optional file configures installations by home, independently of the attache
     "llm": {
       "bro": "openai:gpt-5.6-terra,reasoning_effort=medium",
       "claude": "anthropic:claude-opus-5-5,effort=xhigh"
+    },
+    "bros": {
+      "browser": {"creds": ["cookies+assistant"]}
     }
   },
   "homes": {
@@ -145,12 +148,14 @@ One schema serves home settings, `defaults`, home entries and bro entries:
 `harness`, `summon-harness`, non-negative `summon-depth`, `llm` keyed by harness, and authority lists `grant`, `revoke`, `limit`.
 `default-bro` belongs only in home settings or `homes.<home>`.
 `creds` belongs only in host home and bro entries;
-`bros` belongs only in a home entry.
+`bros`, mapping bro names to bro entries, belongs only in `defaults` and a home entry.
 A recipe uses complete provider-native text, `provider:model[+passthrough][,field=value]...`.
 The top level accepts only `defaults`, `homes`, `user` and `operator`.
 
-For a bro B of home H, in an installation of home I, layers apply least specific first:
-I's home settings, `defaults`, `homes.I`, `homes.H.bros.B` when H differs from I, and `homes.I.bros.B`.
+For a bro B launched from an installation of home I, layers apply least specific first:
+I's home settings, `defaults`, `homes.I`, `defaults.bros.B`, and `homes.I.bros.B`.
+`defaults.bros.B` applies wherever B is registered, `homes.I.bros.B` only in installations of home I, whatever B's home;
+no installation reads another home's section.
 Scalar keys take the last value;
 recipes take the last entry per harness, and credential picks the last per kind.
 Authority folds each layer's caps before its grants.
