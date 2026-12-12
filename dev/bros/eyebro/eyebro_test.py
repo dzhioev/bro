@@ -1,8 +1,12 @@
+import re
+
 import pytest
 
+import bro.brog.mcp as brog_mcp
 from bro.base.text_window import BYTE_LIMIT
 from bro.bro import BaseBro
 from bro.dev import references
+from bro.mcp import Mount
 from bros.eyebro import Eyebro, spells
 
 
@@ -37,10 +41,44 @@ async def test_manual_carries_every_development_guide():
   assert {guide.name for guide in references.guides} <= set(topics)
 
 
-def test_github_is_the_reviewers_best_effort_credential():
+@pytest.mark.parametrize('kind', ['github', 'brog'])
+def test_feature_credentials_are_best_effort(kind):
   bro = Eyebro()
-  assert 'github' in bro.optional_secrets(harness='claude')
-  assert 'github' not in bro.needed_secrets(harness='claude')
+  assert kind in bro.optional_secrets(harness='claude')
+  assert kind not in bro.needed_secrets(harness='claude')
+
+
+@pytest.mark.asyncio
+async def test_tracker_is_served_read_only_where_it_resolves(monkeypatch):
+  monkeypatch.setattr(
+    'bro.base.credentials.get_json',
+    lambda name: {'backend': 'github', 'token': 't', 'repo': 'owner/repository'},
+  )
+  monkeypatch.setattr('bro.base.credentials.available', lambda name: False)
+  servers = Eyebro().assemble(harness='claude', hold='attended')
+  assert 'brog' not in {server.namespace for server in servers}
+
+  monkeypatch.setattr('bro.base.credentials.available', lambda name: name == 'brog')
+  bro = Eyebro()
+  servers = bro.assemble(harness='claude', hold='attended')
+  tracker = next(server for server in servers if server.namespace == 'brog')
+  served = {tool.name for tool in await tracker.list_tools()}
+  [declared] = brog_mcp.read_only.reach_entries
+  assert isinstance(declared, Mount)
+  assert served == set(declared.tool_names)
+
+  body = bro.get_spell_body('review-diff', harness='claude', hold='attended')
+  referenced = set(re.findall(r'brog::(\w+)', body))
+  assert referenced
+  assert referenced <= served
+
+
+@pytest.mark.parametrize('tracker', [True, False])
+def test_review_diff_reads_the_task_only_where_a_tracker_resolves(monkeypatch, tracker):
+  monkeypatch.setattr('bro.base.credentials.available', lambda name: tracker and name == 'brog')
+  body = Eyebro().get_spell_body('review-diff', harness='claude', hold='unattended')
+  assert ('`brog::read_comments`' in body) == tracker
+  assert ('no `brog` credential is in scope' in body) != tracker
 
 
 _CHANNEL_MARKERS = {

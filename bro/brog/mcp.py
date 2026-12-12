@@ -7,7 +7,7 @@ from bro.base.text_window import numbered
 from bro.brog.model import Comment, Status, Task, TaskPage
 from bro.brog.system import System, current_system
 from bro.llm.mcp import Context
-from bro.mcp import Toolset
+from bro.mcp import Toolset, mount
 
 
 class _Toolset(Toolset[System]):
@@ -225,3 +225,7 @@ def list_tasks(
   return context.state.list_tasks(
     status=status, project=project, tag=tag, limit=limit, cursor=cursor
   )
+
+
+# every tool that only reads the tracker, and none that writes to it
+read_only = mount(toolset, 'get_task', 'read_task', 'read_comments', 'list_tasks')
