@@ -47,7 +47,7 @@ Neither path truncates before checking the opened file, and missing write target
   Declarations import models, never parsers; provider imports belong to workers.
 - `registry.py` — `bro.file_types` metadata discovery, single-entry loading and `TypeRegistry` caching.
   `identify(head)` loads every type, while `resolve(head, type=...)` selects only the explicit type.
-- `pages.py` — `parse_pages` checks syntax and the type bound before expansion;
+- `pages.py` — `parse_pages` checks syntax and the caller's bound before expansion;
   `select_pages` resolves the parsed selection against the document count.
   Selections are one-based sorted sets; `None` means all pages.
 - `text.py` — `sanitize` strips invisible characters and reports printable tag payloads with input offsets;

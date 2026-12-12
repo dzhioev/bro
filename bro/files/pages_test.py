@@ -1,6 +1,6 @@
 import pytest
 
-from bro.files.pages import parse_pages, select_pages
+from bro.files.pages import PageBeyondBound, parse_pages, select_pages
 
 
 @pytest.mark.parametrize(
@@ -15,7 +15,7 @@ from bro.files.pages import parse_pages, select_pages
   ],
 )
 def test_page_selection_table(pages, expected):
-  parsed = parse_pages(pages, max_pages=5000, paged=True)
+  parsed = parse_pages(pages, max_pages=5000)
   assert select_pages(parsed, page_count=9, max_pages=5000) == expected
 
 
@@ -43,27 +43,33 @@ def test_page_selection_table(pages, expected):
   ],
 )
 def test_invalid_page_grammar(pages):
-  with pytest.raises(ValueError):
-    parse_pages(pages, max_pages=5000, paged=True)
+  with pytest.raises(ValueError) as error:
+    parse_pages(pages, max_pages=5000)
+  assert not isinstance(error.value, PageBeyondBound)
 
 
 @pytest.mark.parametrize('pages', ['1-99999', '5001', '9' * 10000, '1-2,5001'])
 def test_bound_checked_before_expansion_or_integer_conversion(pages):
-  with pytest.raises(ValueError, match='limit of 5000'):
-    parse_pages(pages, max_pages=5000, paged=True)
+  with pytest.raises(PageBeyondBound, match='limit of 5000'):
+    parse_pages(pages, max_pages=5000)
+
+
+def test_zero_bound_refuses_every_page():
+  with pytest.raises(PageBeyondBound):
+    parse_pages('1', max_pages=0)
+
+
+@pytest.mark.parametrize('max_pages', [-1, True])
+@pytest.mark.parametrize('pages', [None, '1'])
+def test_bound_must_be_a_nonnegative_integer(pages, max_pages):
+  with pytest.raises(ValueError, match='max_pages must be a nonnegative integer'):
+    parse_pages(pages, max_pages=max_pages)
 
 
 def test_page_beyond_count_names_count():
-  parsed = parse_pages('10', max_pages=5000, paged=True)
+  parsed = parse_pages('10', max_pages=5000)
   with pytest.raises(ValueError, match='document has 9 pages'):
     select_pages(parsed, page_count=9, max_pages=5000)
-
-
-@pytest.mark.parametrize(('max_pages', 'paged'), [(None, False), (5000, False), (None, True)])
-def test_pages_rejected_for_unpaged_view_or_type(max_pages, paged):
-  assert parse_pages(None, max_pages=max_pages, paged=paged) is None
-  with pytest.raises(ValueError, match='takes no pages; omit pages'):
-    parse_pages('1', max_pages=max_pages, paged=paged)
 
 
 @pytest.mark.parametrize(('count', 'message'), [(0, 'no pages'), (5001, 'above the limit')])

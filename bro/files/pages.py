@@ -6,14 +6,16 @@ from typing import Optional
 _ITEM = re.compile(r'([1-9][0-9]*)(?:-([1-9][0-9]*))?')
 
 
-def parse_pages(
-  pages: Optional[str], *, max_pages: Optional[int], paged: bool
-) -> Optional[list[int]]:
-  """Parse without a document count; None denotes all pages."""
+class PageBeyondBound(ValueError):
+  """A selected page number lies above the bound `parse_pages` checks against."""
+
+
+def parse_pages(pages: Optional[str], *, max_pages: int) -> Optional[list[int]]:
+  """Parse a selection, bounding each number before any range expands; None denotes all pages."""
+  if type(max_pages) is not int or max_pages < 0:
+    raise ValueError('max_pages must be a nonnegative integer')
   if pages is None:
     return None
-  if not paged or max_pages is None:
-    raise ValueError('this view takes no pages; omit pages')
   intervals: list[tuple[int, int]] = []
   for item in pages.split(','):
     match = _ITEM.fullmatch(item)
@@ -27,7 +29,7 @@ def parse_pages(
       len(number) > len(bound) or (len(number) == len(bound) and number > bound)
       for number in endpoints
     ):
-      raise ValueError(f'pages exceeds the limit of {max_pages}; narrow pages')
+      raise PageBeyondBound(f'pages exceeds the limit of {max_pages}; narrow pages')
     first, last = map(int, endpoints)
     if first > last:
       raise ValueError('descending page range; put the first page before the last')
