@@ -110,7 +110,13 @@ class Operations:
       snapshot = await self._snapshot(path, type, lease)
       file_type = snapshot.file_type
       declaration = file_type.get_view(view)
-      selection = parse_pages(pages, max_pages=file_type.limits.max_pages, paged=declaration.paged)
+      selection = None
+      if pages is not None:
+        if not declaration.paged:
+          raise ValueError('this view takes no pages; omit pages')
+        max_pages = file_type.limits.max_pages
+        assert max_pages is not None  # FileType refuses a paged view on a type without pages
+        selection = parse_pages(pages, max_pages=max_pages)
       reply = await self._run(
         Job(file_type, 'view', {'view': view, 'pages': selection}, snapshot.data)
       )
