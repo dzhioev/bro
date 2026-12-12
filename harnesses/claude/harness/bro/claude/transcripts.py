@@ -1,8 +1,8 @@
 """reading a Claude Code session's transcript files as they grow.
 
 Claude writes a session's main thread to one jsonl *segment* in the projects dir
-and the turns of each subagent it spawns to a transcript of its own under the
-segment's companion dir. Claude appends whole lines, so a reader takes the
+and the turns of each subagent it starts to a transcript of its own under the
+`subagents` folder of the segment's companion dir. Claude appends whole lines, so a reader takes the
 complete ones and leaves a line still being written for its next read.
 A trail records each line as a row of the `claude` record format.
 """
@@ -65,8 +65,8 @@ def written_at(record: dict[str, Any]) -> datetime:
 
 
 def subagent_transcripts(segment: Path) -> list[Path]:
-  """the transcripts of the subagents `segment`'s session spawned."""
-  return sorted(segment.with_suffix('').rglob('*.jsonl'))
+  """the transcripts of the subagents `segment`'s session started."""
+  return sorted((segment.with_suffix('') / 'subagents').rglob('*.jsonl'))
 
 
 def read_lines_after(path: Path, byte_offset: int) -> tuple[list[str], int]:

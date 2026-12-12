@@ -29,7 +29,7 @@ The bro harness serves the `files` group with its own file and search tools unde
 Each job and watch starts its line under the job supervisor:
 in brash under a finite command list, with the brash policy the native runner writes from the bro's reach into a directory its run owns, and in bash under `brash(ANY)`.
 Jobs apply the session's current credential-hook environment file as an overlay.
-It leaves `web` and `delegation` unserved, which `bro show` marks.
+It leaves `web` unserved, which `bro show` marks.
 The model has no native skill loader, so the harness's `Harness.own_tools` contributes `bro::skill`, whose empty result means the requested third-party skill is unavailable.
 
 ## Watches and turn ends

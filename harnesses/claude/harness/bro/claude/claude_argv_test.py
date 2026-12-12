@@ -425,6 +425,11 @@ def test_hooks_stay_on_over_a_repositorys_own_switch():
   assert ride_claude_argv.HOOKS_ON.items() <= settings.items()
 
 
+def test_bundled_skills_stay_off_over_a_repositorys_own_settings():
+  settings = _settings(_ride_session_launch(_spec()).argv)
+  assert ride_claude_argv.NO_BUNDLED_SKILLS.items() <= settings.items()
+
+
 def test_a_solo_session_streams_its_prompt_over_stdin():
   launch = _ride_session_launch(_spec(solo=True, hold='unattended', prompt='go'))
 

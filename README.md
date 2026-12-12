@@ -167,7 +167,7 @@ Read the class line by line and nothing is left to configure elsewhere:
 - `when(feature('brog'), …)` makes the tracker appear wherever a tracker credential resolves, and the prompt's `{{when #features contains brog}}` paragraph appears with it.
 - `files(write=False)` lets it read and search the code and change none of it, through whatever file tools the harness serves the group with.
   Nothing it does not declare reaches it:
-  triage holds no shell and no subagents, so delegation goes through summons, inside the boundary.
+  triage holds no shell, and no bro is served a subagent of the harness's own, so delegation goes through summons, inside the boundary.
 - `cli('bro show', 'name')` and `cli('rewind show', 'trail_id')` are the two commands it may run, each served as a tool:
   the card of a bro it is about to hand work to, and the run a report cites.
   How a command becomes a tool is below.
@@ -332,7 +332,7 @@ reviewer = "bros.reviewer:Reviewer"
 The persona is the same on every harness:
 its prompt, its spells, its credentials, and its use/give authority.
 What differs is what the harness brings of its own, and the declaration decides what to do with it.
-A Claude session comes with Claude's tools and skills, so the declaration withholds the ones it does not want and adds its namespaces as MCP servers beside the rest;
+A Claude session comes with Claude's own tools, so the declaration withholds the ones it does not want and adds its namespaces as MCP servers beside the rest;
 bro's own loop serves exactly the declared roster.
 The model is a launch decision as much as a declaration:
 `--llm` takes the [recipe grammar](bro/reference/ride.md#recipe-selection), any part left empty to keep the host's per-bro recipe for the checkout and harness and then the harness's own, or a preset the project names.
@@ -407,7 +407,6 @@ the container's network is unrestricted, and `--unboxed` runs as the launching u
 - **Spells.**
   A procedure is a markdown file beside the persona, mounted as a tool and callable by phrase:
   `[[triage #128]]` in any prompt names `spell::triage`, and its body renders per harness.
-  Claude's own skills keep working next to them.
 - **Holds.**
   A session is told how firmly a human holds it, from `unattended` to `guided`, and behaves accordingly;
   an unattended run can `raise` instead of guessing.

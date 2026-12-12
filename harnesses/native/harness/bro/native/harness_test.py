@@ -623,9 +623,9 @@ class TestServe:
     servers = _declaring().assemble(harness=bro_harness.BRO, hold='attended')
     assert dev_mcp.toolset.namespace not in {server.namespace for server in servers}
 
-  def test_web_and_delegation_are_left_unserved(self):
-    reach = _declaring(mcp.files(), mcp.brash(mcp.ANY), mcp.web(), mcp.delegation()).reach()
-    assert bro_harness.BRO.serve(reach).unserved == ('web', 'delegation')
+  def test_web_is_left_unserved(self):
+    reach = _declaring(mcp.files(), mcp.brash(mcp.ANY), mcp.web()).reach()
+    assert bro_harness.BRO.serve(reach).unserved == ('web',)
 
 
 class _ShellBro(BaseBro):

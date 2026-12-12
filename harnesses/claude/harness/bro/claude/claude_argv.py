@@ -3,11 +3,11 @@
 Every session runs Claude Code with the natives its bro's reach maps to, the
 ride-injected append prompt, and its bro's session-local MCP namespaces mounted
 as its only MCP servers. Model, the merged `--settings` (fastMode + statusLine +
-attribution + hooks, kept on), `--effort`, a resume, and prompt seeding are
-handled once, identically wherever the session runs; the permission mode follows
-the session's hold and isolation. Model, effort and fast mode come off the
-session's anthropic `Recipe` (`SessionRun.recipe`); unset effort is Claude
-Code's own default.
+attribution + hooks, kept on + bundled skills, off), `--effort`, a resume, and
+prompt seeding are handled once, identically wherever the session runs; the
+permission mode follows the session's hold and isolation. Model, effort and fast
+mode come off the session's anthropic `Recipe` (`SessionRun.recipe`); unset
+effort is Claude Code's own default.
 """
 
 import contextlib
@@ -195,6 +195,10 @@ _ATTRIBUTION = {'commit': '', 'pr': '', 'sessionUrl': False}
 # may switch every hook off
 HOOKS_ON = {'disableAllHooks': False}
 
+# Claude Code's bundled skills and workflows off, its built-in commands kept:
+# they ship inside its binary, where the refusal of forking skills cannot read them
+NO_BUNDLED_SKILLS = {'disableBundledSkills': True}
+
 
 def build_claude_launch(
   spec: 'SessionSpec | SessionRun',
@@ -237,6 +241,7 @@ def build_claude_launch(
     },
     'attribution': _ATTRIBUTION,
     **HOOKS_ON,
+    **NO_BUNDLED_SKILLS,
     **permission_settings(isolation),
   }
   argv = ['--model', llm.model]

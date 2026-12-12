@@ -1,10 +1,10 @@
-"""Probes of the natives the pinned Claude Code serves a session held to its reach.
+"""Probes of the natives and skills the pinned Claude Code serves a session held
+to its reach.
 
 `--tools` drops a name the pinned release does not serve without a word, and
-what a delegated agent reaches is the release's own decision, so a release that
-renames a tool or widens a child fails these probes instead of changing a
-persona's reach unseen. The `init` probe runs offline, with no credential; the
-delegation probe signs in.
+which skills `disableBundledSkills` leaves is the release's own decision, so a
+release that renames a tool or keeps another skill fails these probes instead of
+changing a session's reach unseen. They run offline, with no credential.
 """
 
 import json
@@ -18,20 +18,17 @@ import pytest
 
 from bro import mcp
 from bro.claude import native_tools
-from bro.claude.claude_argv import STREAM_JSON_ARGS, reach_arguments
+from bro.claude.claude_argv import NO_BUNDLED_SKILLS, STREAM_JSON_ARGS, reach_arguments
 from bro.claude.claude_config import _SESSION_SETTINGS_JSON
-from bro.claude.live_claude_test_helper import (
-  REQUIRES_CLAUDE_CREDENTIAL,
-  claude_token,
-)
 from bro.registry import create_bro, declared_specs
 
 _SESSION_TIMEOUT_SECONDS = 300
-# `init` reports the delegation spawner under its former name
-_REPORTED_NAMES = {'Agent': 'Task'}
+# the skills the pinned release keeps through `disableBundledSkills`, none of
+# them registered to run in a subagent
+_KEPT_SKILLS = {'design', 'doctor', 'plugin-authoring'}
 
 
-def _session(tmp_path: Path, *, token: str | None) -> tuple[Path, dict[str, str]]:
+def _session(tmp_path: Path) -> tuple[Path, dict[str, str]]:
   """a workspace carrying a project `.mcp.json`, and the environment of a session
   over the session's own settings."""
   workspace = tmp_path / 'workspace'
@@ -54,18 +51,17 @@ def _session(tmp_path: Path, *, token: str | None) -> tuple[Path, dict[str, str]
     # what the first-party API host turns on, which an offline session lacks
     ENABLE_TOOL_SEARCH='true',
   )
-  if token is not None:
-    env['CLAUDE_CODE_OAUTH_TOKEN'] = token
   return workspace, env
 
 
-def _init_event(claude: Path, reach: mcp.Reach, tmp_path: Path) -> dict[str, Any]:
-  workspace, env = _session(tmp_path, token=None)
+def _init_event(claude: Path, reach: mcp.Reach, tmp_path: Path, *arguments: str) -> dict[str, Any]:
+  workspace, env = _session(tmp_path)
   message = {'type': 'user', 'message': {'role': 'user', 'content': 'hi'}}
   completed = subprocess.run(
     [
       str(claude),
       *reach_arguments(reach),
+      *arguments,
       '--dangerously-skip-permissions',
       *STREAM_JSON_ARGS,
     ],
@@ -90,58 +86,14 @@ def test_init_holds_the_personas_mapped_natives_and_no_project_server(
   reach = create_bro(persona).reach()
   init = _init_event(claude, reach, tmp_path)
 
-  expected = {_REPORTED_NAMES.get(name, name) for name in native_tools.allowlist(reach)}
-  assert set(init['tools']) == expected
+  assert set(init['tools']) == set(native_tools.allowlist(reach))
   assert init['mcp_servers'] == []
 
 
-def _child_roster(config: Path) -> set[str]:
-  """the tools the session's delegated agents were given, as their transcripts
-  record them: the roster each prompt carried and the tools deferred behind
-  ToolSearch."""
-  transcripts = list((config / 'projects').glob('*/*/subagents/*.jsonl'))
-  assert len(transcripts) > 0, 'no delegated agent ran'
-  roster: set[str] = set()
-  for transcript in transcripts:
-    for line in transcript.read_text().splitlines():
-      attachment = json.loads(line).get('attachment', {})
-      roster.update(tool['name'] for tool in attachment.get('tools', ()))
-      if attachment.get('type') == 'deferred_tools_delta':
-        roster.update(attachment['addedNames'])
-  return roster
-
-
-@REQUIRES_CLAUDE_CREDENTIAL
-def test_a_delegated_agent_gets_no_native_the_allowlist_withholds(
+def test_bundled_skills_off_leave_only_the_skills_the_release_keeps(
   claude: Path, tmp_path: Path
 ) -> None:
-  reach = mcp.Reach(files=mcp.Files(write=False), delegation=mcp.Delegation())
-  workspace, env = _session(tmp_path, token=claude_token())
-  prompt = (
-    'Use the Agent tool exactly once, with subagent_type general-purpose, run_in_background '
-    'false, and the prompt "Reply with the single word done." Then reply with the single word '
-    'finished.'
-  )
-  subprocess.run(
-    [
-      str(claude),
-      '-p',
-      '--model',
-      'haiku',
-      *reach_arguments(reach),
-      '--dangerously-skip-permissions',
-      prompt,
-    ],
-    cwd=workspace,
-    env=env,
-    capture_output=True,
-    text=True,
-    timeout=_SESSION_TIMEOUT_SECONDS,
-    check=True,
-  )
+  arguments = ('--settings', json.dumps(NO_BUNDLED_SKILLS))
+  init = _init_event(claude, mcp.Reach(), tmp_path, *arguments)
 
-  allowlist = native_tools.allowlist(reach)
-  allowed = {*allowlist, *(_REPORTED_NAMES.get(name, name) for name in allowlist)}
-  roster = _child_roster(tmp_path / 'config')
-  assert 'Read' in roster, roster
-  assert roster <= allowed, roster - allowed
+  assert set(init['skills']) == _KEPT_SKILLS

@@ -480,6 +480,19 @@ class TestSessionRun:
       assert h.run_claude.call_count == 0
     assert f"{settings}: a PreToolUse hook matching 'Read'" in caplog.text
 
+  def test_a_forked_skill_refuses_a_session_served_nothing_behind_a_gate(
+    self, monkeypatch, tmp_path, caplog
+  ):
+    monkeypatch.chdir(tmp_path)
+    skill = tmp_path / '.claude' / 'skills' / 'probe' / 'SKILL.md'
+    skill.parent.mkdir(parents=True)
+    skill.write_text('---\ncontext: fork\n---\nbody\n')
+    with _Harness(tmp_path) as h:
+      assert ride_runner.run_session(_spec(bro='dev'), FACTS) == 1
+      assert h.start_server.call_count == 0
+      assert h.run_claude.call_count == 0
+    assert f'{skill}: a skill that runs in a subagent' in caplog.text
+
   def test_a_session_served_nothing_behind_a_gate_ignores_its_own_hooks(
     self, monkeypatch, tmp_path
   ):

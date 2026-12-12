@@ -21,10 +21,12 @@ READ = (GATED_READ, 'Glob', 'Grep')
 WRITE = ('Write', 'Edit', 'NotebookEdit')
 SHELL = (BASH, 'TaskStop')
 WEB = ('WebFetch', 'WebSearch')
-DELEGATION = ('Agent', 'Workflow', 'TaskStop')
-# Claude's own skill loader, and the search that reaches the MCP tools
-# connecting after an interactive session's first turn has started
-LOOP = ('Skill', 'ToolSearch')
+# Claude's own subagents, and its skill loader, which runs a forked skill in
+# one; served to no session
+SUBAGENT_STARTERS = ('Agent', 'Workflow', 'Skill')
+# the search that reaches the MCP tools connecting after an interactive
+# session's first turn has started
+LOOP = ('ToolSearch',)
 # the shell tools that run a command line, which run it in brash under a finite
 # command list
 COMMAND_TOOLS = (BASH, MONITOR)
@@ -43,14 +45,12 @@ def allowlist(reach: Reach) -> tuple[str, ...]:
     names.extend(SHELL)
   if reach.web is not None:
     names.extend(WEB)
-  if reach.delegation is not None:
-    names.extend(DELEGATION)
   names.extend(LOOP)
   return tuple(dict.fromkeys(names))
 
 
 def known_withheld(allowed: tuple[str, ...]) -> list[str]:
-  known = {*READ, *WRITE, *SHELL, *WEB, *DELEGATION, *LOOP, *COMMAND_TOOLS}
+  known = {*READ, *WRITE, *SHELL, *WEB, *SUBAGENT_STARTERS, *LOOP, *COMMAND_TOOLS}
   return sorted(known.difference(allowed))
 
 

@@ -17,7 +17,7 @@ A subpackage with a map of its own is pointed at, not described here.
   what a run renders, mounts, and counts: "Running a declaration" below.
 - `mcp.py` — declaration vocabulary for persona tool reach and toolset modules:
   surface facts and rendering, `MCPServerSpec`, `ToolLayer` and the keyed reach entries it carries, the harness-neutral `Reach` they fold to, and `Toolset`;
-  and the `files` / `brash` / `web` / `delegation` group constructors beside `mount` / `cli` / `source` / `man` / `revoke`.
+  and the `files` / `brash` / `web` group constructors beside `mount` / `cli` / `source` / `man` / `revoke`.
   Live tool and server objects stay in `llm/mcp.py` and are imported only when a declaration is built
 - `spells.py` — the spell store:
   the `SpellFile` value a `spells` declaration is made of, the selection of the spells a bro offers (conditions and `requires`),

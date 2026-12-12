@@ -55,12 +55,14 @@ def _session(tmp_path: Path) -> tuple[Path, SessionUsage]:
 
 
 class TestSessionUsage:
-  def test_sums_the_segment_and_its_subagents_per_model(self, tmp_path):
+  def test_sums_the_segment_per_model(self, tmp_path):
     projects, session = _session(tmp_path)
-    _append(projects / f'{SEGMENT}.jsonl', _assistant('m1', input=2, cache_read=5, output=7))
-    subagents = projects / SEGMENT / 'subagents'
-    _append(subagents / 'agent-a.jsonl', _assistant('m2', output=11))
-    _append(subagents / 'agent-b.jsonl', _assistant('m3', HAIKU, output=5))
+    _append(
+      projects / f'{SEGMENT}.jsonl',
+      _assistant('m1', input=2, cache_read=5, output=7),
+      _assistant('m2', output=11),
+      _assistant('m3', HAIKU, output=5),
+    )
     assert session.refresh() == Usage(
       agent='Claude Code 2.1.300',
       per_model={OPUS: C(input=2, cache_read=5, output=18), HAIKU: C(output=5)},
@@ -74,20 +76,33 @@ class TestSessionUsage:
     assert current is not None
     assert current.per_model == {OPUS: C(output=7)}
 
-  def test_response_blocks_interleaved_across_refreshes_bill_once_per_transcript(self, tmp_path):
+  def test_a_responses_records_split_across_refreshes_bill_once(self, tmp_path):
     projects, session = _session(tmp_path)
     segment = projects / f'{SEGMENT}.jsonl'
-    response = _assistant('main', output=7)
+    response = _assistant('m1', output=7)
+    _append(segment, response)
+    usage = session.refresh()
+    assert usage is not None and usage.per_model == {OPUS: C(output=7)}
+    _append(segment, response)
+    usage = session.refresh()
+    assert usage is not None and usage.per_model == {OPUS: C(output=7)}
+
+  def test_a_subagent_transcript_fails_the_count_naming_it(self, tmp_path):
+    projects, session = _session(tmp_path)
+    segment = projects / f'{SEGMENT}.jsonl'
+    _append(segment, _assistant('m1', output=7))
+    session.refresh()
     agent = projects / SEGMENT / 'subagents' / 'agent-a.jsonl'
-    subagent_response = _assistant('subagent', output=11)
-    _append(segment, response)
-    _append(agent, subagent_response)
-    usage = session.refresh()
-    assert usage is not None and usage.per_model == {OPUS: C(output=18)}
-    _append(segment, response)
-    _append(agent, subagent_response)
-    usage = session.refresh()
-    assert usage is not None and usage.per_model == {OPUS: C(output=18)}
+    _append(agent, _assistant('m2', output=11))
+    with pytest.raises(ValueError, match=f'{segment} started a subagent.*{agent}'):
+      session.refresh()
+
+  def test_a_jsonl_tool_result_beside_the_segment_is_no_subagent(self, tmp_path):
+    projects, session = _session(tmp_path)
+    _append(projects / f'{SEGMENT}.jsonl', _assistant('m1', output=7))
+    _append(projects / SEGMENT / 'tool-results' / 'data.jsonl', {'row': 1})
+    current = session.refresh()
+    assert current is not None and current.per_model == {OPUS: C(output=7)}
 
   def test_a_turn_claude_generated_itself_bills_nothing(self, tmp_path):
     projects, session = _session(tmp_path)

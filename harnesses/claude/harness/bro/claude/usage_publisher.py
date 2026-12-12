@@ -2,10 +2,11 @@
 
 The runner names the file to claude through `BRO_USAGE_FILE` (`bro.llm.usage`).
 The publisher follows the newest segment the session wrote since it started,
-plus the transcripts of the subagents that segment spawned, reading on every
-transcript write, and replaces the file whenever the totals grow. Claude writes
-one record per content block of a response, each repeating the response's
-usage, so a response is billed once by the transcript projector.
+reading on every transcript write, and replaces the file whenever the totals
+grow. Claude writes one record per content block of a response, each repeating
+the response's usage, so a response is billed once by the transcript projector.
+The count covers the segment alone, so a subagent transcript beside it fails the
+count rather than leaving the subagent's turns out unseen.
 A restored line, and a copy of one that `/branch` wrote keeping its uuid, holds
 another session's usage and is not counted.
 """
@@ -30,15 +31,12 @@ from bro.claude.transcripts import (
 )
 from bro.claude_trails.projector import CLAUDE_PROJECTOR
 from bro.llm.usage import (
-  Counts,
   Usage,
-  add,
   from_wire_counts,
   holding_publisher_lock,
   write_usage_failure,
   write_usage_file,
   write_usage_pending,
-  zero,
 )
 from bro.trails.model import Fold
 from bro.trails.projectors import empty_fold
@@ -48,10 +46,12 @@ _IDLE_READ_SECONDS = 3.0
 
 
 @dataclass
-class _TranscriptUsage:
+class _SegmentUsage:
+  path: Path
   offset: int = 0
   step: int = 0
   fold: Fold = field(default_factory=empty_fold)
+  version: Optional[str] = None
 
 
 class SessionUsage:
@@ -62,43 +62,43 @@ class SessionUsage:
     self._started_after = started_after
     self._restored = restored
     self._restored_uuids: Optional[frozenset[str]] = None
-    self._segment: Optional[Path] = None
-    self._transcripts: dict[Path, _TranscriptUsage] = {}
-    self._version: Optional[str] = None
+    self._segment: Optional[_SegmentUsage] = None
 
   def refresh(self) -> Optional[Usage]:
-    """the session's cumulative usage once what its transcripts grew by is read;
+    """the session's cumulative usage once what its segment grew by is read;
     None before the session has billed any. Raises `ValueError` where a
     transcript no longer holds the restored lines it was written with, whose
-    copies could then not be told."""
+    copies could then not be told, and where the segment's session started a
+    subagent."""
     if self._restored_uuids is None:
       self._restored_uuids = self._restored.uuids(self._projects_dir)
     restored_uuids = self._restored_uuids
-    segment = latest_jsonl(self._projects_dir)
-    if segment is None or segment.stat().st_mtime < self._started_after:
+    path = latest_jsonl(self._projects_dir)
+    if path is None or path.stat().st_mtime < self._started_after:
       return None
-    if segment != self._segment:
-      self._start_segment(segment)
-    for path in [segment, *subagent_transcripts(segment)]:
-      transcript = self._transcripts.setdefault(path, _TranscriptUsage())
-      lines, transcript.offset = read_lines_after(path, transcript.offset)
-      for line in lines:
-        record = parse_line(line)
-        if not self._is_restored(path, transcript.step, record, restored_uuids):
-          transcript.fold, _ = CLAUDE_PROJECTOR.fold(transcript.fold, transcript.step, line)
-          version = record.get('version') if record is not None else None
-          if isinstance(version, str):
-            self._version = version
-        transcript.step += 1
-    per_model: dict[str, Counts] = {}
-    for transcript in self._transcripts.values():
-      for model, raw in transcript.fold['usage'].items():
-        per_model[model] = add(per_model.get(model, zero()), from_wire_counts('messages', raw))
+    spawned = subagent_transcripts(path)
+    if len(spawned) > 0:
+      raise ValueError(f'{path} started a subagent, whose turns the count leaves out: {spawned[0]}')
+    if self._segment is None or self._segment.path != path:
+      self._segment = _SegmentUsage(path)
+    segment = self._segment
+    lines, segment.offset = read_lines_after(path, segment.offset)
+    for line in lines:
+      record = parse_line(line)
+      if not self._is_restored(path, segment.step, record, restored_uuids):
+        segment.fold, _ = CLAUDE_PROJECTOR.fold(segment.fold, segment.step, line)
+        version = record.get('version') if record is not None else None
+        if isinstance(version, str):
+          segment.version = version
+      segment.step += 1
+    per_model = {
+      model: from_wire_counts('messages', raw) for model, raw in segment.fold['usage'].items()
+    }
     if not per_model:
       return None
-    if self._version is None:
-      raise ValueError(f'{segment} bills usage but names no Claude Code version')
-    return Usage(agent=f'Claude Code {self._version}', per_model=per_model)
+    if segment.version is None:
+      raise ValueError(f'{path} bills usage but names no Claude Code version')
+    return Usage(agent=f'Claude Code {segment.version}', per_model=per_model)
 
   def _is_restored(
     self, path: Path, step: int, record: Optional[dict], restored_uuids: frozenset[str]
@@ -107,11 +107,6 @@ class SessionUsage:
       return True
     uuid = record_uuid(record)
     return uuid is not None and uuid in restored_uuids
-
-  def _start_segment(self, segment: Path) -> None:
-    self._segment = segment
-    self._transcripts.clear()
-    self._version = None
 
 
 @contextlib.contextmanager
