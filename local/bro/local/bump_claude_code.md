@@ -27,7 +27,7 @@ The harness reaches Claude Code through, each with the modules that hold it (`ha
 
 - the argv, print mode's stream-json, and the TUI it drives — `claude_argv.py`, `interrupt.py`
 - the session's settings, `.claude.json` seed, and environment — `claude_config.py`, `runner.py`, `claude_auth.py`
-- hook events and their input and output — `command_gate.py`, `read_gate.py`, `watch_waiter.py`, `session_end.py`, and where hooks load from, `competing_hooks.py`
+- hook events and their input and output — `command_gate.py`, `read_gate.py`, `watch_waiter.py`, `session_end.py`, and where hooks and forking skills load from, `refused_configuration.py`
 - native tool and agent names — `native_tools.py`
 - the transcript, its project-dir layout, and its records — `claude_config.py`, `transcripts.py`, `usage_publisher.py`, `recorder.py`, and the trail format in `harnesses/claude/trails/`
 - MCP config and calls — `mcp.py`; the statusLine — `statusline.py`; the plugin API — `claude_plugin.py` and `plugin/`; `setup-token` — `setup_token.py`

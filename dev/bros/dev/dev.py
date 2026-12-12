@@ -4,7 +4,7 @@ from bro.base.condition import when
 from bro.bro import feature
 from bro.datasources.references import extending, llm_providers, mu, permission_model
 from bro.dev import references
-from bro.mcp import ANY, brash, creds, delegation, files, man, mount, source, web
+from bro.mcp import ANY, brash, creds, files, man, mount, source, web
 from bro.workflow.commit_footer import provision_hooks
 from bros.bro import Bro
 
@@ -50,7 +50,6 @@ class Dev(Bro):
     files(),
     brash(ANY),
     web(),
-    delegation(),
     when(feature('brog'), mount(brog_mcp.toolset)),
     source(references.dev_style),
     source(references.rebase_conflicts),

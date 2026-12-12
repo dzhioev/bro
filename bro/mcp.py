@@ -315,16 +315,6 @@ class Web(ReachEntry):
 
 
 @dataclass(frozen=True)
-class Delegation(ReachEntry):
-  @property
-  def key(self) -> ReachKey:
-    return ReachKey('group', 'delegation')
-
-  def __str__(self) -> str:
-    return 'delegation'
-
-
-@dataclass(frozen=True)
 class Mount(ReachEntry):
   toolset: Toolset[Any]
   tool_names: tuple[str, ...]
@@ -463,16 +453,13 @@ class Reach:
   files: Optional[Files] = None
   brash: Optional[Brash] = None
   web: Optional[Web] = None
-  delegation: Optional[Delegation] = None
   server_specs: tuple[MCPServerSpec, ...] = ()
   sources: tuple[DataSource, ...] = ()
 
   @property
-  def groups(self) -> tuple[Files | Brash | Web | Delegation, ...]:
-    """the declared groups, in the order files, brash, web, delegation."""
-    return tuple(
-      group for group in (self.files, self.brash, self.web, self.delegation) if group is not None
-    )
+  def groups(self) -> tuple[Files | Brash | Web, ...]:
+    """the declared groups, in the order files, brash, web."""
+    return tuple(group for group in (self.files, self.brash, self.web) if group is not None)
 
 
 def files(*, write: bool = True) -> ToolLayer:
@@ -483,11 +470,6 @@ def files(*, write: bool = True) -> ToolLayer:
 def web() -> ToolLayer:
   """fetch and search web content."""
   return ToolLayer(entries=(Web(),))
-
-
-def delegation() -> ToolLayer:
-  """start work in the harness's own agents, outside the framework's summons."""
-  return ToolLayer(entries=(Delegation(),))
 
 
 def brash(*commands: BrashCommand) -> ToolLayer:

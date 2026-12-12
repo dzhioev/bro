@@ -634,7 +634,7 @@ For every candidate bro, produce a conceptual draft covering:
 - its name, one responsibility, triggering scenarios, and explicit non-goals;
 - its skills and spells, including which behavior belongs in durable instructions rather than ad hoc chat;
 - its system-prompt contribution and the project facts it must know;
-- its tool groups (`files`, `brash`, `web`, `delegation`), toolsets, data sources, and host commands;
+- its tool groups (`files`, `brash`, `web`), toolsets, data sources, and host commands;
 - its required and optional credentials, instance-isolation needs, and install hooks;
 - its harness and LLM recipe, expected cost/latency trade-offs, and any bros it may summon;
 - a concrete acceptance check.

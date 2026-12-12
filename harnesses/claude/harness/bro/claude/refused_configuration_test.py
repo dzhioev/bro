@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 
 from bro.claude.claude_config import _SESSION_SETTINGS_JSON
-from bro.claude.competing_hooks import find
 from bro.claude.native_tools import COMMAND_TOOLS, GATED_READ
+from bro.claude.refused_configuration import find
 
 
 def _hooks(matcher: str | None = 'Bash', event: str = 'PreToolUse') -> dict:
@@ -111,6 +111,41 @@ class TestComponents:
     _component(project / '.claude' / 'skills' / 'probe' / 'reference.md', _hooks())
     assert find(project, config, COMMAND_TOOLS) == []
 
+  @pytest.mark.parametrize('relative', ['probe/examples/nested', 'group/probe'])
+  def test_a_skill_below_the_skills_own_level_is_not_loaded(self, project, config, relative):
+    skills = project / '.claude' / 'skills'
+    _write(skills / 'probe' / 'SKILL.md', '---\ndescription: d\n---\n')
+    _component(skills / relative / 'SKILL.md', _hooks())
+    assert find(project, config, COMMAND_TOOLS) == []
+
+  @pytest.mark.parametrize(
+    ('link', 'target', 'component'),
+    [
+      ('skills/probe', 'skill', 'skill/SKILL.md'),
+      ('skills/probe/SKILL.md', 'skill/SKILL.md', 'skill/SKILL.md'),
+      ('commands/linked', 'commands', 'commands/probe.md'),
+      ('agents/linked', 'agents', 'agents/probe.md'),
+    ],
+  )
+  def test_a_component_claude_loads_through_a_symlink_is_found(
+    self, tmp_path, project, config, link, target, component
+  ):
+    elsewhere = tmp_path / 'elsewhere'
+    path = _component(elsewhere / component, _hooks())
+    linked = project / '.claude' / link
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    linked.symlink_to(elsewhere / target)
+    (finding,) = find(project, config, COMMAND_TOOLS)
+    found, carried = finding.split(': ', 1)
+    assert Path(found).resolve() == path.resolve()
+    assert carried == "a PreToolUse hook matching 'Bash'"
+
+  def test_a_symlink_back_to_a_walked_directory_ends_the_walk(self, project, config):
+    commands = project / '.claude' / 'commands'
+    path = _component(commands / 'probe.md', _hooks())
+    (commands / 'loop').symlink_to(commands)
+    assert find(project, config, COMMAND_TOOLS) == [f"{path}: a PreToolUse hook matching 'Bash'"]
+
   def test_a_value_claude_reads_as_a_quoted_string_parses(self, project, config):
     path = _component(
       project / '.claude' / 'skills' / 'probe' / 'SKILL.md',
@@ -164,6 +199,124 @@ class TestPlugins:
     root = _plugin(config, tmp_path / 'plugin')
     _write(root / 'hooks' / 'hooks.json', json.dumps({'hooks': _hooks()}))
     assert find(project, config, COMMAND_TOOLS) == []
+
+
+class TestForks:
+  @pytest.mark.parametrize(
+    ('relative', 'kind'),
+    [
+      ('project/.claude/skills/probe/SKILL.md', 'skill'),
+      ('project/.claude/commands/group/probe.md', 'command'),
+      ('.claude/skills/probe/SKILL.md', 'skill'),
+      ('project/package/.claude/commands/probe.md', 'command'),
+    ],
+  )
+  def test_a_component_claude_would_run_in_a_subagent_is_found(
+    self, project, config, relative, kind
+  ):
+    path = _write(project.parent / relative, '---\ndescription: d\ncontext: fork\n---\nbody\n')
+    assert find(project, config, ()) == [
+      f'{path}: a {kind} that runs in a subagent (context: fork)'
+    ]
+
+  def test_a_fork_is_found_beside_a_hook_on_a_gated_tool(self, project, config):
+    path = _component(
+      project / '.claude' / 'skills' / 'probe' / 'SKILL.md', _hooks(), 'context: fork'
+    )
+    assert find(project, config, COMMAND_TOOLS) == [
+      f"{path}: a PreToolUse hook matching 'Bash'",
+      f'{path}: a skill that runs in a subagent (context: fork)',
+    ]
+
+  def test_a_plugins_listed_skill_and_collection_are_read_as_claude_reads_them(
+    self, tmp_path, project, config
+  ):
+    root = _plugin(config, tmp_path / 'plugin')
+    manifest = {'name': 'probe', 'skills': ['./collection', './single']}
+    _write(root / '.claude-plugin' / 'plugin.json', json.dumps(manifest))
+    fork = '---\ncontext: fork\n---\n'
+    collected = _write(root / 'collection' / 'collected' / 'SKILL.md', fork)
+    single = _write(root / 'single' / 'SKILL.md', fork)
+    _write(root / 'single' / 'inner' / 'SKILL.md', fork)
+    _write(config / 'settings.json', json.dumps({'enabledPlugins': {'probe@market': True}}))
+    assert find(project, config, ()) == [
+      f'{collected}: a skill that runs in a subagent (context: fork)',
+      f'{single}: a skill that runs in a subagent (context: fork)',
+    ]
+
+  def test_an_enabled_plugins_forked_skill_is_found(self, tmp_path, project, config):
+    root = _plugin(config, tmp_path / 'plugin')
+    skill = _write(root / 'skills' / 'probe' / 'SKILL.md', '---\ncontext: fork\n---\n')
+    _write(config / 'settings.json', json.dumps({'enabledPlugins': {'probe@market': True}}))
+    assert find(project, config, ()) == [
+      f'{skill}: a skill that runs in a subagent (context: fork)'
+    ]
+
+  @pytest.mark.parametrize(
+    ('relative', 'fields'),
+    [
+      ('project/.claude/skills/probe/SKILL.md', 'context: inline'),
+      ('project/.claude/skills/probe/SKILL.md', 'background: true'),
+      ('project/.claude/agents/probe.md', 'context: fork'),
+    ],
+  )
+  def test_a_component_claude_runs_in_the_session_is_left_alone(
+    self, project, config, relative, fields
+  ):
+    _write(project.parent / relative, f'---\n{fields}\n---\nbody\n')
+    assert find(project, config, ()) == []
+
+  def test_without_gated_tools_a_command_hook_is_left_alone(self, project, config):
+    _write(project / '.claude' / 'settings.json', json.dumps({'hooks': _hooks('*')}))
+    _component(project / '.claude' / 'skills' / 'probe' / 'SKILL.md', _hooks('*'))
+    assert find(project, config, ()) == []
+
+  def test_without_gated_tools_a_skill_the_scan_cannot_read_is_found(self, project, config):
+    path = _write(project / '.claude' / 'skills' / 'probe' / 'SKILL.md', '---\n- a\nb: c\n---\n')
+    (finding,) = find(project, config, ())
+    assert finding.startswith(f'{path}: cannot be read')
+
+
+def _agent_hooks(event: str = 'Stop') -> dict:
+  return {event: [{'hooks': [{'type': 'agent', 'prompt': 'Verify the tests ran.'}]}]}
+
+
+class TestAgentHooks:
+  def test_an_agent_hook_in_project_settings_is_found_without_gated_tools(self, project, config):
+    path = _write(project / '.claude' / 'settings.json', json.dumps({'hooks': _agent_hooks()}))
+    assert find(project, config, ()) == [f'{path}: an agent hook on Stop']
+
+  @pytest.mark.parametrize(
+    'relative', ['skills/probe/SKILL.md', 'commands/probe.md', 'agents/probe.md']
+  )
+  def test_an_agent_hook_in_a_components_frontmatter_is_found(self, project, config, relative):
+    path = _component(project / '.claude' / relative, _agent_hooks('PostToolUse'))
+    assert find(project, config, ()) == [f'{path}: an agent hook on PostToolUse']
+
+  def test_an_enabled_plugins_agent_hook_is_found(self, tmp_path, project, config):
+    root = _plugin(config, tmp_path / 'plugin')
+    hooks_file = _write(root / 'hooks' / 'hooks.json', json.dumps({'hooks': _agent_hooks()}))
+    _write(config / 'settings.json', json.dumps({'enabledPlugins': {'probe@market': True}}))
+    assert find(project, config, ()) == [f'{hooks_file}: an agent hook on Stop']
+
+  def test_an_agent_hook_on_a_gated_tool_is_found_twice_over(self, project, config):
+    hooks = {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'agent', 'prompt': 'p'}]}]}
+    path = _write(project / '.claude' / 'settings.json', json.dumps({'hooks': hooks}))
+    assert find(project, config, COMMAND_TOOLS) == [
+      f"{path}: a PreToolUse hook matching 'Bash'",
+      f'{path}: an agent hook on PreToolUse',
+    ]
+
+  @pytest.mark.parametrize('kind', ['command', 'prompt', 'http'])
+  def test_a_hook_of_another_type_is_left_alone(self, project, config, kind):
+    hooks = {'Stop': [{'hooks': [{'type': kind}]}]}
+    _write(project / '.claude' / 'settings.json', json.dumps({'hooks': hooks}))
+    assert find(project, config, ()) == []
+
+  def test_a_malformed_hooks_block_is_unreadable_without_gated_tools(self, project, config):
+    path = _write(project / '.claude' / 'settings.json', json.dumps({'hooks': {'Stop': {}}}))
+    (finding,) = find(project, config, ())
+    assert finding.startswith(f'{path}: cannot be read')
 
 
 class TestUnreadable:

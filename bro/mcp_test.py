@@ -292,9 +292,9 @@ class TestReduction:
     assert first.merge(second) == first
 
   def test_a_revoke_beside_a_grant_is_refused(self):
-    [revoked] = mcp.revoke(mcp.delegation()).entries
-    assert revoked.merge(mcp.Delegation()) is None
-    assert mcp.Delegation().merge(revoked) is None
+    [revoked] = mcp.revoke(mcp.web()).entries
+    assert revoked.merge(mcp.Web()) is None
+    assert mcp.Web().merge(revoked) is None
 
   def test_two_toolsets_under_one_namespace_are_refused(self):
     first, second = _toolset('pack', 'read'), _toolset('pack', 'read')

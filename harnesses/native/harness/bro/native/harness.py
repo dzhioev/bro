@@ -246,7 +246,7 @@ class BroHarness(Harness):
     if reach.files is not None:
       tool_names = () if reach.files.write else dev_mcp.READ_ONLY
       server_specs = (dev_mcp.toolset.manifest(*tool_names),)
-    unserved = tuple(group.key.name for group in (reach.web, reach.delegation) if group is not None)
+    unserved = () if reach.web is None else (reach.web.key.name,)
     return Service(server_specs=server_specs, unserved=unserved)
 
   def own_tools(self, bro: 'BaseBro', live_run: 'LiveRun | None') -> tuple[llm_mcp.Tool, ...]:

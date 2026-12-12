@@ -18,9 +18,10 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   a session selects the Claude harness, mounting the bro's servers and data sources beside Claude Code's own tools under the session's hold.
   It contributes the `persona:` resolver through `bro.mcp.targets`, which reads that hold off `BRO_HOLD` and refuses to resolve outside a managed session.
 - `runner.py` — the Claude harness run under `ride/do_ride.py`:
-  pinned absolute binary selection per isolation, the brash policy of a finite command list and the refusal of competing hooks before it,
+  pinned absolute binary selection per isolation, the refusal of a Claude configuration the session cannot run under, the brash policy of a finite command list,
   resume-id lookup, the lifetime's restored lines, hold and kill wiring, session MCP server, recorder, usage publisher, readiness gate, the Bash tool's shell prefix, MCP backstops, and Claude process lifetime.
-- `competing_hooks.py` — where the pinned Claude Code loads a session's own `PreToolUse` hooks, and which of them could rewrite a gated tool's call after its gate.
+- `refused_configuration.py` — where the pinned Claude Code loads a session's own configuration, and what in it the session refuses to start under:
+  a `PreToolUse` hook that could rewrite a gated tool's call after its gate, a hook that runs an agent, and a skill or command that runs in a subagent.
 - `interrupt.py` — the two ways the runner runs Claude, and how each is ended so its last turn reaches the transcript.
   Print mode runs over stream-json as the harness's `bro.turn_end` port, settling each turn end and ended by SIGINT;
   a TUI runs on a runner-owned pty that proxies the session's terminal and is claude's controlling terminal, ended by the interrupt keypress.
@@ -32,7 +33,8 @@ The package `bro.claude` imports nothing from its `__init__.py`.
   — the argv builder, including solo print mode, settings, status line, MCP config under `--strict-mcp-config`, the append prompt, and the permission mode a hold and isolation select;
   the `--tools` allowlist, the command gate on a finite command list, and the read gate without files;
   and model/effort/fast delivery, prompt, and the resumed session.
-- `native_tools.py` — Claude Code's own tool names per reach group on the pinned release, the loop tools every session gets, the gated `Read` of a persona without files, and the command tools a finite command list gates;
+- `native_tools.py` — Claude Code's own tool names per reach group on the pinned release, the subagent starters no session gets, the loop tools every session gets,
+  the gated `Read` of a persona without files, and the command tools a finite command list gates;
   `native_tools_llm_test.py` holds them against that release (`reference.md`, "The claude argv").
 - `claude_auth.py` — the setup-token environment.
 - `reference.md` — the harness's reference, served as the `claude-harness` man page that `references.py` declares:
@@ -46,12 +48,12 @@ The package `bro.claude` imports nothing from its `__init__.py`.
 - `claude_config.py` — the config root a session names through `CLAUDE_CONFIG_DIR` and the `claude/` state dir under a workspace:
   settings, the project-dir encoding and transcript paths, subject reads, provisioning, and the container mount and env that carry it in.
 - `transcripts.py` — reading a session's transcript files as they grow:
-  the transcripts of the subagents a segment spawned, the complete lines a file holds past an offset, and a `watchfiles` watch that wakes a reader on every transcript write;
+  the transcripts of the subagents a segment started, the complete lines a file holds past an offset, and a `watchfiles` watch that wakes a reader on every transcript write;
   the record format a trail holds a line in, and the one test of a line that carries a `uuid` and of the `timestamp` it is ordered by, which every reader of a transcript shares.
 - `restoring.py` — a bounded trail history written as one transcript under a new session id, with a restored map entry per chain trail, and the histories the harness refuses to write so.
 - `restored_lines.py` — the transcript lines a lifetime takes as restored from trails, read once off the recording map (`reference.md`, "The session runner").
-- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment and that segment's subagents,
-  billing each response once through a separate projector fold per transcript, and leaving out restored lines and the copies of them.
+- `usage_publisher.py` — the runner thread keeping the session's usage file (`BRO_USAGE_FILE`) current from its newest segment,
+  billing each response once through the transcript projector's fold, leaving out restored lines and the copies of them, and failing where the segment's session started a subagent.
 - `mcp.py` — session-local HTTP MCP server lifetime and Claude MCP config.
 - `recorder.py` — Claude transcript recorder daemon lifetime;
   `trail_recorder.py` is the daemon itself and the `bro.claude.trail-recorder` console script;

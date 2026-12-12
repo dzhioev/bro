@@ -1,7 +1,7 @@
 # Claude harness
 
 `bro-claude` registers the `claude` harness.
-A Claude session runs Claude Code with the natives the selected bro's tool groups map to, Claude's own skills and base prompt, and the bro's persona, spells, and MCP namespaces.
+A Claude session runs Claude Code with the natives the selected bro's tool groups map to, Claude's own base prompt, and the bro's persona, spells, and MCP namespaces.
 The harness serves the `anthropic` provider through Claude Code.
 This page is the harness's side of a managed session;
 the runtime around it
@@ -60,8 +60,9 @@ the hook returns the trail resume's notice in place of the regular one, without 
 and does so again for a later lifetime while the lifetimes between kept no line in that history.
 
 The runner exports `claude/usage.json` in the session state dir as the session's usage file (`BRO_USAGE_FILE`, `bro.llm.usage`),
-which a runner thread keeps current from the session's newest transcript segment and the transcripts of the subagents it spawned,
+which a runner thread keeps current from the session's newest transcript segment,
 reading on every transcript write and billing each response once.
+A subagent transcript beside the segment, whose turns the count leaves out, makes the usage file report the session's usage unavailable, naming the transcript.
 It counts no restored line, nor a line of another transcript that carries a restored line's `uuid`:
 the copies `/branch` writes keep their originals' `uuid`, `message.id` and `message.usage`.
 Where a restored transcript no longer holds its restored lines, their copies cannot be told, and the usage file reports the session's usage unavailable, naming the transcript.
@@ -122,7 +123,7 @@ A turn that does not stop within a bound is interrupted after all.
 ## The claude argv
 
 The builder (`harnesses/claude/harness/bro/claude/claude_argv.py:build_claude_launch`) assembles the merged `--settings`
-(fastMode, the statusLine, the attribution opt-out, the hooks, kept on over a repository's `disableAllHooks`, and the permission settings below),
+(fastMode, the statusLine, the attribution opt-out, the hooks, kept on over a repository's `disableAllHooks`, Claude Code's bundled skills, turned off (below), and the permission settings below),
 a resume's `--resume <session id>`, prompt seeding, the `--model` / `--effort` / fastMode it reads off the session's anthropic recipe in `RIDE_RESOLVED_RECIPE`, `--model` always passed and `--effort` passed only when set,
 the ride-injected `--append-system-prompt` (see "The append prompt"), the `--permission-mode` below,
 the `--mcp-config` mounting the persona's namespaces from the session-local server below,
@@ -148,24 +149,34 @@ and the `<session id>/` folder beside the transcript, whose `tool-results/` hold
 The gate names both from its hook input, with the transcript's folder as the project, and admits only an absolute path that resolves, symlinks followed, inside one of them;
 it denies every other path, and blocks the call when it cannot read its input.
 Such a persona can read its own output whole but cannot use `Read` on workspace files.
-The repository's `CLAUDE.md`, or its `AGENTS.md` where it has none, and project skills still load as its instructions.
+The repository's `CLAUDE.md`, or its `AGENTS.md` where it has none, still loads as its instructions.
 `harnesses/claude/harness/bro/claude/read_gate_llm_test.py` holds both folders and the denials against the pinned release.
 No group serves `Monitor`: `bro::watch` follows a command's output on every harness.
 Under a finite command list a `PreToolUse` hook (`bro.claude.command_gate`) on each served native that runs a command line rewrites each call's command through `updatedInput` into one argv:
 the runtime's `brash` by path with the session's brash policy, `-c`, and the model's line untouched, quoted so that Claude's shell reads only single-quoted words.
 It keeps the call's other fields, decides no permission, so a `guided` session still prompts, and denies a call that carries no command, `Monitor`'s WebSocket form.
 The runner writes the policy from the bro's reach into the session's `claude/` state dir and names it to the session-local MCP server, whose `bro::watch` starts lines under it.
-Before it starts anything, the runner refuses to start a session whose own Claude configuration could take a call around either gate, naming each place (`bro.claude.competing_hooks`):
-a `PreToolUse` hook matching a tool the session is served behind a gate, as Claude's matcher reads it,
+A session is served no way to start a subagent of Claude's own:
+a subagent's turns land in a transcript of their own, which no trail records, so a session delegates through `bro::summon`.
+No group serves `Agent`, `Workflow`, or `Skill`, the loader that runs a forked skill in a subagent,
+and the settings turn off Claude Code's bundled skills and workflows (`disableBundledSkills`), which ship inside its binary, while its built-in commands stay typable.
+A skill the session's own configuration carries still runs where a message opens with its `/name`, and a hook runs on its event, so the runner refuses those that would start an agent.
+Before it starts anything, the runner refuses to start a session whose own Claude configuration carries what it cannot run under, naming each place (`bro.claude.refused_configuration`):
+a `PreToolUse` hook matching a tool the session is served behind a gate, as Claude's matcher reads it, which could take a call around the gate,
+or a hook of type `agent` on any event,
 in the working directory's project or local settings,
 in the frontmatter of a skill, command, or agent in the session's Claude folder or in a `.claude` folder at, above, or below the working directory,
 or in an installed plugin the settings enable;
+a skill or command in those places whose frontmatter sets `context: fork`;
 or a candidate it cannot read or parse.
+It reads a skill as the `SKILL.md` directly inside a skill's directory, or a plugin manifest's listed directory holding one, and commands and agents at any depth, following symlinks as Claude does.
+The check reads the configuration as the session starts, so a forking skill written during the session can still be typed;
+the session's usage count then fails ("The session runner").
 Managed settings stay outside the check (`bro/reference/extending.md`, "Brash command-list policy").
-`harnesses/claude/harness/bro/claude/command_gate_llm_test.py` holds the rewrite, those places, and the managed override against the pinned release.
-`delegation()` brings Claude's own agents, and a delegated agent gets at most the session's natives, since the allowlist withholds the rest from the whole session.
+`harnesses/claude/harness/bro/claude/command_gate_llm_test.py` holds the rewrite, those places, and the managed override against the pinned release,
+and `harnesses/claude/harness/bro/claude/refused_configuration_llm_test.py` holds the skills, commands, and agents the check reads to those the release loads.
 `--tools` drops a name the pinned release does not serve without a word,
-so `harnesses/claude/harness/bro/claude/native_tools_llm_test.py` holds each registered persona's mapped natives against the pinned release's `init` event and a delegated agent's tools against the allowlist;
+so `harnesses/claude/harness/bro/claude/native_tools_llm_test.py` holds each registered persona's mapped natives against the pinned release's `init` event, and the skills `disableBundledSkills` leaves;
 a Claude Code bump reruns it.
 
 The statusLine is ride's, not the operated project's.
@@ -202,7 +213,7 @@ the core `mcp-server` discovers the matching resolver without knowing the target
 — `BaseBro.assemble(harness=CLAUDE, ...)`, with the registered object injected by the Claude engine, yielding the bro's declared servers and data sources plus the `spell` and bro service servers;
 Claude serves the tool groups with its own natives, so the harness mounts no server of its own for them.
 `bro::cast` joins the service server when the bro has spells and `mu` resolves.
-Persona sessions rely on Claude's native third-party skill mechanism instead of mounting `bro::skill` or generated spell adapters.
+Persona sessions mount neither `bro::skill` nor generated spell adapters.
 The server reads the session's hold off `BRO_HOLD` and assembles the tools under it:
 the spell bodies render under that hold,
 and the assembly mounts the `raise` service tool when the session is unattended (`BRO_HOLD=unattended` + `RIDE_RUNNER_PID` in the server's inherited environment — `bro/reference/ride.md`, "Forwarded env vars"),
@@ -233,8 +244,7 @@ without relaxing harm refusals or procedure and platform gates.
 the top-level reference docs are Claude-Code-specific and reach no other harness.
 It includes the Spells contract when the bro has spells and guidance generated from the launch's native tool policy.
 The session fragments follow, ending with the hold fragment rendered from the session's `--hold` level (see `bro/prompts/AGENTS.md`, "Hold text").
-Claude's native third-party skill discovery stays on;
-bro spells are not copied into `.claude/skills/` and have no slash-command aliases.
+Bro spells are not copied into `.claude/skills/` and have no slash-command aliases.
 
 ## Claude state
 
@@ -248,7 +258,7 @@ the rows of every trail of the chain through its bound, root first, one record p
 and a recording map listing one restored trail per chain trail with the lines written from it.
 The restored lines keep what they say of the session that wrote them, its session id, working directory and Claude Code release among it,
 and Claude Code resumes the transcript as it reads it, on the branch of its last line where the recorded session rewound.
-What Claude Code kept beside the recorded transcript, its subagent transcripts, oversized tool results and file checkpoints, is in no trail and does not come back.
+What Claude Code kept beside the recorded transcript, its oversized tool results and file checkpoints, is in no trail and does not come back.
 The harness refuses a history it cannot write so:
 a trail of another record format than `claude` version 1,
 a record that is not one line holding a JSON object,

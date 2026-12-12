@@ -31,7 +31,7 @@ def test_a_line_carries_the_string_uuid_of_the_object_it_holds(line, uuid):
 
 
 class TestSubagentTranscripts:
-  def test_lists_the_transcripts_under_the_segments_companion_dir(self, tmp_path):
+  def test_lists_the_transcripts_in_the_segments_subagents_folder(self, tmp_path):
     segment = tmp_path / 'session.jsonl'
     segment.touch()
     subagents = tmp_path / 'session' / 'subagents'
@@ -40,6 +40,7 @@ class TestSubagentTranscripts:
     (subagents / 'agent-a.jsonl').touch()
     (tmp_path / 'session' / 'tool-results').mkdir()
     (tmp_path / 'session' / 'tool-results' / 'output.txt').touch()
+    (tmp_path / 'session' / 'tool-results' / 'data.jsonl').touch()
     (tmp_path / 'other.jsonl').touch()
     assert subagent_transcripts(segment) == [
       subagents / 'agent-a.jsonl',
@@ -82,10 +83,10 @@ def _write_until_woken(changes: Changes, transcript: Path) -> None:
 
 
 class TestWatching:
-  def test_a_subagent_transcript_write_wakes_the_reader(self, tmp_path):
+  def test_a_transcript_write_in_a_project_dir_wakes_the_reader(self, tmp_path):
     projects = tmp_path / 'projects'
     with watching(projects) as changes:
-      _write_until_woken(changes, projects / 'session' / 'subagents' / 'agent-a.jsonl')
+      _write_until_woken(changes, projects / 'project' / 'session.jsonl')
 
   def test_a_write_to_another_file_does_not(self, tmp_path):
     projects = tmp_path / 'projects'

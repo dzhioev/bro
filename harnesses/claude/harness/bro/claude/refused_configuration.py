@@ -1,8 +1,10 @@
-"""The parts of a session's own Claude configuration that could take a call around a tool's gate.
+"""The parts of a session's own Claude configuration a session refuses to start under.
 
 Claude applies the `updatedInput` of every `PreToolUse` hook a call matches, and
 the last rewrite wins, so another hook on a gated tool could rewrite a call
 after its gate.
+A skill or command whose frontmatter sets `context: fork`, and a hook of type
+`agent`, run a model of their own, outside the session's trail.
 `find` lists them wherever the pinned Claude Code loads them for a session:
 the project's settings and local settings in its working directory;
 the frontmatter of the skills, commands, and agents in the session's Claude
@@ -34,6 +36,8 @@ _FRONTMATTER = re.compile(r'---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)', re.D
 _PLAIN_FIELD = re.compile(r'([a-zA-Z_-]+):\s+(.+)')
 _QUOTED_VALUE = re.compile(r'[{}[\]*&#!|>%@`]|: ')
 _COMPONENT_KINDS = ('skills', 'commands', 'agents')
+# the component kinds that can run in a subagent, and what one of them is called
+_FORKING_KINDS = {'skills': 'skill', 'commands': 'command'}
 
 
 class _Unreadable(Exception):
@@ -56,21 +60,32 @@ def _matches(matcher: Any, tools: tuple[str, ...]) -> bool:
   return any(pattern.search(tool) is not None for tool in tools)
 
 
-def _gate_hooks(hooks: Any, tools: tuple[str, ...]) -> list[str]:
-  """each `PreToolUse` hook group of a `hooks` block that runs on one of `tools`."""
+def _hook_findings(hooks: Any, tools: tuple[str, ...]) -> list[str]:
+  """each `PreToolUse` hook group of a `hooks` block that runs on one of `tools`,
+  and each hook of the block that runs an agent."""
   if not isinstance(hooks, dict):
     raise _Unreadable('a hooks block that is not a mapping')
-  groups = hooks.get('PreToolUse', [])
-  if not isinstance(groups, list):
-    raise _Unreadable('PreToolUse hooks that are not a list')
   found = []
-  for group in groups:
-    if not isinstance(group, dict) or not isinstance(group.get('hooks'), list):
-      raise _Unreadable('a PreToolUse hook group without a list of hooks')
-    matcher = group.get('matcher')
-    if len(group['hooks']) > 0 and _matches(matcher, tools):
-      label = 'every tool' if matcher in (None, '', '*') else repr(matcher)
-      found.append(f'a PreToolUse hook matching {label}')
+  for event, groups in hooks.items():
+    if not isinstance(groups, list):
+      raise _Unreadable(f'{event} hooks that are not a list')
+    for group in groups:
+      if not isinstance(group, dict) or not isinstance(group.get('hooks'), list):
+        raise _Unreadable(f'a {event} hook group without a list of hooks')
+      if any(not isinstance(hook, dict) for hook in group['hooks']):
+        raise _Unreadable(f'a {event} hook that is not a mapping')
+      matcher = group.get('matcher')
+      if (
+        event == 'PreToolUse'
+        and len(tools) > 0
+        and len(group['hooks']) > 0
+        and _matches(matcher, tools)
+      ):
+        label = 'every tool' if matcher in (None, '', '*') else repr(matcher)
+        found.append(f'a PreToolUse hook matching {label}')
+      found.extend(
+        f'an agent hook on {event}' for hook in group['hooks'] if hook.get('type') == 'agent'
+      )
   return found
 
 
@@ -116,7 +131,7 @@ def _is_list(value: str) -> bool:
     return False
 
 
-def _frontmatter_findings(path: Path, tools: tuple[str, ...]) -> list[str]:
+def _frontmatter_findings(path: Path, kind: str, tools: tuple[str, ...]) -> list[str]:
   try:
     text = path.read_text()
   except (OSError, UnicodeDecodeError) as error:
@@ -131,20 +146,36 @@ def _frontmatter_findings(path: Path, tools: tuple[str, ...]) -> list[str]:
       fields = yaml.safe_load(_quote_plain_fields(frontmatter.group(1)))
     except yaml.YAMLError as error:
       raise _Unreadable(f'frontmatter that is not YAML: {error}') from error
-  if not isinstance(fields, dict) or fields.get('hooks') is None:
+  if not isinstance(fields, dict):
     return []
-  return _gate_hooks(fields['hooks'], tools)
+  findings = [] if fields.get('hooks') is None else _hook_findings(fields['hooks'], tools)
+  if kind in _FORKING_KINDS and fields.get('context') == 'fork':
+    findings.append(f'a {_FORKING_KINDS[kind]} that runs in a subagent (context: fork)')
+  return findings
 
 
 def _component_files(path: Path, kind: str) -> Iterator[Path]:
-  """the files Claude reads as `kind` components at `path`: each skill's
-  `SKILL.md`, and every markdown file of commands and agents."""
+  """the files Claude reads as `kind` components at `path`, following symlinks
+  as it does: the `SKILL.md` of each skill directory directly in it, and every
+  markdown file of commands and agents below it."""
   if path.is_file():
     yield path
     return
-  for root, _, names in os.walk(path):
+  if kind == 'skills':
+    for child in sorted(path.iterdir()):
+      if (child / 'SKILL.md').is_file():
+        yield child / 'SKILL.md'
+    return
+  walked: set[Path] = set()
+  for root, directories, names in os.walk(path, followlinks=True):
+    # a link back to a directory already walked would loop
+    if Path(root).resolve() in walked:
+      directories.clear()
+      continue
+    walked.add(Path(root).resolve())
+    directories.sort()
     for name in sorted(names):
-      if (name == 'SKILL.md') if kind == 'skills' else name.endswith('.md'):
+      if name.endswith('.md') and (Path(root) / name).is_file():
         yield Path(root) / name
 
 
@@ -182,16 +213,16 @@ def _installed_roots(path: Path, keys: list[str]) -> list[Path]:
 def _settings(path: Path, tools: tuple[str, ...]) -> tuple[list[str], dict[str, Any]]:
   """a project settings file's findings, and the plugins it enables or disables."""
   settings = _json_object(path)
-  return _gate_hooks(settings.get('hooks', {}), tools), _enabled_plugins(settings)
+  return _hook_findings(settings.get('hooks', {}), tools), _enabled_plugins(settings)
 
 
 def _hooks_file(path: Path, tools: tuple[str, ...]) -> list[str]:
-  return _gate_hooks(_json_object(path).get('hooks', {}), tools)
+  return _hook_findings(_json_object(path).get('hooks', {}), tools)
 
 
 class _Scan:
-  """the findings of one scan for hooks on `tools`, a candidate it cannot read
-  among them."""
+  """the findings of one scan for hooks on `tools` and for what runs a model of
+  its own, a candidate it cannot read among them."""
 
   def __init__(self, tools: tuple[str, ...]) -> None:
     self.tools = tools
@@ -209,9 +240,10 @@ class _Scan:
     self.found.extend(f'{path}: {finding}' for finding in findings)
 
   def components(self, path: Path, kind: str) -> None:
-    if path.exists():
-      for file in _component_files(path, kind):
-        self.report(file, self.read(file, partial(_frontmatter_findings, file, self.tools), []))
+    if not path.exists():
+      return
+    for file in _component_files(path, kind):
+      self.report(file, self.read(file, partial(_frontmatter_findings, file, kind, self.tools), []))
 
   def plugin(self, root: Path) -> None:
     manifest_path = root / '.claude-plugin' / 'plugin.json'
@@ -224,7 +256,7 @@ class _Scan:
     hooks_files = [root / 'hooks' / 'hooks.json']
     if isinstance(hooks, dict):
       self.report(
-        manifest_path, self.read(manifest_path, partial(_gate_hooks, hooks, self.tools), [])
+        manifest_path, self.read(manifest_path, partial(_hook_findings, hooks, self.tools), [])
       )
     else:
       hooks_files.extend(listed('hooks'))
@@ -232,14 +264,18 @@ class _Scan:
       if path.exists():
         self.report(path, self.read(path, partial(_hooks_file, path, self.tools), []))
     for kind in _COMPONENT_KINDS:
-      for path in (root / kind, *listed(kind)):
-        self.components(path, kind)
+      self.components(root / kind, kind)
+      for path in listed(kind):
+        # a listed directory holding a `SKILL.md` is one skill, not a collection
+        single = path / 'SKILL.md'
+        self.components(single if kind == 'skills' and single.is_file() else path, kind)
 
 
 def find(project: Path, config: Path, tools: tuple[str, ...]) -> list[str]:
   """each place the Claude configuration of a session working in `project`, with
   `config` as its Claude folder, carries a hook that could rewrite a call of one
-  of `tools` after its gate, as one line naming the file and what it carries."""
+  of `tools` after its gate, a hook that runs an agent, or a skill or command
+  that runs in a subagent, as one line naming the file and what it carries."""
   scan = _Scan(tools)
   user_settings = config / 'settings.json'
   enabled = scan.read(user_settings, partial(_settings, user_settings, tools), ([], {}))[1]

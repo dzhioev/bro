@@ -3,7 +3,7 @@
 Under a finite command list the gate rewrites each `Bash` call into a brash
 call. These probes hold that a line reaches brash untouched and only brash
 starts its programs, that brash's refusal reaches the model, that the places
-`competing_hooks` scans are places the pinned release loads `PreToolUse` hooks
+`refused_configuration` scans are places the pinned release loads `PreToolUse` hooks
 from, under each matcher form, and that a managed policy allowing only managed
 hooks turns the gate off.
 A release that changes any of them fails here instead of taking a session's
@@ -24,12 +24,12 @@ from bro import brash_policy, mcp
 from bro.base.spawn import console_script
 from bro.claude.claude_argv import STREAM_JSON_ARGS, gate_hooks, reach_arguments
 from bro.claude.claude_config import _SESSION_SETTINGS_JSON
-from bro.claude.competing_hooks import find
 from bro.claude.live_claude_test_helper import (
   REQUIRES_CLAUDE_CREDENTIAL,
   claude_token,
 )
 from bro.claude.native_tools import COMMAND_TOOLS
+from bro.claude.refused_configuration import find
 
 pytestmark = REQUIRES_CLAUDE_CREDENTIAL
 

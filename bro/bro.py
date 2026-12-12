@@ -931,7 +931,7 @@ def _fold_reach(declarations: list[tuple[str, list[mcp.ToolLayer]]]) -> mcp.Reac
   pages: list[FileSource] = []
   for key in order:
     entry = decided[key]
-    if isinstance(entry, mcp.Files | mcp.Brash | mcp.Web | mcp.Delegation):
+    if isinstance(entry, mcp.Files | mcp.Brash | mcp.Web):
       groups[key.name] = entry
     elif isinstance(entry, mcp.Mount | mcp.Cli | mcp.Server):
       server_specs.append(entry.spec)
@@ -950,7 +950,6 @@ def _fold_reach(declarations: list[tuple[str, list[mcp.ToolLayer]]]) -> mcp.Reac
     files=cast(Optional[mcp.Files], groups.get('files')),
     brash=cast(Optional[mcp.Brash], groups.get('brash')),
     web=cast(Optional[mcp.Web], groups.get('web')),
-    delegation=cast(Optional[mcp.Delegation], groups.get('delegation')),
     server_specs=tuple(server_specs),
     sources=tuple(manual(pages) if entry is None else entry for entry in sources),
   )

@@ -527,7 +527,7 @@ class TestReachFold:
   @pytest.mark.parametrize(
     'entries',
     [
-      pytest.param(lambda: [mcp.delegation(), mcp.revoke(mcp.delegation())], id='revoke-and-grant'),
+      pytest.param(lambda: [mcp.web(), mcp.revoke(mcp.web())], id='revoke-and-grant'),
       pytest.param(lambda: [mcp.cli('bro show'), mcp.cli('bro show', 'name')], id='two-clis'),
       pytest.param(
         lambda: [mcp.source(_StubSource()), mcp.source(_StubSource())], id='two-sources'
@@ -551,25 +551,25 @@ class TestReachFold:
     class Base(BaseBro):
       name = 'revoke-base'
       description = 'd'
-      tools: ClassVar = [mcp.delegation(), mcp.mount(_PACK), mcp.files()]
+      tools: ClassVar = [mcp.web(), mcp.mount(_PACK), mcp.files()]
 
       def __init__(self):
         super().__init__(system_prompt='')
 
     class Revoking(Base):
       name = 'revoking'
-      tools: ClassVar = [mcp.revoke(mcp.delegation(), mcp.mount(_PACK, 'read'))]
+      tools: ClassVar = [mcp.revoke(mcp.web(), mcp.mount(_PACK, 'read'))]
 
     class Regranting(Revoking):
       name = 'regranting'
-      tools: ClassVar = [mcp.delegation()]
+      tools: ClassVar = [mcp.web()]
 
     revoked = Revoking().reach()
-    assert revoked.delegation is None
+    assert revoked.web is None
     assert revoked.server_specs == ()
     assert revoked.files == mcp.Files()
     regranted = Regranting().reach()
-    assert regranted.delegation == mcp.Delegation()
+    assert regranted.web == mcp.Web()
     assert regranted.server_specs == ()
 
   def test_an_unmet_condition_leaves_the_base_entry_in_force(self):

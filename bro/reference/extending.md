@@ -77,16 +77,15 @@ Declare `name`, `description`, and `system_prompt` as class attributes, and the 
   - `files()` reaches the workspace's files, reading, searching, and modifying them, and `files(write=False)` only reads and searches them.
   - `brash('git log ...', 'gh pr view *')` declares the command list the persona may run through the harness shell, and `brash(ANY)` an unrestricted shell (below).
   - `web()` fetches and searches web content.
-  - `delegation()` starts work in the harness's own agents, outside the framework's summons and so outside their isolation, credential scoping, and recording.
   - `mount(project_tools.mcp.toolset)` adds a contributing package's full toolset ("Adding a toolset" below), and `mount(project_tools.mcp.toolset, 'search', 'update')` scopes the mount to specific tools, validated at declaration.
   - `cli('bro list')` serves one installed CLI command as a generated tool (below).
   - `source(YourSource())` mounts a read-only data connector, whose summary joins the composed prompt ("Adding a data source" below).
   - `man(conditions)` declares one reference page, a `FileSource` such as `bro.datasources.references.conditions`, into the bro's single `man` source under its name as the topic;
     every page the class hierarchy declares folds into it, from whichever module declares it.
   - `ToolLayer(server_specs=(spec,))` mounts a raw `MCPServerSpec`.
-  - `revoke(delegation())`, `revoke(mount(brog_mcp.toolset))`, or `revoke(cli('bro list'))` withholds what the wrapped entries declare, whatever their level or subset.
+  - `revoke(web())`, `revoke(mount(brog_mcp.toolset))`, or `revoke(cli('bro list'))` withholds what the wrapped entries declare, whatever their level or subset.
 
-  `files`, `brash`, `web`, and `delegation` are the tool groups.
+  `files`, `brash`, and `web` are the tool groups.
   They are harness-neutral:
   each harness serves a group with its own tools, and `bro show` marks a group a harness leaves unserved (`harnesses/native/harness/bro/native/reference.md`, "Tool groups", and `harnesses/claude/harness/bro/claude/reference.md`, "The claude argv").
   Without `files`, Claude still serves a `Read` held to the session's own output, and a session refuses to start where the repository's Claude configuration could take that `Read` around its gate, as a finite command list does for its shell (below).
@@ -208,7 +207,7 @@ A `cd` inside a line moves brash for the rest of that line only, so on Claude it
 What the session's Claude configuration runs is not checked:
 hooks from your, the repository's, or your organization's managed settings, plugins, and a skill's inline `!cmd` lines, which Claude runs without consulting any `PreToolUse` hook.
 So a model that can write files can get around its command list:
-it writes a skill whose `!cmd` runs what it likes, and the skill takes effect from the next session.
+it writes a skill whose `!cmd` runs what it likes, and the skill runs from the next session on, once a message opens with its `/name`.
 Claude's own guard against that is a permission prompt, which under every hold but `guided` ride skips in a boxed session and hands to auto mode's classifier in an unboxed one;
 probed, auto mode let a benign-looking skill write through.
 The command list catches a model that goes off-script, not one working to get around it.

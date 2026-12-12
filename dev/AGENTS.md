@@ -52,7 +52,7 @@ build the wheel with `uv build --package bro-dev`.
 - `bro/dev/spells/` — the spells more than one development persona offers, as `SpellFile` values in the `bro.dev.spells` package:
   audit, dependency bump (`bump`), commit, design, task, task creation (`open-task`), reflection (`reflect`), delivery (`run-pr`), PR resume (`resume-pr`), PR following (`follow-pr`), landing,
   and the review-and-plan (`plan`) and integration (`integrate`) phases a coordinator hands over
-- `bros/dev/` — generic developer with the `files`, unrestricted `brash`, `web`, and `delegation` tool groups, and those spells (the task ones gated on its `brog` feature).
+- `bros/dev/` — generic developer with the `files`, unrestricted `brash`, and `web` tool groups, and those spells (the task ones gated on its `brog` feature).
   Its optional `brog` feature mounts tracker tooling;
   its provisioning declaration installs the commit hooks
 - `bros/eyebro/` — code reviewer with the `review-diff` (revision/branch → findings list) and `review` (rounds to a head-bound verdict on `github`, `talk` or `local`) spells.

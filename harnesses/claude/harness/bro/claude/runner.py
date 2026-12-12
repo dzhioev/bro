@@ -20,11 +20,11 @@ from bro.claude import claude_plugin, claude_release, native_tools
 from bro.claude.claude_argv import build_claude_launch
 from bro.claude.claude_auth import apply_claude_auth
 from bro.claude.claude_config import claude_config_dir, claude_projects_dir, latest_jsonl
-from bro.claude.competing_hooks import find as find_competing_hooks
 from bro.claude.interrupt import Run, StreamedRun, run_interactive, run_streaming
 from bro.claude.mcp import start_session_mcp_server
 from bro.claude.provisioning import claude_code_version
 from bro.claude.recorder import start_session_recorder
+from bro.claude.refused_configuration import find as find_refused_configuration
 from bro.claude.restored_lines import RestoredLines
 from bro.claude.session_end_state import StoppedCallMark
 from bro.claude.shell_prefix import apply_shell_prefix
@@ -207,26 +207,28 @@ def _run_claude_summoned_interactive(
     return _run_claude(binary, argv, env, transcripts).code
 
 
-class _CompetingHooks(RuntimeError):
-  """a session's own Claude configuration could take a call around a tool's gate."""
+class _RefusedConfiguration(RuntimeError):
+  """a session's own Claude configuration carries what the session refuses to
+  start under."""
 
 
 def _session_brash_policy(bro: str, tree: Path) -> Optional[Path]:
   """write the session's brash policy where `bro`'s command list is finite, and
-  return it; None where the bro runs no line in brash. Raises `_CompetingHooks`
-  first where the session's own Claude configuration could take a call around
-  the gate of a tool the bro is served behind one."""
+  return it; None where the bro runs no line in brash. Raises
+  `_RefusedConfiguration` first where the session's own Claude configuration
+  could take a call around the gate of a tool the bro is served behind one, or
+  runs a skill or command in a subagent."""
   from bro.registry import create_bro
 
   reach = create_bro(bro).reach()
   gated = native_tools.gated(reach)
-  if len(gated) > 0:
-    competing = find_competing_hooks(tree, claude_config_dir(), gated)
-    if len(competing) > 0:
-      raise _CompetingHooks(
-        f"{bro} is served {', '.join(gated)} behind ride's gates, and this session's "
-        'Claude configuration could take a call around them:\n  ' + '\n  '.join(competing)
-      )
+  refused = find_refused_configuration(tree, claude_config_dir(), gated)
+  if len(refused) > 0:
+    served = f" ({bro} is served {', '.join(gated)} behind ride's gates)" if gated else ''
+    raise _RefusedConfiguration(
+      f"this session's Claude configuration carries what no bro session runs under{served}:\n  "
+      + '\n  '.join(refused)
+    )
   if not brash_policy.finite(reach):
     return None
   state = _claude_state_dir()
@@ -244,7 +246,7 @@ def run_session(spec: 'SessionRun', launch_facts: LaunchFacts) -> int:
     return 1
   try:
     policy = _session_brash_policy(spec.bro, tree)
-  except _CompetingHooks as error:
+  except _RefusedConfiguration as error:
     log.error('refusing to start: %s', error)
     return 1
 

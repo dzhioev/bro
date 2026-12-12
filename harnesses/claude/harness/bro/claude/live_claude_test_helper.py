@@ -78,7 +78,7 @@ def wait_until(condition: Callable[[], bool], what: str) -> None:
 
 
 def session_transcripts(projects: Path) -> list[Path]:
-  """the session transcripts under a Claude projects dir, leaving out subagents'."""
+  """the session transcripts under a Claude projects dir."""
   return sorted(projects.glob('*/*.jsonl'))
 
 
