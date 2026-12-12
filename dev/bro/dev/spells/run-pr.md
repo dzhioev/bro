@@ -10,7 +10,7 @@ Human approval is required by default; omitting it requires an explicit plan.
 Hands cleared gates to [[land]] or to the chosen lander, and stays until landing or a terminal result.
 
 parameters: {"base?": "base ref as remote/branch or refs/heads/branch; default origin/<default-branch>; bare names only without remotes", "channel?": {"description": "review conversation and code delivery channel", "choices": ["github", "talk", "local"], "default": "github"}, "reviewer?": "summon, coordinator or others; default summon where an eyebro is granted, otherwise others", "approver?": "human (default) or summoner", "lander?": "self (default), summon, coordinator or others", "landing?": {"description": "landing method", "choices": ["merge", "push"], "default": "merge"}, "gates?": "replacement subset of verdict, checks, tests, approval; an empty list selects none", "placement?": "boxed (default), unboxed or join, for summoned reviewer and lander", "trust?": "GitHub logins explicitly trusted for feedback and approvals"}
-version: 10.0.1
+version: 10.1.0
 ---
 
 # run-pr
@@ -145,7 +145,8 @@ Keep a trust file **outside the tree**, initially holding `trust` logins, one pe
 Only named accounts, engaged reviewers and repository owners or accounts with write access are trusted; never read unfiltered feedback to fill a gap.
 
 - `reviewer=summon`: {{iff #may_summon contains eyebro}}use `bro::summon` targeting the eyebro your banner grants, with timeout `14400`, the plan's placement, and talk `worker.say` and `worker.question`.
-  Its self-contained prompt casts `[[review <pr-url> on github]]` and carries the Delivery line, selected gates, named trust, base URL, current full head, and any predecessor evidence.
+  Its self-contained prompt casts `[[review <pr-url> on github for task <task ref>]]`, leaving out `for task <task ref>` where there is no task.
+  It carries the Delivery line, selected gates, named trust, base URL, current full head, and any predecessor evidence.
   Keep its quest id; its **answer**, not its GitHub approval, is the verdict.
   When it asks `reviewing <pr> as <login>`, append that login to your trust file before acknowledging with `bro::quest_reply` and the question id.
   The watch rereads the file and releases held events.{{else}}refuse unless a reviewer target is granted; `reviewer=others` is the explicit GitHub alternative.{{end}}
@@ -162,7 +163,8 @@ That blocks this plan; never fall back to human review or a different channel si
 
 The reviewer must be `summon`.
 {{iff #may_summon contains eyebro}}Use `bro::summon` targeting the eyebro your banner grants, timeout `14400`, the plan's placement, talk `worker.say` and `worker.question`.
-Its prompt casts `[[review <base commit>..<head> on talk]]` and supplies the full head and base SHAs, base ref and **remote URL**, review branch, Delivery line, gates and predecessor evidence.
+Its prompt casts `[[review <base commit>..<head> on talk for task <task ref>]]`, leaving out `for task <task ref>` where there is no task.
+It supplies the full head and base SHAs, base ref and **remote URL**, review branch, Delivery line, gates and predecessor evidence.
 Keep the quest id; questions carry rounds and its answer is the verdict.{{else}}Refuse until an eyebro target is granted; do not silently use github or others.{{end}}
 
 Deliver each changed head by pushing the **review branch on the base remote**; append fixes with a normal push, and use `--force-with-lease` only after a fold or rebase rewrites that branch.
@@ -174,7 +176,8 @@ An unchanged head is delivered by naming it alone, with no push.
 
 The reviewer must be `summon`; neither side uses a remote or credential **for review delivery**.
 {{iff #may_summon contains eyebro}}Use `bro::summon` targeting the eyebro your banner grants, timeout `14400`, the plan's placement, talk `worker.say` and `worker.question`.
-Its prompt casts `[[review <base commit>..<head> locally]]` and carries the full SHAs, base ref, Delivery line, gates and predecessor evidence.
+Its prompt casts `[[review <base commit>..<head> locally for task <task ref>]]`, leaving out `for task <task ref>` where there is no task.
+It carries the full SHAs, base ref, Delivery line, gates and predecessor evidence.
 Keep the quest id; questions carry rounds and its answer is the verdict.{{else}}Refuse until an eyebro target is granted; do not silently use github or others.{{end}}
 
 - Started reviewer (`boxed` or `unboxed`): round 1 is based on your current HEAD, including local-only commits.

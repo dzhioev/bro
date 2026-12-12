@@ -8,15 +8,16 @@ GitHub carries findings and replies on the pull request; talk carries them over 
 Reconciles a predecessor's review, judges appended fixes, and reconfirms the landing fold only once its checks pass and it merges cleanly.
 For a standalone findings report rather than a conversation, use [[review diff]].
 
-parameters: {"channel": {"description": "review conversation and code delivery channel", "choices": ["github", "talk", "local"]}, "change": "pull request URL or number on github; otherwise <base commit>..<head>, the base ref, plus its remote URL and the review branch on talk; for a successor also the approved head and earlier verdict, or the predecessor's conversation"}
-version: 1.2.0
+parameters: {"channel": {"description": "review conversation and code delivery channel", "choices": ["github", "talk", "local"]}, "change": "pull request URL or number on github; otherwise <base commit>..<head>, the base ref, plus its remote URL and the review branch on talk; for a successor also the approved head and earlier verdict, or the predecessor's conversation", "task?": "ref of the task the change serves, in any form the task tracker accepts"}
+version: 1.3.0
 ---
 
 # review
 
 Review the named head, not a moving branch.
 The delivery plan you are handed, its gates and your verdict follow the delivery reference: read it before the first round (`man-source::read`, topic `delivery`).
-Use [[review diff]] for its grounding in the repository's standards, judging method, narrow read-only checks and findings format.
+Use [[review diff]] for its reading of the change's task, its grounding in the repository's standards, judging method, narrow read-only checks and findings format.
+Its casts below end `for task <task>` only where `task` was given.
 Read the log as well as the diff: the split and messages are part of the review, but token-accounting footer lines are not.
 Never run the repository's whole gate, edit the author's code, commit or push.
 Keep ordinary scratch files outside the repository.
@@ -94,7 +95,7 @@ the seams and cross-stage invariants, the design changelog and its claimed cover
 
 1. Obtain the current code with `gh pr checkout <n> --force`, including after a rewritten branch.
    Confirm `git rev-parse HEAD` equals the head you are judging.
-   Fetch the PR base and record its actual commit SHA; judge `<base sha>...<head sha>` through [[review diff]].
+   Fetch the PR base and record its actual commit SHA; judge the change through [[review diff <base sha>...<head sha> for task <task>]].
    The branch is the author's: never commit, push or resolve its conflicts.
 2. Combine the pass's findings with adopted open threads into one numbered slate.
    Name the round and full head SHA; later rounds retain this head for the delta.
@@ -240,7 +241,7 @@ If the fetch succeeds but returns another head, ask the author to deliver the na
 {{eliff #channel = local}}
 ### Local delivery, without a remote
 
-Do not fetch a remote or use a credential, even if one happens to be available.
+Do not fetch a remote or use a credential for delivery, even if one happens to be available; reading the task through `brog::` is not delivery.
 Recognise a joined session by the banner's `party: joined` line.
 
 - **Started reviewer, round 1:** the summon's base is already the workspace's `HEAD`, including local-only commits.
@@ -272,8 +273,8 @@ Your next round question returns the turn to the author.
 
 For each round:
 
-1. Verify the delivered head as above, then judge it with [[review diff]].
-   First round: the base-to-head change; later rounds: the diff from the last delivered head, or the range-diff after a rewrite, plus every open finding.
+1. Verify the delivered head as above, then judge it with [[review diff <range> for task <task>]].
+   `<range>` is the base-to-head change in the first round; in later rounds, the diff from the last delivered head, or the range-diff after a rewrite, plus every open finding.
    Review the code, commit split and messages, never footer lines.
 2. Send **one question naming the round and head**:
    `Round <n> on <head>: <numbered findings and outstanding questions>. Reply as one batch with each answer, the new head, how to obtain it, and its checks as far as they have run.`

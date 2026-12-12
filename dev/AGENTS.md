@@ -59,7 +59,8 @@ build the wheel with `uv build --package bro-dev`.
   It derives from `Bro`, not `Dev`, so the author-side spells stay out of its roster.
   Its optional `github` feature is the pull-request conversation's identity:
   `review` uses it on `github` and otherwise names what is missing and how to supply it.
-  The `local` channel and standalone `review-diff` need no credential
+  The `local` channel and standalone `review-diff` need no credential.
+  Its optional `brog` feature mounts brog's read-only layer, through which `review-diff` reads the task a change serves
 - `bros/lead/` — coordinator persona and `orchestrate` spell
 - `bros/terminal/` — standalone container developer, directly derived from `BaseBro`
 

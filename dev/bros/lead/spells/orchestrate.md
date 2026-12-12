@@ -14,7 +14,7 @@ It never designs or implements itself.
 For work that fits one session this is overkill — summon a single bro on the task ([[ask]]) and let it run [[fix]] itself.
 
 parameters: {"task?": "ref of an existing root task to resume", "new?": "seed text for a new piece of work"}
-version: 2.23.1
+version: 2.24.0
 ---
 
 # orchestrate
@@ -290,8 +290,8 @@ You arrange review and landing, never judge code or land yourself.{{when #may_su
 
 **Reviewer coordinator.** For `reviewer=coordinator`:
 
-1. On `review requested: <pr> at <head>`, summon your granted reviewer with `[[review <pr> on github]]`, timeout `14400` and talk `worker.question`.
-   Supply stage/root task URLs, full head, base ref/URL, Delivery line, gates and trusted accounts;
+1. On `review requested: <pr> at <head>`, summon your granted reviewer with `[[review <pr> on github for task <stage task ref>]]`, timeout `14400` and talk `worker.question`.
+   Supply the root task's URL, full head, base ref/URL, Delivery line, gates and trusted accounts;
    retain both quests and the author's question id.
 2. When the reviewer asks `reviewing <pr> as <login>`, reply to the author's pending question with that login so it registers the engaged reviewer in its trust file, then acknowledge the reviewer's question.
    Rounds travel on GitHub;

@@ -1,12 +1,15 @@
 from datetime import UTC, datetime
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
 from pydantic import ValidationError
 
 from bro.base import credentials
-from bro.brog.mcp import toolset
-from bro.brog.model import Comment, Project, Task, TaskPage
+from bro.brog.mcp import read_only, toolset
+from bro.brog.model import Comment, Project, Status, Task, TaskPage
+from bro.brog.system import System
+from bro.mcp import Mount
 
 # tools are built once against a shared mock System (schema derivation is not
 # free); the autouse fixture resets the mock between tests.
@@ -38,6 +41,61 @@ def _task(**overrides) -> Task:
   return Task(**fields)
 
 
+class _WriteRecordingSystem(System):
+  """a tracker answering every read with an empty task and recording every write"""
+
+  def __init__(self):
+    self.writes: list[str] = []
+
+  def get_task(self, task_id: str) -> Task:
+    return _task()
+
+  def get_task_description(self, task_id: str) -> str:
+    return ''
+
+  def get_task_comments(self, task_id: str) -> list[Comment]:
+    return []
+
+  def list_tasks(
+    self,
+    *,
+    status: Optional[Status] = None,
+    project: Optional[str] = None,
+    tag: Optional[str] = None,
+    limit: int = 20,
+    cursor: Optional[str] = None,
+  ) -> TaskPage:
+    return TaskPage(items=[], next_cursor=None)
+
+  def create_task(
+    self, *, name: str, body: Optional[str] = None, tags: Optional[list[str]] = None
+  ) -> Task:
+    self.writes.append('create_task')
+    return _task()
+
+  def update_task(
+    self,
+    task_id: str,
+    *,
+    name: Optional[str] = None,
+    status: Optional[Status] = None,
+    tags: Optional[list[str]] = None,
+  ) -> None:
+    self.writes.append('update_task')
+
+  def add_comment(self, task_id: str, topic: str, body: str) -> None:
+    self.writes.append('add_comment')
+
+  def append_description(self, task_id: str, markdown: str) -> None:
+    self.writes.append('append_description')
+
+  def edit_description(
+    self, task_id: str, old_string: str, new_string: str, replace_all: bool = False
+  ) -> int:
+    self.writes.append('edit_description')
+    return 1
+
+
 class TestRoster:
   def test_static_secrets(self):
     assert toolset.manifest().needed_secrets == toolset.secrets
@@ -54,6 +112,21 @@ class TestRoster:
     server = toolset.build()
     assert server.namespace == toolset.namespace
     assert server.needed_secrets == toolset.secrets
+
+
+class TestReadOnly:
+  @pytest.mark.asyncio
+  async def test_mounts_exactly_the_tools_that_never_write(self):
+    system = _WriteRecordingSystem()
+    readers = set()
+    for served in toolset.tools(system):
+      writes = len(system.writes)
+      await served.call(dict.fromkeys(served.parameters.get('required', []), 'tid'))
+      if len(system.writes) == writes:
+        readers.add(served.name)
+    [mount] = read_only.reach_entries
+    assert isinstance(mount, Mount)
+    assert set(mount.tool_names) == readers
 
 
 class TestCreateTask:
