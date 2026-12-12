@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -12,7 +12,14 @@ from typing import Any, cast
 from bro.authority.authority import Authority
 from bro.authority.patterns import Descriptor
 from bro.authority.rules import Declaration, Rules
-from bro.authority.syntax import Layer, Syntax, parse_layer
+from bro.authority.syntax import (
+  Layer,
+  ParsedEntry,
+  Syntax,
+  UnregisteredName,
+  ValueExpression,
+  parse_layer,
+)
 from bro.base import credentials, host_config, log
 from bro.bro import BaseBro
 from bro.harness import Harness
@@ -29,11 +36,24 @@ def _object(value: object, where: str, allowed: set[str] | None = None) -> dict[
   return value
 
 
+def _names_instance(entry: ParsedEntry) -> bool:
+  options = [entry.permission.option]
+  options.extend(
+    condition.option
+    for pattern in (*(entry.use or ()), *(entry.give or ()))
+    for condition in pattern.conditions
+  )
+  return any(option is not None and option.startswith('cred.') for option in options)
+
+
 @dataclass(frozen=True)
 class Policy:
+  """One configuration layer: `shared` marks a layer every installation reads, `bro` a bro entry's bro."""
+
   config: host_config.ConfigLayer = host_config.ConfigLayer()
   source: str = ''
-  foreign: bool = False
+  shared: bool = False
+  bro: str | None = None
   home_settings: bool = False
 
   layer: Layer = field(init=False)
@@ -49,44 +69,42 @@ class Policy:
 
 
 @dataclass(frozen=True)
-class HomePolicy:
+class SectionPolicy:
   policy: Policy
   bros: Mapping[str, Policy]
 
   def __post_init__(self) -> None:
     object.__setattr__(self, 'bros', MappingProxyType(dict(self.bros)))
 
+  @classmethod
+  def of(cls, section: host_config.Section, source: str, *, shared: bool) -> SectionPolicy:
+    return cls(
+      Policy(section.layer, source, shared=shared),
+      {
+        bro: Policy(config, f'{source}.bros.{bro}', shared=shared, bro=bro)
+        for bro, config in section.bros.items()
+      },
+    )
+
 
 @dataclass(frozen=True)
 class Configuration:
-  defaults: Policy
-  homes: Mapping[str, HomePolicy]
+  defaults: SectionPolicy
+  home: SectionPolicy
   operator: Layer
   user: tuple[Policy, ...] = ()
 
-  def __post_init__(self) -> None:
-    object.__setattr__(self, 'homes', MappingProxyType(dict(self.homes)))
-
   @classmethod
   def parse(
-    cls, value: object, *, home: str | None = None, bro_homes: Mapping[str, str] | None = None
+    cls, value: object, *, home: str | None = None, bros: Collection[str] | None = None
   ) -> Configuration:
+    """Read `value` for an installation of `home` registering `bros`, by default this one's."""
     home = installation_home() if home is None else home
-    if bro_homes is None:
+    if bros is None:
       from bro import registry
 
-      bro_homes = {bro: registry.home(bro) or home for bro in registry.known_names()}
-    parsed = host_config.parse(value, home=home, bro_homes=bro_homes)
-    homes = {
-      name: HomePolicy(
-        Policy(entry.layer, f'homes.{name}'),
-        {
-          bro: Policy(config, f'homes.{name}.bros.{bro}', foreign=name != home)
-          for bro, config in entry.bros.items()
-        },
-      )
-      for name, entry in parsed.homes.items()
-    }
+      bros = registry.known_names()
+    parsed = host_config.parse(value, home=home, bros=bros)
     user = [
       Policy(
         host_config.ConfigLayer(
@@ -104,7 +122,12 @@ class Configuration:
       )
       for command, picks in parsed.user.tools.items()
     )
-    return cls(Policy(parsed.defaults, 'defaults'), homes, parsed.operator, tuple(user))
+    return cls(
+      SectionPolicy.of(parsed.defaults, 'defaults', shared=True),
+      SectionPolicy.of(parsed.home, f'homes.{home}', shared=False),
+      parsed.operator,
+      tuple(user),
+    )
 
 
 @dataclass(frozen=True)
@@ -121,7 +144,6 @@ class Installation:
   credential_kinds: frozenset[str]
   provider_needs: Mapping[str, frozenset[str]]
   declarations: Mapping[str, Declaration]
-  bro_homes: Mapping[str, str] = field(default_factory=dict)
   unavailable_harnesses: Mapping[str, str] = field(default_factory=dict)
   unavailable_bros: Mapping[str, str] = field(default_factory=dict)
   unavailable_providers: Mapping[str, str] = field(default_factory=dict)
@@ -129,7 +151,6 @@ class Installation:
   def __post_init__(self) -> None:
     for name in (
       'bros',
-      'bro_homes',
       'harnesses',
       'provider_needs',
       'declarations',
@@ -179,11 +200,14 @@ class Installation:
       kinds,
       provider_needs,
       {name: worker.authority_declaration(kinds) for name, worker in installed_types().items()},
-      {name: registry.home(name) or installation_home() for name in registry.known_names()},
       unavailable_harnesses,
       unavailable_bros,
       unavailable_providers,
     )
+
+  @property
+  def registered_bros(self) -> frozenset[str]:
+    return frozenset(self.bros) | frozenset(self.unavailable_bros)
 
   def check_harness(self, name: str) -> None:
     if name in self.unavailable_harnesses:
@@ -262,7 +286,7 @@ class Reading:
       if (host or Path(host_config.HOST_CONFIG_FILE)).is_file()
       else {},
       home=home,
-      bro_homes=installed.bro_homes,
+      bros=installed.registered_bros,
     )
     directory = store or Path(credentials.STORE_DIR)
     index = Path(directory) / credentials.STORE_FILE
@@ -283,8 +307,11 @@ class Reading:
     return Rules(self.installation.declarations)
 
   def general_layers(self) -> tuple[Policy, ...]:
-    home = self.configuration.homes.get(self.home)
-    return (self.home_policy, self.configuration.defaults, *((home.policy,) if home else ()))
+    return (
+      self.home_policy,
+      self.configuration.defaults.policy,
+      self.configuration.home.policy,
+    )
 
   @property
   def default_bro(self) -> str:
@@ -299,13 +326,11 @@ class Reading:
     return (*self.general_layers(), *self.bro_layers(target))
 
   def bro_layers(self, target: str) -> tuple[Policy, ...]:
-    result = []
-    foreign = self.installation.bro_homes.get(target, self.home)
-    for home in (foreign, self.home) if foreign != self.home else (self.home,):
-      section = self.configuration.homes.get(home)
-      if section is not None and target in section.bros:
-        result.append(section.bros[target])
-    return tuple(result)
+    return tuple(
+      section.bros[target]
+      for section in (self.configuration.defaults, self.configuration.home)
+      if target in section.bros
+    )
 
   def winning(self, target: str, key: str) -> tuple[object, Policy] | None:
     for policy in reversed(self.layers(target)):
@@ -329,14 +354,7 @@ class Reading:
       raise ValueError(
         f'no harness for {target}: pass --harness, or set {names} in a layer of ~/.bro.json or in the home settings'
       )
-    name = cast(str, winner[0])
-    try:
-      self.installation.check_harness(name)
-      if name not in self.installation.harnesses:
-        raise ValueError(f'harness {name!r} is not installed')
-    except ValueError as error:
-      raise self.failure(winner[1], key.replace('_', '-'), error, target) from error
-    return name
+    return cast(str, winner[0])
 
   def root_allowance(self, target: str) -> SummonAllowance:
     from bro.base.configs import DEFAULT_SUMMON_DEPTH
@@ -370,95 +388,114 @@ class Reading:
         )
     return allowance
 
-  def configured_picks(self, target: str) -> dict[str, str]:
-    result = dict(self.store_defaults)
-    for policy in self.layers(target):
-      result.update(policy.picks)
-    return result
-
   def picks(self, target: str) -> dict[str, str]:
     result = dict(self.store_defaults)
-    sources = {}
     for policy in self.layers(target):
       result.update(policy.picks)
-      sources.update(dict.fromkeys(policy.picks, policy))
-    for kind, policy in sources.items():
-      if kind not in self.installation.credential_kinds:
-        raise self.failure(policy, 'creds', ValueError(f'unknown credential kind {kind!r}'), target)
     return result
 
-  def failure(self, policy: Policy, key: str, error: Exception, target: str = '') -> ValueError:
+  def failure(
+    self, policy: Policy, key: str, error: Exception, *, alike: bool = False
+  ) -> ValueError:
+    """The refusal of `policy`'s `key`; `alike` marks a failure every installation finds alike."""
     message = f'~/.bro.json: {policy.source}.{key}: {error}'
-    if policy.foreign:
-      message += f'; install the plug-in that provides it, or override the value in homes.{self.home}.bros.{target}'
+    if policy.shared and not alike:
+      reach, home_layer = (
+        ('in every installation', 'homes.<home>')
+        if policy.bro is None
+        else (f'wherever {policy.bro} is installed', f'homes.<home>.bros.{policy.bro}')
+      )
+      message += (
+        f'; {policy.source} applies {reach}, '
+        f'so a value only some installations support belongs in their {home_layer}'
+      )
     return ValueError(message)
 
-  def resolve(self, policy: Policy, target: str = ''):
-    try:
-      if policy.home_settings:
-        for entry in (*policy.layer.grant, *policy.layer.revoke, *policy.layer.limit):
-          options = [entry.permission.option]
-          options.extend(
-            condition.option
-            for pattern in (*(entry.use or ()), *(entry.give or ()))
-            for condition in pattern.conditions
-          )
-          if any(option is not None and option.startswith('cred.') for option in options):
-            raise ValueError('home settings cannot name credential instances')
+  def resolve(self, policy: Policy):
+    return self.bind_policy(policy, policy.layer)
 
-      return self.bind_policy(policy, policy.layer, target)
-    except ValueError as error:
-      raise self.failure(policy, 'authority', error, target) from error
-
-  def bind_policy(self, policy: Policy, layer: Layer, target: str = ''):
+  def bind_policy(self, policy: Policy, layer: Layer):
     for key in ('grant', 'revoke', 'limit'):
+      entries = getattr(layer, key)
+      if policy.home_settings and any(_names_instance(entry) for entry in entries):
+        raise self.failure(
+          policy,
+          key,
+          ValueError('home settings cannot name credential instances'),
+          alike=True,
+        )
       try:
-        self.bind_layer(Layer(**{key: getattr(layer, key)}))
+        self.bind_layer(Layer(**{key: entries}))
       except ValueError as error:
-        raise self.failure(policy, key, error, target) from error
-    return self.bind_layer(layer)
+        raise self.failure(
+          policy, key, error, alike=not isinstance(error, UnregisteredName)
+        ) from error
+    try:
+      return self.bind_layer(layer)
+    except ValueError as error:
+      raise self.failure(policy, 'revoke', error, alike=True) from error
 
   def bind_layer(self, layer: Layer):
-    def check_targets(expression):
-      if expression.operation in {'scalar', 'finite'}:
+    self._check_registered(layer)
+    return self.syntax.layer(layer)
+
+  def _check_registered(self, layer: Layer) -> None:
+    """Refuse a well-formed bro target, `bro.add` or `bro.drop` kind the installation lacks."""
+    installed = self.installation
+    declaration = installed.declarations.get('bro')
+    if declaration is None:
+      return
+    scalar, subset = frozenset({'scalar', 'finite'}), frozenset({'subset', 'atmost', 'atleast'})
+    kinds = (installed.credential_kinds, credentials.is_kind_name, 'unknown credential kind {!r}')
+    names = {
+      'target': (
+        scalar,
+        installed.registered_bros,
+        declaration.options['target'].domain.contains,
+        'bro target {!r} is not installed',
+      ),
+      'add': (subset, *kinds),
+      'drop': (subset, *kinds),
+    }
+
+    def check(option: str | None, expression: ValueExpression | None) -> None:
+      if option not in names or expression is None:
+        return
+      forms, registered, well_formed, message = names[option]
+      if expression.operation in forms:
         for item in expression.items:
           name = json.loads(item) if item.startswith('"') else item
-          if name not in self.installation.bros:
-            raise ValueError(f'bro target {name!r} is not installed')
+          if name not in registered and well_formed(name):
+            raise UnregisteredName(message.format(name))
       for operand in expression.operands:
-        check_targets(operand)
+        check(option, operand)
 
     for entry in (*layer.grant, *layer.revoke, *layer.limit):
-      if (
-        entry.permission.type == 'bro'
-        and entry.permission.option == 'target'
-        and entry.permission.values is not None
-      ):
-        check_targets(entry.permission.values)
+      if entry.permission.type == 'bro':
+        check(entry.permission.option, entry.permission.values)
       for pattern in (*(entry.use or ()), *(entry.give or ())):
-        for condition in pattern.conditions:
-          if (
-            pattern.type == 'bro' and condition.option == 'target' and condition.values is not None
-          ):
-            check_targets(condition.values)
-    return self.syntax.layer(layer)
+        if pattern.type == 'bro':
+          for condition in pattern.conditions:
+            check(condition.option, condition.values)
 
   def validate(self) -> None:
     installed = self.installation
-    owned = [*self.general_layers(), *self.configuration.user]
-    own_home = self.configuration.homes.get(self.home)
-    if own_home is not None:
-      for target, policy in own_home.bros.items():
-        if target not in installed.bros:
-          raise ValueError(f'~/.bro.json: {policy.source}: bro {target!r} is not installed')
-        owned.append(policy)
-    for policy in owned:
+    configuration = self.configuration
+    for target, policy in configuration.home.bros.items():
+      if target not in installed.registered_bros:
+        raise ValueError(f'~/.bro.json: {policy.source}: bro {target!r} is not installed')
+    for policy in (
+      *self.general_layers(),
+      *configuration.defaults.bros.values(),
+      *configuration.home.bros.values(),
+      *configuration.user,
+    ):
       self.resolve(policy)
       for kind in policy.picks:
         if kind not in installed.credential_kinds:
           raise self.failure(policy, 'creds', ValueError(f'unknown credential kind {kind!r}'))
       default = policy.config.default_bro
-      if default is not None and default not in installed.bros:
+      if default is not None and default not in installed.registered_bros:
         raise self.failure(policy, 'default-bro', ValueError(f'bro {default!r} is not installed'))
       for key in ('harness', 'summon_harness'):
         name = getattr(policy.config, key)
@@ -479,10 +516,7 @@ class Reading:
     self.operator()
 
   def operator(self) -> Authority:
-    try:
-      resolved = self.bind_policy(Policy(source='operator'), self.configuration.operator)
-    except ValueError as error:
-      raise ValueError(f'~/.bro.json: operator: {error}') from error
+    resolved = self.bind_policy(Policy(source='operator'), self.configuration.operator)
     if resolved.hold or resolved.drop:
       raise ValueError('operator caps cannot hold or drop credential kinds')
     return resolved.apply(Authority.top())

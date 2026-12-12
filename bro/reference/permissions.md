@@ -179,7 +179,7 @@ A bro's base folds these layers in order:
    There is one entry per configured kind and instance, whose use pattern carries a `configured=<kind>+<instance>` condition decided against the concrete start;
    the family is fixed by the reading, independent of `add` and `drop`, and does not grow with targets, harnesses, or providers.
 2. The persona's `may_summon` entries as `@<bro>`, and its `may_launch` entries as type start permissions, with full use and give.
-3. Installation home settings, host `defaults`, `homes.<installation home>`, the target's foreign home bro entry when applicable, then the installation home's bro entry.
+3. Installation home settings, host `defaults`, `homes.<installation home>`, the target's shared bro entry `defaults.bros.<target>`, then its installation bro entry `homes.<installation home>.bros.<target>`.
 
 Each configuration layer applies `revoke` and `limit` caps first, then its `grant` entries.
 A later layer can therefore restore an earlier removed right.
@@ -191,11 +191,10 @@ On a summon, a plain grant instead forwards full use with the starter's own reci
 Bare credential kinds in grants/revokes become `add`/`drop`, not gifts/caps over credential option atoms.
 
 Home settings cannot choose host instances: they refuse credential-instance permissions and picks.
-Host home and bro entries may contain `creds`; host `defaults` may not.
-Owned configuration validates fully at root start, even bro layers not used by that root.
-Installed foreign bro entries are shape-checked at root start and bound when used;
-a winning scalar, recipe or pick shadows an earlier foreign value, while authority folds every layer.
-Other homes' unrelated entries are never read.
+Host home and bro entries may contain `creds`; host `defaults` itself may not.
+Every layer a reading takes validates fully at root start, even bro entries not used by that root;
+the shared entries of bros the installation does not register are never read, and other homes' sections are never read.
+A winning scalar, recipe or pick shadows an earlier value, while authority folds every layer.
 Authority may name absent instances without failing a launch that does not use them.
 
 The host-only `operator` object accepts `revoke` and `limit`, capping the operator's initially unrestricted authority O.

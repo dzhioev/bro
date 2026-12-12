@@ -673,13 +673,18 @@ Each may be omitted when the launch or host configuration supplies it.
 `summon-depth` is a non-negative integer controlling the [summon allowance](#summon-allowance).
 Home settings may name credential kinds and authority entries, but not host credential instances.
 
-For bro B of home H in installation I, the stack is:
+For bro B launched from an installation of home I, the stack is:
 
 1. I's packaged home settings;
 2. host `defaults`;
 3. `homes.I`;
-4. `homes.H.bros.B`, when H differs from I;
-5. `homes.I.bros.B`.
+4. `defaults.bros.B`, the shared bro entry;
+5. `homes.I.bros.B`, the installation bro entry.
+
+The shared bro entry applies to B in every installation that registers B,
+and the installation bro entry only in installations of home I, whatever B's home.
+A framework that predates shared bro entries refuses the whole file when `defaults` holds `bros`:
+while any installation reading the file runs one, put a value another home needs in that home's own `homes.<home>.bros.B`.
 
 `default-bro`, `harness` and `summon-harness` take the last setting.
 For `summon-depth`, the general layers set the root allowance and the bro layers set its cap, each last-wins.
@@ -690,16 +695,17 @@ An absent layer contributes nothing.
 The child bro's own stack governs its summon, not its summoner's stack.
 The [host schema](../setup/AGENTS.md#host-config-brojson) defines each layer's allowed keys.
 
-An installation validates its own home settings, `defaults` and `homes.I` in full at root start, every bro entry included.
+An installation validates every layer it reads in full at root start:
+its home settings, `defaults`, `homes.I` with every bro entry in it, and the shared bro entry of every bro it registers, values a later layer shadows included.
 Unknown keys, types, options, bro targets and credential kinds refuse every launch, naming the layer and key.
+So does an installation bro entry for a bro the installation does not register;
+a shared bro entry for such a bro is neither read nor checked.
 Recipes under installed harnesses bind fully;
 recipes under absent harnesses are grammar-checked only.
-Only installed foreign bros' own entries are read from other homes, and initially only their shape is checked.
-A foreign recipe, harness or credential pick binds only when it wins;
-foreign authority binds when its bro starts.
-An unsupported value refuses that start with its source, the plug-in to install, and `homes.I.bros.B` as the place to override it.
-Grants fold instead of shadowing, so answer an unwanted foreign grant with a revoke.
-Unrelated home sections are never read.
+A shared layer therefore holds only what every installation reading the file supports,
+and its refusal on what one installation lacks points at the installation layers, `homes.<home>` and `homes.<home>.bros.B`, where such a value belongs.
+Grants fold instead of shadowing, so an installation answers an unwanted shared grant with a revoke in its own layers.
+Other homes' sections are never read.
 A root freezes this reading for all its descendants and manual commits;
 configuration edits affect later roots only.
 
@@ -1212,8 +1218,8 @@ Launching any worker type requires an allowance of at least 1:
 a summon, a joined bro, a webview and a benchmark all consume one generation.
 
 A root takes the last `summon-depth` in its installation's home settings, host `defaults` and `homes.<installation home>`, or the framework default when none sets it.
-A bro's cap is the last `summon-depth` in its bro layers:
-its foreign home entry, when applicable, then the installation's own entry.
+A bro's cap is the last `summon-depth` in its bro entries:
+`defaults.bros.<bro>`, then `homes.<installation home>.bros.<bro>`.
 The root's allowance is lowered to that cap when present.
 Every launched mission receives its launcher's allowance minus 1, lowered to its own cap if it is a bro.
 A cap never raises an inherited allowance;

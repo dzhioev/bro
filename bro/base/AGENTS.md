@@ -54,8 +54,8 @@ run those with `--help` for flags.
   the record its wheel carries in `.dist-info`, else the commit its version-control installation resolved, else the live checkout its editable installation runs from;
   `checkout_commit(directory)` reads a checkout's `HEAD` and whether its tree under `directory` differs from it.
 - `host_config.py` — the host's launch policy (`~/.bro.json`):
-  `ConfigLayer` is the shared schema for home settings, defaults, homes and bro entries.
-  `parse` reads the installation's own layers and installed foreign bro entries, leaving unrelated homes unread.
+  `ConfigLayer` is the shared schema for home settings, defaults, homes and bro entries, and `Section` is `defaults` or a home entry with the bro entries it holds.
+  `parse` reads `defaults` with the shared entries of the bros it names, and the installation's own home, leaving other homes unread.
   `tool_selection(command)` merges `user` and the canonical `user.tools` command entry for ambient credentials.
   Session stack composition and binding live in `ride/authority_reading.py`.
   The schema is `bro/setup/AGENTS.md`, "Host config".

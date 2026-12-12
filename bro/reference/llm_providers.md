@@ -273,7 +273,8 @@ An older installation refuses that suffix; a root and all its children retain th
    There is no framework default recipe or harness.
    Managed launches and in-process `bro run` and `bro chat` resolve through the installation's home-layer stack.
    The configured recipe is the winning `llm.<harness>` entry, with its source layer.
-   An unsupported foreign value fails only the starts that use it, naming the plug-in to install and the installation's own bro layer as an override.
+   A recipe under an installed harness that the installation cannot bind refuses every launch from it, even in a layer the launch does not use;
+   one only some installations on the host support belongs in their `homes.<home>` layers rather than in `defaults`.
    See [ride](ride.md#recipe-selection) for flags and harness selection.
 4. Check without starting a session:
    `ride scope --bro bro-dev --harness bro --llm deepseek:deepseek-v4-pro,reasoning_effort=high` must show the selected provider and key presence.

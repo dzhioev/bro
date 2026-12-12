@@ -2058,7 +2058,7 @@ def test_root_launch_admits_the_final_recipe_before_starting_a_party(passthrough
 
 
 @pytest.mark.parametrize('harness', ['bro', 'claude'])
-@pytest.mark.parametrize('layer', ['settings', 'defaults', 'home', 'foreign-bro', 'bro', '--llm'])
+@pytest.mark.parametrize('layer', ['settings', 'defaults', 'home', 'shared-bro', 'bro', '--llm'])
 def test_configured_record_reaches_harness_argv_and_banner(
   harness, layer, monkeypatch, tmp_path, home_settings_file
 ):
@@ -2091,9 +2091,9 @@ def test_configured_record_reaches_harness_argv_and_banner(
   elif layer == 'home':
     config['homes'] = {'test-home': selected}
     source = 'homes.test-home'
-  elif layer == 'foreign-bro':
-    config['homes'] = {'bro': {'bros': {'bro': selected}}}
-    source = 'homes.bro.bros.bro'
+  elif layer == 'shared-bro':
+    config['defaults']['bros'] = {'bro': selected}
+    source = 'defaults.bros.bro'
   elif layer == 'bro':
     config['homes'] = {'test-home': {'bros': {'bro': selected}}}
     source = 'homes.test-home.bros.bro'

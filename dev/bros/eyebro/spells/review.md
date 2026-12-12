@@ -201,7 +201,7 @@ It cannot read the PR, post reviews or watch replies.
 Name `talk` or `local` for a shared identity, and `local` for a review without any GitHub credential.
 A standalone [[review diff]] needs none either.
 
-A managed session's identity comes from its host configuration, `homes.<installation home>.bros.<bro>.creds` with `github+<instance>`, where the banner supplies `<bro>`.
+A managed session's identity comes from its bro entries in the host configuration, `creds` with `github+<instance>` in `defaults.bros.<bro>` or `homes.<installation home>.bros.<bro>`, where the banner supplies `<bro>`.
 A direct `bro run` or `bro chat` uses the store's defaults and the `user.creds` or `user.tools.<command>.creds` picks, falling back to the kind's empty instance when none selects one.
 The account must differ from the PR author's.
 Report what is missing and how to supply it where questions reach the user; `raise` with that reason when unattended.
