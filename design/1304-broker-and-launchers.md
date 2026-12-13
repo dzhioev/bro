@@ -846,6 +846,8 @@ Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 
 ## 19. Details this file fixes beyond that discussion
 
+The owner accepted each of these on 2026-12-13.
+
 1. The chat transition `refused` becomes `rejected`, since a mission's state takes the word; the reply outcome `denied` stays (§4.1).
 2. A mission that suspends ends the missions below it, as one that ends does (§4.5).
 3. Only a pending summon's mission is suspended: an ordinary summon's whose launch is lost ends `lost`, and a root's ends its tree (§4.6).
