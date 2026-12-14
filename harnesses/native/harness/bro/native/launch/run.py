@@ -39,11 +39,11 @@ def launch_recipe(bro_name: str, args: dict) -> ResolvedRecipe:
 
   encoded = args['resolved_recipe']
   if encoded is None:
-    from ride.authority_reading import Reading
     from ride.authority_scope import resolve_recipe
+    from ride.configuration_snapshot import ConfigurationSnapshot
 
     explicit = None if args['llm'] is None else (args['llm'], '--llm')
-    return resolve_recipe(Reading.take(), bro_name, 'bro', explicit)
+    return resolve_recipe(ConfigurationSnapshot.take(), bro_name, 'bro', explicit)
   try:
     resolved = ResolvedRecipe.from_dict(json.loads(encoded))
     spec = resolved.recipe
@@ -57,9 +57,9 @@ def launch_recipe(bro_name: str, args: dict) -> ResolvedRecipe:
 
 def select_launch_recipe(bro_name: str, args: dict) -> ResolvedRecipe | None:
   if args['fork'] is not None and args['llm'] is None and args['resolved_recipe'] is None:
-    from ride.authority_reading import Reading
+    from ride.configuration_snapshot import ConfigurationSnapshot
 
-    Reading.take()
+    ConfigurationSnapshot.take()
     return None
   return launch_recipe(bro_name, args)
 

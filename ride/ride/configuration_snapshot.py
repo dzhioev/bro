@@ -131,7 +131,7 @@ class Configuration:
 
 
 @dataclass(frozen=True)
-class HarnessReading:
+class HarnessConfiguration:
   harness: Harness
   auth_kind: str | None = None
   llm_key: bool = False
@@ -140,7 +140,7 @@ class HarnessReading:
 @dataclass(frozen=True)
 class Installation:
   bros: Mapping[str, BaseBro]
-  harnesses: Mapping[str, HarnessReading]
+  harnesses: Mapping[str, HarnessConfiguration]
   credential_kinds: frozenset[str]
   provider_needs: Mapping[str, frozenset[str]]
   declarations: Mapping[str, Declaration]
@@ -185,7 +185,7 @@ class Installation:
         unavailable_harnesses[name] = str(error)
         log.warning('harness %r is unavailable: %s', name, error)
         continue
-      harnesses[name] = HarnessReading(scope.harness, scope.auth_secret, scope.llm_key)
+      harnesses[name] = HarnessConfiguration(scope.harness, scope.auth_secret, scope.llm_key)
     provider_needs = {}
     unavailable_providers = {}
     for name in providers.known_names():
@@ -238,6 +238,16 @@ class SummonAllowance:
   value: int
   sources: tuple[str, ...]
 
+  def capped(self, cap: SummonAllowance | None) -> SummonAllowance:
+    if cap is None:
+      return self
+    return SummonAllowance(min(self.value, cap.value), (*self.sources, *cap.sources))
+
+  def child(self, cap: SummonAllowance | None) -> SummonAllowance:
+    return SummonAllowance(
+      self.value - 1, (*self.sources, f'inherited {self.value} minus 1')
+    ).capped(cap)
+
   def check(self, descriptor: Descriptor) -> None:
     if self.value < 1:
       raise ValueError(
@@ -246,7 +256,7 @@ class SummonAllowance:
 
 
 @dataclass(frozen=True)
-class Reading:
+class ConfigurationSnapshot:
   configuration: Configuration
   store_defaults: Mapping[str, str]
   installation: Installation
@@ -278,19 +288,26 @@ class Reading:
     store: Path | None = None,
     host: Path | None = None,
     installation: Installation | None = None,
-  ) -> Reading:
+  ) -> ConfigurationSnapshot:
     home = installation_home()
     installed = installation or Installation.take()
+
+    def source(path: Path) -> object:
+      try:
+        return json.loads(path.read_text())
+      except FileNotFoundError:
+        return {}
+      except (OSError, ValueError) as error:
+        raise ValueError(f'{path}: {error}') from error
+
     configuration = Configuration.parse(
-      json.loads((host or Path(host_config.HOST_CONFIG_FILE)).read_text())
-      if (host or Path(host_config.HOST_CONFIG_FILE)).is_file()
-      else {},
+      source(host or Path(host_config.HOST_CONFIG_FILE)),
       home=home,
       bros=installed.registered_bros,
     )
     directory = store or Path(credentials.STORE_DIR)
     index = Path(directory) / credentials.STORE_FILE
-    data = _object(json.loads(index.read_text()), str(index)) if index.is_file() else {}
+    data = _object(source(index), str(index))
     defaults = credentials.parse_picks(data.get('defaults', []), where=str(index), field='defaults')
     home = installation_home()
     settings = home_settings(home)
@@ -366,27 +383,22 @@ class Reading:
           policy.config.summon_depth,
           (f'{policy.source}.summon-depth={policy.config.summon_depth}',),
         )
-    return self._cap_allowance(allowance, target)
+    return allowance.capped(self.allowance_cap(target))
 
   def child_allowance(self, parent: SummonAllowance, descriptor: Descriptor) -> SummonAllowance:
-    allowance = SummonAllowance(
-      parent.value - 1, (*parent.sources, f'inherited {parent.value} minus 1')
-    )
-    return (
-      self._cap_allowance(allowance, cast(str, descriptor.values['target']))
+    cap = (
+      self.allowance_cap(cast(str, descriptor.values['target']))
       if descriptor.type == 'bro'
-      else allowance
+      else None
     )
+    return parent.child(cap)
 
-  def _cap_allowance(self, allowance: SummonAllowance, target: str) -> SummonAllowance:
+  def allowance_cap(self, target: str) -> SummonAllowance | None:
     for policy in reversed(self.bro_layers(target)):
       cap = policy.config.summon_depth
       if cap is not None:
-        return SummonAllowance(
-          min(allowance.value, cap),
-          (*allowance.sources, f'{policy.source}.summon-depth={cap} (cap)'),
-        )
-    return allowance
+        return SummonAllowance(cap, (f'{policy.source}.summon-depth={cap} (cap)',))
+    return None
 
   def picks(self, target: str) -> dict[str, str]:
     result = dict(self.store_defaults)

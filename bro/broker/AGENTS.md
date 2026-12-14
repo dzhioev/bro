@@ -73,6 +73,8 @@ The module imports only the standard library, so launch paths may import it befo
   Its `drain {}` stops and reaps the subtree deepest-first, detaches expected workers, and replies once none remain.
   Its scoped request channels carry no worker binding, and its run lifetime can provision caller-owned resources before the root starts.
   Its handler vocabulary is `reply`, `deny`, `spawn`, `job`, and `expect`.
+  `continue_after` suspends a request before a handler primitive runs,
+  with a cancellable opening for worker-backed requests.
   `spawn`, `job`, and `expect` require the worker type they record;
   `spawn` also takes the spawner for its launch, while `spawn` and `job` require the caller-owned timeout (`None` is unbounded);
   `deny` accepts an optional type for requests that named one.

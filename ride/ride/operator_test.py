@@ -20,7 +20,7 @@ from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
 from bro.workspace.paths import runtime_base
 from ride import cli, operator
-from ride.authority_test_helper import mission
+from ride.authority_test_helper import mission, root_authority
 from ride.broker_root import run_root_via_broker
 from ride.peer_facts import PeerFacts, WorkerFacts
 from ride.workspace.metadata import Isolation
@@ -134,7 +134,7 @@ def test_root_provisions_operator_channel_before_spawning_and_removes_it(
     ),
     workspace=workspace,
     bro='bro',
-    mission=mission(),
+    **root_authority(mission()),
     container_runtime=MagicMock(),
     runtime_bundle=runtime,
     types={},
@@ -499,7 +499,7 @@ def test_live_override_replays_before_watch_arm_and_changes_authority(tmp_path, 
     ),
     workspace=workspace,
     bro='bro',
-    mission=mission(),
+    **root_authority(mission()),
     container_runtime=MagicMock(),
     runtime_bundle=MagicMock(reference=_record().runtime),
     types={},
@@ -595,7 +595,7 @@ def test_startup_snapshot_survives_override_before_harness_process_starts(
     ),
     workspace=workspace,
     bro='bro',
-    mission=mission(grant=['@bro'] if initial_grant else []),
+    **root_authority(mission(grant=['@bro'] if initial_grant else [])),
     container_runtime=MagicMock(),
     runtime_bundle=MagicMock(reference=_record().runtime),
     types={},

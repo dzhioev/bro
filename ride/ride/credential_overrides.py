@@ -23,10 +23,17 @@ from bro.broker.journal import Event, Journal, Record
 from bro.broker.runtime import Peer
 from bro.broker.transports.tcp import LOCAL_HOST
 from bro.mission_types import UnattributablePeer
-from ride.authority_launch import hydrate, mission_view
-from ride.authority_reading import Reading
+from ride.authority_launch import LaunchPreparation, hydrate, mission_view
 from ride.bro_worker import bro_facts
-from ride.overrides import apply as apply_authority, atomic_record, candidate, changes
+from ride.configuration_snapshot import Installation
+from ride.overrides import (
+  PreparedOverride,
+  apply_authority,
+  atomic_record,
+  changes,
+  check_override,
+  running_bro,
+)
 from ride.peer_facts import PeerFacts
 from ride.workspace.store import ScopedSecrets
 
@@ -76,8 +83,15 @@ class ManualApplier:
 
 
 class CredentialOverrides:
-  def __init__(self, peers: PeerFacts, journal: Journal, reading: Reading):
-    self.peers, self.journal, self.reading = peers, journal, reading
+  def __init__(
+    self,
+    peers: PeerFacts,
+    journal: Journal,
+    installation: Installation,
+    launcher: LaunchPreparation,
+  ):
+    self.peers, self.journal = peers, journal
+    self._installation, self._launcher = installation, launcher
     self._pending: dict[str, tuple[Mission, dict[str, Any], dict[str, Any]]] = {}
     self._signals: dict[str, asyncio.Event] = {}
     self._available: dict[str, asyncio.Event] = {}
@@ -137,27 +151,55 @@ class CredentialOverrides:
     try:
       if self._closing:
         raise ValueError('override check: the root is ending')
-      requested = changes(message.args.get('changes'))
-      if all(name.startswith('@') for _, name in requested):
-        value = apply_authority(self.peers, self.journal, self.reading, message.args)
-        context.reply(peer, {'outcome': 'ok', 'value': value})
-        return
       if set(message.args) != {'id', 'changes'} or not isinstance(message.args['id'], str):
         raise ValueError('override check: id and changes required')
+      requested = changes(message.args['changes'])
       mission_id = message.args['id']
-      if mission_id not in self.peers:
-        raise ValueError('override check: id does not identify a mission of this root')
-      facts = self.peers.for_mission(mission_id)
-      record = self.journal.records[mission_id]
-      if record.state != 'started' or facts.type != 'bro' or not isinstance(facts.record, Mission):
-        raise ValueError('override check: target is not a running bro session')
-      if facts.pending_override is not None:
-        raise ValueError(f'override check: operation {facts.pending_override["id"]} is pending')
+      _, _, mission = running_bro(self.peers, self.journal, mission_id)
+    except (ValueError, UnattributablePeer) as error:
+      context.reply(peer, {'outcome': 'denied', 'error': str(error)})
+      return
+
+    async def prepare() -> PreparedOverride | ValueError:
+      try:
+        return await self._launcher.override(mission, requested)
+      except (ValueError, OSError) as error:
+        return ValueError(f'preparation check: {error}') if isinstance(error, OSError) else error
+
+    context.continue_after(
+      peer,
+      prepare,
+      lambda prepared: self._check(context, peer, mission_id, mission, requested, prepared),
+    )
+
+  def _check(
+    self,
+    context: Dispatcher,
+    peer: Peer,
+    mission_id: str,
+    original: Mission,
+    requested: list[tuple[str, str]],
+    prepared: PreparedOverride | ValueError,
+  ) -> None:
+    try:
+      facts, record, mission = running_bro(self.peers, self.journal, mission_id)
+      if self._closing or not context.accepting(mission_id):
+        raise ValueError('override check: the mission is ending')
+      if mission is not original:
+        raise ValueError('override check: the mission changed during preparation; retry')
+      if isinstance(prepared, ValueError):
+        raise prepared
+      proposed = check_override(mission, requested, prepared, self._installation)
+      if all(name.startswith('@') for _, name in requested):
+        value = apply_authority(
+          self.peers, self.journal, self._installation, facts, record, proposed, requested
+        )
+        context.reply(peer, {'outcome': 'ok', 'value': value})
+        return
       if facts.expected:
         state = self._manual_states.get(mission_id)
         if state is None or not state.alive:
           raise ValueError('override check: the manual credential applier is unavailable')
-      proposed = candidate(facts.record, requested, self.reading)
       changed = {name.split('+', 1)[0] for _, name in requested if not name.startswith('@')}
       selection = {
         name.removeprefix('cred.'): cast(str, value)
@@ -216,13 +258,13 @@ class CredentialOverrides:
     )
     next_start = {}
     harness = cast(str, proposed.descriptor.values['harness'])
-    driver = self.reading.installation.harnesses[harness]
+    driver = self._installation.harnesses[harness]
     provider = cast(str, proposed.descriptor.values['provider'])
     for kind in kinds:
       effects = ['tool and feature selection']
       if kind == driver.auth_kind:
         effects.append(f'{harness} authentication')
-      if driver.llm_key and kind in self.reading.installation.provider_needs[provider]:
+      if driver.llm_key and kind in self._installation.provider_needs[provider]:
         effects.append('the bro harness LLM client')
       if kind == 'trails':
         effects.append('the recorder trails client')
@@ -234,7 +276,7 @@ class CredentialOverrides:
         'status': status,
         'changes': operation['changes'],
         'next_start': next_start,
-        'may_summon': mission_view(proposed)['may_summon'],
+        'may_summon': mission_view(proposed, self._installation)['may_summon'],
       },
     }
 
@@ -308,7 +350,7 @@ class CredentialOverrides:
           'status': state,
           'changes': operation['changes'],
           'generation': acknowledged['generation'],
-          'may_summon': mission_view(proposed)['may_summon'],
+          'may_summon': mission_view(proposed, self._installation)['may_summon'],
         },
       )
     facts.pending_override = None

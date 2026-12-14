@@ -25,8 +25,8 @@ from bro.trails.store import (
 )
 from bro.workspace.paths import workspace_dir
 from ride.attachments import Attachment
-from ride.authority_reading import Reading
 from ride.authority_scope import check_recorded_recipe
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.harness import SessionHarness, get_harness
 from ride.trails import session_local_root, session_trails_config
 from ride.workspace.metadata import Isolation
@@ -65,7 +65,7 @@ class TrailSource:
   def store_name(self) -> str:
     return _describe(self.config)
 
-  def harness(self, reading: Reading, given: str | None) -> str:
+  def harness(self, reading: ConfigurationSnapshot, given: str | None) -> str:
     """The launch's harness: the installed one the trail declares, which `given` may only repeat."""
     recorded = self.header['run']['harness']
     if given is not None and given != recorded:
@@ -90,7 +90,7 @@ class TrailSource:
     if recorded != bro:
       raise ValueError(f'trail {self.trail_id} was recorded as bro {recorded}, not {bro}')
 
-  def recipe(self, reading: Reading, harness: str, at: int | None) -> tuple[str, str]:
+  def recipe(self, reading: ConfigurationSnapshot, harness: str, at: int | None) -> tuple[str, str]:
     """The recipe the trail declares, as explicit recipe text and its source."""
     declared = self.header['run'].get('recipe')
     if declared is None:

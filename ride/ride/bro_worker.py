@@ -23,6 +23,7 @@ from bro.mission_types import (
   LaunchDenied,
   LaunchRequest,
   MissionType,
+  PeerDescription,
   UnattributablePeer,
 )
 from bro.monitor import party_member_dir
@@ -50,9 +51,11 @@ from ride.workspace.metadata import Isolation
 if TYPE_CHECKING:
   from bro.broker.brotocol import Talk
   from bro.broker.journal import Event, Record
+  from bro.llm.resolved import ResolvedRecipe
   from ride.artifacts import ArtifactStore
-  from ride.authority_reading import Reading
-  from ride.peer_facts import WorkerFacts
+  from ride.authority_launch import PreparedStart
+  from ride.configuration_snapshot import ConfigurationSnapshot
+  from ride.peer_facts import ParentContext, WorkerFacts
   from ride.runtime_bundle import RuntimeBundle
   from ride.session import ScopedLaunch, SessionSpec
   from ride.workspace.docker import ContainerRuntimeResolver
@@ -106,12 +109,6 @@ def workspace_isolation(name: str) -> Isolation:
   return Workspace.open(name).isolation
 
 
-def workspace_attachments(name: str) -> tuple[Attachment, ...]:
-  from ride.workspace.model import Workspace
-
-  return Workspace.open(name).attachments
-
-
 def summoned_attachment(
   target: str,
   attachable: bool,
@@ -130,7 +127,6 @@ def summoned_attachment(
 
 class BroHost(Protocol):
   peers: Any
-  reading: Reading
   workspace: Any
   journal: Any
   session_env: dict[str, str]
@@ -144,6 +140,7 @@ class SummonLaunchSpec:
   parent_tree: Path
   summoner: dict[str, Any] | None
   llm: str | None = None
+  recipe: ResolvedRecipe | None = None
   attachment: AttachmentRequest | None = None
   into: str | None = None
   share: tuple[str, ...] = ()
@@ -193,9 +190,9 @@ def _child_session_spec(
   resolved_isolation = launch.isolation if isolation is None else isolation
   if resolved_isolation is None:
     raise ValueError('summoned session isolation is unresolved')
-  spec = checked_recipe(
+  spec = launch.recipe or checked_recipe(
     launch.record.descriptor,
-    cast('Reading', launch.record.reading),
+    cast('ConfigurationSnapshot', launch.record.reading),
     None if launch.llm is None else (launch.llm, 'summon llm'),
   )
   return SessionSpec(
@@ -351,7 +348,7 @@ def _joined_ride_command(launch: SummonLaunchSpec) -> str:
   requested = launch.record.request
   if launch.llm is not None:
     parts.extend(['--llm', launch.llm])
-  reading = cast('Reading', launch.record.reading)
+  reading = cast('ConfigurationSnapshot', launch.record.reading)
   types = tuple(reading.installation.declarations)
   for flag, authority in (('--grant', requested.gift), ('--limit', requested.cap)):
     for region in partition(authority.permissions()):
@@ -513,7 +510,28 @@ class BroType(MissionType):
   def talk(self, request: LaunchRequest) -> Talk:
     return cast('Talk', DEFAULT_TALK | request.requested_talk)
 
-  def prepare_session(self, request: LaunchRequest) -> Session | Expect:
+  def parent_context(self, owner: PeerDescription) -> ParentContext:
+    from ride.peer_facts import ParentContext
+    from ride.workspace.model import Workspace
+
+    workspace = Workspace.open(owner.workspace)
+    return ParentContext(
+      owner,
+      self.host.peers.attribution_for_mission(self.host.journal, owner.mission),
+      workspace.attachments,
+      workspace.isolation,
+      owner.extension.member if isinstance(owner.extension, BroFacts) else None,
+    )
+
+  def prepare_session(
+    self,
+    request: LaunchRequest,
+    *,
+    prepared: PreparedStart | Descriptor | None = None,
+    parent: ParentContext | None = None,
+  ) -> Session | Expect:
+    from ride.authority_launch import PreparedStart
+
     args = request.args
     record = request.record
     if record is None:
@@ -525,10 +543,10 @@ class BroType(MissionType):
     prompt = args.get('prompt')
     if not isinstance(prompt, str) or not prompt:
       raise LaunchDenied('content check: bro.prompt must be a non-empty string')
-    attribution = self.host.peers.attribution_for_mission(self.host.journal, request.owner.mission)
-    summoned_by = self._summoned_by(attribution, args)
+    parent = self.parent_context(request.owner) if parent is None else parent
+    summoned_by = self._summoned_by(parent.attribution, args)
     into = args.get('into')
-    attachments = workspace_attachments(request.owner.workspace)
+    attachments = parent.attachments
     if isinstance(record, Prepared):
       return Expect(
         {
@@ -552,11 +570,14 @@ class BroType(MissionType):
       SummonLaunchSpec(
         prompt=prompt,
         llm=args.get('llm'),
+        recipe=prepared.recipe if isinstance(prepared, PreparedStart) else None,
         parent=request.owner.workspace,
         parent_tree=request.owner.tree,
         attachment=summoned_attachment(
           target,
-          cast('Reading', record.reading).installation.bro(target).attachable,
+          prepared.attachable
+          if isinstance(prepared, PreparedStart)
+          else cast('ConfigurationSnapshot', record.reading).installation.bro(target).attachable,
           attachments,
           request.owner.tree,
           into,

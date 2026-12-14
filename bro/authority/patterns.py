@@ -13,9 +13,13 @@ from .values import Value, ValueSet
 class Descriptor:
   type: str
   values: Mapping[str, Value] = field(default_factory=dict)
+  # None means preparation did not supply picks; an empty mapping supplies no matches.
+  configured: Mapping[str, str] | None = None
 
   def __post_init__(self) -> None:
     object.__setattr__(self, 'values', MappingProxyType(dict(self.values)))
+    if self.configured is not None:
+      object.__setattr__(self, 'configured', MappingProxyType(dict(self.configured)))
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,14 @@ class Predicate:
 
   name: str
   holds: Callable[[Descriptor, bool], bool] = field(compare=False)
+
+
+def configured_pick(kind: str, instance: str) -> Predicate:
+  def holds(descriptor: Descriptor, prepare: bool) -> bool:
+    picks = descriptor.configured
+    return prepare if picks is None else picks.get(kind) == instance
+
+  return Predicate(f'configured={kind}+{instance}', holds)
 
 
 @dataclass(frozen=True)

@@ -17,7 +17,7 @@ from bro.authority.records import (
   load_authority,
   load_request,
 )
-from bro.authority.rules import Mission
+from bro.authority.rules import Mission, Request
 from bro.base import credentials, log
 from bro.base.credential_apply import atomic_file
 from bro.broker.environment import BROKER_MISSION, BROKER_UPSTREAM, Talk
@@ -53,10 +53,10 @@ from ride.attachments import (
   get_attachment_type,
   resolve_attachment,
 )
-from ride.authority_launch import credentials_for, hydrate, request as authority_request
-from ride.authority_reading import Reading
-from ride.authority_scope import check_recorded_recipe, checked_recipe
+from ride.authority_launch import bind_request, credentials_for, hydrate, map_request, prepare_start
+from ride.authority_scope import check_recorded_recipe
 from ride.bro_worker import PendingBro, summoned_attachment
+from ride.configuration_snapshot import ConfigurationSnapshot, SummonAllowance
 from ride.do_ride import (
   CONTAINER_INSTALL_DIRECTORY,
   INSTALL_DIRECTORY_ENV,
@@ -298,6 +298,7 @@ class ScopedLaunch:
   store: dict[str, bytes]
   hydrated_kinds: frozenset[str] = frozenset()
   mission: Mission | None = None
+  root_allowance: SummonAllowance | None = None
 
 
 def record_resume_spec(workspace: Workspace, spec: SessionSpec) -> None:
@@ -671,10 +672,13 @@ def _launch_session(
       except (pending_launch.UnknownToken, ValueError, RuntimeError) as error:
         log.error('%s', error)
         return 1
+    if launch_scope.mission is None or launch_scope.root_allowance is None:
+      raise ValueError('launch scope has no prepared root authority')
     return run_started_party(
       launch,
       workspace,
-      mission=cast(Mission, launch_scope.mission),
+      mission=launch_scope.mission,
+      root_allowance=launch_scope.root_allowance,
       session_env=spec.env,
       credential_scope=launch_scope.scoped,
       container_runtime=container_runtime,
@@ -827,12 +831,14 @@ def _prepare_session(
   os.environ[ISOLATION_ENV] = spec.isolation.value
 
   commit_id = None
+  root_allowance = None
   trail: TrailSource | None = None
   history: History | None = None
   try:
     if summoned is None:
-      reading = Reading.take()
+      reading = ConfigurationSnapshot.take()
       resolved = None
+      layer = None
       explicit = None if spec.llm is None else (spec.llm, '--llm')
       if spec.authority_request:
         requested = load_request(spec.authority_request, reading.syntax)
@@ -886,14 +892,21 @@ def _prepare_session(
           fields['export'] = True
         if explicit is not None:
           fields['llm'] = explicit[0]
-        requested, _ = authority_request(
-          BroType, fields, reading, reading.operator(), forward=False
-        )
+        mapped, layer = map_request(BroType, fields, reading)
+        requested = Request(BroType.name, mapped.values)
         operator_gift, operator_cap = Authority(), Cap()
-      mission = reading.rules.start(requested, reading.operator(), reading)
-      reading.rules.gift(reading.operator(), operator_gift, mission.descriptor)
+      prepared = prepare_start(reading, requested, explicit=explicit, recipe=resolved, root=True)
+      root_allowance = prepared.root_allowance
+      operator = load_authority(prepared.operator, reading.syntax)
+      if layer is not None:
+        requested = bind_request(requested, layer, reading.syntax, operator, forward=False)
+      mission = reading.rules.check_start(
+        requested, prepared.descriptor, load_authority(prepared.base, reading.syntax), operator
+      )
+      reading.rules.gift(operator, operator_gift, mission.descriptor)
       mission = replace(
         mission,
+        reading=reading,
         authority=mission.authority.join(operator_gift).meet(operator_cap),
         operator_values=frozenset(requested.values),
         operator_gift=operator_gift,
@@ -907,11 +920,14 @@ def _prepare_session(
         hold=cast(str, values['hold']),
         isolation=Isolation(cast(str, values['placement'])),
       )
+      if prepared.existence_fault is not None:
+        raise ValueError(prepared.existence_fault)
+      resolved = prepared.recipe
       if resolved is None:
-        resolved = checked_recipe(mission.descriptor, reading, explicit)
+        raise ValueError('preparation check: bro recipe missing')
       attachment = None
       if spec.repo is not None and not spec.resume:
-        if not reading.installation.bro(spec.bro).attachable:
+        if not prepared.attachable:
           raise ValueError(f'{spec.bro} is not attachable; drop --repo')
         attachment = AttachmentRequest('repo', {'repo': spec.repo, 'into': spec.into})
       scoped = credentials_for(mission, recording=not spec.no_trails)
@@ -1007,6 +1023,7 @@ def _prepare_session(
     store=files,
     hydrated_kinds=kinds,
     mission=mission,
+    root_allowance=root_allowance,
   )
   return (
     PreparedSession(spec, workspace, base_ref, launch, container_runtime, commit_id, summoned),
@@ -1014,7 +1031,7 @@ def _prepare_session(
   )
 
 
-def resume_recipe(spec: SessionSpec, reading: Reading) -> ResolvedRecipe:
+def resume_recipe(spec: SessionSpec, reading: ConfigurationSnapshot) -> ResolvedRecipe:
   from ride.authority_scope import resolve_recipe
 
   recorded = ResolvedRecipe.from_dict(spec.resolved_recipe)

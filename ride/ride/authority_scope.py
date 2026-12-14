@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from functools import cache
 from typing import cast
 
 from bro.authority.authority import Authority, Entry, Pair, Permission
-from bro.authority.patterns import Descriptor, Pattern, PatternSet, Predicate
+from bro.authority.patterns import Descriptor, Pattern, PatternSet, configured_pick
 from bro.authority.rules import Declaration, Option
 from bro.authority.syntax import parse_entry, parse_permission
 from bro.authority.values import (
@@ -28,7 +27,7 @@ from bro.llm.llm import Recipe
 from bro.llm.resolved import ResolvedRecipe
 from bro.mcp import HOLDS
 from bro.summon import DEFAULT_TALK, DEFAULT_TIMEOUT
-from ride.authority_reading import Reading
+from ride.configuration_snapshot import ConfigurationSnapshot
 
 NAME_GRAMMAR = StringGrammar(
   frozenset('abcdefghijklmnopqrstuvwxyz'), frozenset('abcdefghijklmnopqrstuvwxyz0123456789-')
@@ -44,9 +43,9 @@ def seconds(*sentinels: str) -> Scalars:
   return Scalars((Integers((IntegerInterval(1, None),)), finite(*sentinels)))
 
 
-def _reading(value: object) -> Reading:
-  if not isinstance(value, Reading):
-    raise TypeError('bro declarations require a Reading')
+def _reading(value: object) -> ConfigurationSnapshot:
+  if not isinstance(value, ConfigurationSnapshot):
+    raise TypeError('bro declarations require a ConfigurationSnapshot')
   return value
 
 
@@ -58,7 +57,7 @@ def no_recipe(target: str, harness: str = 'bro') -> str:
 
 
 def resolve_recipe(
-  reading: Reading, bro: str, harness: str, explicit: tuple[str, str] | None = None
+  reading: ConfigurationSnapshot, bro: str, harness: str, explicit: tuple[str, str] | None = None
 ) -> ResolvedRecipe:
   installed = reading.installation
   installed.bro(bro)
@@ -108,7 +107,9 @@ def defaults(fixed: Descriptor, source: object) -> Mapping[str, Value]:
   return result
 
 
-def configured_kinds(target: str, harness: str, provider: str, reading: Reading) -> frozenset[str]:
+def configured_kinds(
+  target: str, harness: str, provider: str, reading: ConfigurationSnapshot
+) -> frozenset[str]:
   installed = reading.installation
   installed.check_bro(target)
   installed.check_harness(harness)
@@ -138,6 +139,21 @@ def configured_kinds(target: str, harness: str, provider: str, reading: Reading)
   if unknown:
     raise ValueError(f'bro {target}: unknown credential kinds {sorted(unknown)}')
   return frozenset(kinds)
+
+
+def configured_picks(descriptor: Descriptor, source: object) -> Mapping[str, str] | None:
+  reading = _reading(source)
+  if not {'target', 'harness', 'provider'} <= descriptor.values.keys():
+    return None
+  target, harness, provider = (
+    cast(str, descriptor.values[name]) for name in ('target', 'harness', 'provider')
+  )
+  if provider not in reading.installation.provider_needs:
+    return {}
+  picks = reading.picks(target)
+  return {
+    kind: picks.get(kind, '') for kind in configured_kinds(target, harness, provider, reading)
+  }
 
 
 def credential_defaults(
@@ -197,10 +213,12 @@ def declaration(kinds: frozenset[str]) -> Declaration:
       for kind in kinds
     }
   )
-  return Declaration(options, defaults, credential_defaults, validate, base, validate_joint)
+  return Declaration(
+    options, defaults, credential_defaults, validate, base, validate_joint, configured_picks
+  )
 
 
-def configured_entries(reading: Reading) -> tuple[Entry, ...]:
+def configured_entries(reading: ConfigurationSnapshot) -> tuple[Entry, ...]:
   """One entry per configured (kind, instance), usable by the starts that configure it.
 
   Computed once per reading, so later starts under it do no per-target work.
@@ -210,27 +228,9 @@ def configured_entries(reading: Reading) -> tuple[Entry, ...]:
   return reading.derived['configured_entries']
 
 
-def _configured_entries(reading: Reading) -> tuple[Entry, ...]:
+def _configured_entries(reading: ConfigurationSnapshot) -> tuple[Entry, ...]:
   installed = reading.installation
   targets = set(installed.bros)
-
-  @cache
-  def held(target: str, harness: str, provider: str) -> frozenset[str]:
-    return configured_kinds(target, harness, provider, reading)
-
-  def configured(kind: str, instance: str) -> Predicate:
-    def holds(descriptor: Descriptor, prepare: bool) -> bool:
-      axes = [descriptor.values.get(name) for name in ('target', 'harness', 'provider')]
-      if None in axes:
-        return prepare
-      target, harness, provider = cast(list[str], axes)
-      return (
-        reading.picks(target).get(kind, '') == instance
-        and provider in installed.provider_needs
-        and kind in held(target, harness, provider)
-      )
-
-    return Predicate(f'configured={kind}+{instance}', holds)
 
   instances = {
     kind: {reading.picks(target).get(kind, '') for target in targets}
@@ -243,7 +243,7 @@ def _configured_entries(reading: Reading) -> tuple[Entry, ...]:
         f'cred.{kind}',
         installed.declarations['bro'].options[f'cred.{kind}'].domain.singleton(instance),
       ),
-      Pair(PatternSet((Pattern('bro', predicates=frozenset({configured(kind, instance)})),))),
+      Pair(PatternSet((Pattern('bro', predicates=frozenset({configured_pick(kind, instance)})),))),
     )
     for kind in sorted(instances)
     for instance in sorted(instances[kind])
@@ -279,7 +279,7 @@ def base(fixed: Descriptor, source: object) -> Authority:
 
 def existence(
   descriptor: Descriptor,
-  reading: Reading,
+  reading: ConfigurationSnapshot,
   present: frozenset[str],
   *,
   explicit: frozenset[str] = frozenset(),
@@ -441,7 +441,7 @@ def recipe_values(recipe: Recipe) -> dict[str, Value]:
   return values
 
 
-def check_recorded_recipe(recipe: Recipe, reading: Reading, harness: str) -> None:
+def check_recorded_recipe(recipe: Recipe, reading: ConfigurationSnapshot, harness: str) -> None:
   """Refuse a recipe recorded earlier that the installation no longer admits or
   that the installed `harness` does not serve."""
   providers.require_admitted(recipe)
@@ -451,7 +451,7 @@ def check_recorded_recipe(recipe: Recipe, reading: Reading, harness: str) -> Non
 
 def checked_recipe(
   descriptor: Descriptor,
-  reading: Reading,
+  reading: ConfigurationSnapshot,
   explicit: tuple[str, str] | None = None,
 ) -> ResolvedRecipe:
   target = cast(str, descriptor.values['target'])

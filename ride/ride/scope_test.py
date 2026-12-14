@@ -15,7 +15,13 @@ from bro.mcp import MCPServerSpec, ToolLayer, creds
 from bro.mission_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride import scope
-from ride.authority_reading import Configuration, HarnessReading, Installation, Policy, Reading
+from ride.configuration_snapshot import (
+  Configuration,
+  ConfigurationSnapshot,
+  HarnessConfiguration,
+  Installation,
+  Policy,
+)
 from ride.workspace.store import ScopedSecrets
 
 
@@ -64,7 +70,7 @@ def scoped_installation(monkeypatch, tmp_path):
       bro.name: bro(credential_presence=kinds, credential_kinds=kinds)
       for bro in (ScopedBro, GatedBro, type('Reviewer', (BaseBro,), {'name': 'reviewer'}))
     },
-    {'test': HarnessReading(harness, auth_kind='auth', llm_key=True)},
+    {'test': HarnessConfiguration(harness, auth_kind='auth', llm_key=True)},
     kinds,
     {'echo': frozenset({'provider_key'})},
     {name: worker.authority_declaration(kinds) for name, worker in installed_types().items()},
@@ -81,7 +87,7 @@ def _recipe(installation):
 
 
 def _reading(installation, configuration=None, project=None):
-  return Reading(
+  return ConfigurationSnapshot(
     Configuration.parse({'defaults': {'llm': {'test': 'echo:echo'}}, **(configuration or {})}),
     {},
     installation,
