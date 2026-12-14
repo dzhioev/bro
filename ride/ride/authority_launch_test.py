@@ -12,11 +12,12 @@ from bro.authority.records import (
   dump_authority,
   dump_request,
   dump_values,
+  load_authority,
   load_request,
   load_values,
 )
 from bro.authority.rules import Refusal, Request
-from bro.authority.syntax import parse_layer
+from bro.authority.syntax import parse_layer, parse_permission, render_permission
 from bro.base import credentials, host_config
 from bro.bro import BaseBro
 from bro.broker.brotocol import request as message
@@ -24,6 +25,8 @@ from bro.harness import Harness
 from bro.mission_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride.authority_launch import (
+  LaunchPreparation,
+  PreparedStart,
   credential_values,
   credentials_for,
   hydrate,
@@ -31,8 +34,14 @@ from ride.authority_launch import (
   request,
   resume_request,
 )
-from ride.authority_reading import Configuration, HarnessReading, Installation, Reading
+from ride.authority_test_helper import continue_immediately
 from ride.bro_worker import BroType
+from ride.configuration_snapshot import (
+  Configuration,
+  ConfigurationSnapshot,
+  HarnessConfiguration,
+  Installation,
+)
 from ride.launch_control import LaunchControl
 from ride.peer_facts import WorkerFacts
 
@@ -58,12 +67,12 @@ def source(monkeypatch, tmp_path):
   driver._llm_providers = ('echo',)
   installed = Installation(
     {'root': Root(credential_presence=kinds), 'browser': Browser(credential_presence=kinds)},
-    {'probe': HarnessReading(driver)},
+    {'probe': HarnessConfiguration(driver)},
     kinds,
     {'echo': frozenset()},
     {name: worker.authority_declaration(kinds) for name, worker in installed_types().items()},
   )
-  return Reading(
+  return ConfigurationSnapshot(
     Configuration.parse({'defaults': {'llm': {'probe': 'echo:echo'}}}),
     {},
     installed,
@@ -180,7 +189,9 @@ def test_hydration_uses_descriptor_picks_without_re_reading_policy(source, tmp_p
   (store / 'creds' / 'github+picked.cred').write_text('picked-material')
   (store / credentials.STORE_FILE).write_text(json.dumps({'defaults': ['github+elsewhere']}))
   mission = start(source, **cast(dict[str, Any], {'pass': ['github+picked']}))
-  monkeypatch.setattr(Reading, 'take', lambda *args, **kwargs: pytest.fail('a child reread policy'))
+  monkeypatch.setattr(
+    ConfigurationSnapshot, 'take', lambda *args, **kwargs: pytest.fail('a child reread policy')
+  )
   scoped = credentials_for(mission)
   files, kinds = hydrate(scoped)
   assert files['creds/github+picked.cred'] == b'picked-material'
@@ -230,6 +241,8 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     journal=journal,
     reply=lambda peer, result: replies.append(result),
     draining=lambda mission: False,
+    accepting=lambda mission: True,
+    continue_after=continue_immediately,
   )
   worker = BroType(cast(Any, object()))
   control = LaunchControl(
@@ -242,7 +255,8 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     session_env={},
     worker_container_spawner=cast(Any, object()),
     session_spawner=cast(Any, object()),
-    reading=source,
+    installation=source.installation,
+    launcher=LaunchPreparation(source),
   )
   control._prepared['manual'] = prepared
   monkeypatch.setattr('ride.pending_launch.claimed_workspace', lambda token: None)
@@ -313,13 +327,13 @@ def test_reading_and_ambient_config_refuse_retired_default_picks_consistently():
 def test_manual_commit_checks_the_operators_fixed_option_values(
   source, tmp_path, option, value, permission
 ):
+  root = start(source, grant=['@browser'])
   source = replace(
     source,
     configuration=Configuration.parse(
       {'defaults': {'llm': {'probe': 'echo:echo'}}, 'operator': {'revoke': [permission]}}
     ),
   )
-  root = start(source, grant=['@browser'])
   requested, _ = request(BroType, {'target': 'browser', 'manual': True}, source, root.authority)
   prepared = source.rules.prepare(requested, root.authority, source)
   facts = {
@@ -338,6 +352,8 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     journal=journal,
     reply=lambda peer, result: replies.append(result),
     draining=lambda mission: False,
+    accepting=lambda mission: True,
+    continue_after=continue_immediately,
   )
   worker = BroType(cast(Any, object()))
   control = LaunchControl(
@@ -350,7 +366,8 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     session_env={},
     worker_container_spawner=cast(Any, object()),
     session_spawner=cast(Any, object()),
-    reading=source,
+    installation=source.installation,
+    launcher=LaunchPreparation(source),
   )
   fields = {
     'harness': 'probe',
@@ -391,6 +408,8 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     journal=journal,
     reply=lambda peer, result: replies.append(result),
     draining=lambda mission: False,
+    accepting=lambda mission: True,
+    continue_after=continue_immediately,
   )
   control = LaunchControl(
     ride='root',
@@ -402,7 +421,8 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     session_env={},
     worker_container_spawner=cast(Any, object()),
     session_spawner=cast(Any, object()),
-    reading=source,
+    installation=source.installation,
+    launcher=LaunchPreparation(source),
   )
   fields = {
     'harness': 'probe',
@@ -460,3 +480,72 @@ def test_repeated_operator_replacement_discards_superseded_structure_and_round_t
     'gift': dump_authority(gift, descriptor),
     'cap': dump_authority(cap, descriptor),
   } == stable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('recipe_set', [False, True])
+async def test_manual_commit_keeps_target_and_recipe_provenance(source, recipe_set):
+  from bro.authority.authority import Authority
+
+  launcher = LaunchPreparation(source)
+  fields = {'placement': 'unboxed', 'harness': 'probe', 'timeout': None}
+  if recipe_set:
+    fields['llm'] = 'echo:echo'
+  requested, operator_values, options = await launcher.commit(
+    BroType, {'target': 'browser'}, fields
+  )
+  assert 'target' not in operator_values
+  assert {'provider', 'model'} & operator_values == ({'provider', 'model'} if recipe_set else set())
+  base = load_authority(options.base, source.syntax)
+  operator = Authority.top()
+  mission = source.rules.check_commit(
+    requested, options.descriptor, base, operator_values, Authority.top(), operator
+  )
+  assert mission.operator_values == operator_values
+  revoked = source.syntax.layer(parse_layer(revoke=['@browser'])).apply(Authority.top())
+  with pytest.raises(Refusal, match='use rule: @browser'):
+    source.rules.check_commit(
+      requested, options.descriptor, base, operator_values, revoked, operator
+    )
+
+
+@pytest.mark.parametrize('missing', ['target', 'harness'])
+def test_summon_checks_authority_before_revealing_missing_declarations(source, missing, tmp_path):
+  from bro.authority.authority import Authority, Cap, Entry, Pair
+  from bro.mission_types import LaunchDenied, PeerDescription
+
+  target = 'absent' if missing == 'target' else 'browser'
+  harness = 'absent' if missing == 'harness' else 'probe'
+  fields = {'target': target, 'harness': harness}
+  launcher = LaunchPreparation(source)
+  prepared = launcher.summon(BroType, fields, manual=False)
+  assert isinstance(prepared.options, PreparedStart)
+  permission = source.syntax.permission(parse_permission(f'bro.{missing}=absent'))
+  denied = Authority.top().meet(Cap((Entry(permission, Pair()),)))
+  starter = start(source)
+  owner = PeerDescription(
+    'root', 'workspace', tmp_path, tmp_path, 'bro', False, None, (), 0, mission_record=starter
+  )
+  worker = BroType(cast(Any, object()))
+  control = LaunchControl(
+    ride='root',
+    types={'bro': worker},
+    peers=SimpleNamespace(
+      for_mission=lambda _: WorkerFacts('bro', 'workspace', allowance=source.root_allowance('root'))
+    ),
+    journal=cast(Any, object()),
+    audit_file=tmp_path / 'audit',
+    runtime_bundle=object(),
+    session_env={},
+    worker_container_spawner=cast(Any, object()),
+    session_spawner=cast(Any, object()),
+    installation=source.installation,
+    launcher=launcher,
+  )
+  opening = message('launch', {'type': 'bro', **fields})
+  owner = replace(owner, mission_record=replace(starter, authority=denied))
+  with pytest.raises(Refusal, match=f'use rule: {render_permission(permission)}'):
+    control._check_summon(opening, owner, worker, (), prepared)
+  owner = replace(owner, mission_record=replace(starter, authority=Authority.top()))
+  with pytest.raises(LaunchDenied, match=f"{missing} 'absent' is not installed"):
+    control._check_summon(opening, owner, worker, (), prepared)

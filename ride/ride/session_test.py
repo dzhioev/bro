@@ -40,7 +40,7 @@ from bro.workspace.paths import (
 from bro.workspace.settings import HomeSettings
 from ride import pending_launch
 from ride.attachments import AttachmentRequest
-from ride.authority_test_helper import mission, reading
+from ride.authority_test_helper import mission, reading, root_authority
 from ride.bro_worker import pending_bro
 from ride.repo_attachment import repository_attachment
 from ride.repository import Repository
@@ -159,7 +159,7 @@ def _scoped_store() -> dict[str, bytes]:
 def _launch_scope(**overrides) -> ride_session.ScopedLaunch:
   base = {
     'scoped': ScopedSecrets({'github'}, set()),
-    'mission': mission(),
+    **root_authority(mission()),
     'store': _scoped_store(),
   }
   base.update(overrides)
@@ -296,7 +296,7 @@ class _ContainerHarness:
       patch('bro.claude.harness.container_claude_state', return_value=([], {})),
       patch('ride.workspace.model.BoxedWorkspace.remove'),
       patch('ride.session._print_resume_hint'),
-      patch('ride.session.Reading.take', side_effect=lambda: reading()),
+      patch('ride.session.ConfigurationSnapshot.take', side_effect=lambda: reading()),
       patch('ride.session.local_trails_mounts', return_value=()),
       patch(
         'ride.workspace.docker.ContainerRuntimeResolver.resolve',
@@ -1859,7 +1859,9 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
   from bro.authority.rules import Mission
   from bro.broker.brotocol import request as message
   from ride import operator
-  from ride.authority_launch import request
+  from ride.authority_launch import LaunchPreparation, request
+  from ride.authority_scope import checked_recipe
+  from ride.authority_test_helper import continue_immediately
   from ride.bro_worker import BroType
   from ride.launch_control import LaunchControl
   from ride.peer_facts import WorkerFacts
@@ -1870,7 +1872,7 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
   for instance in ('a', 'b'):
     (store / 'creds' / f'github+{instance}.cred').write_text(instance + '-material')
   monkeypatch.setattr(credentials, 'STORE_DIR', str(store))
-  source = ride_session.Reading.take()
+  source = ride_session.ConfigurationSnapshot.take()
   root_request, _ = request(
     BroType,
     {
@@ -1914,7 +1916,8 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     session_env={},
     worker_container_spawner=cast(Any, object()),
     session_spawner=cast(Any, object()),
-    reading=source,
+    installation=source.installation,
+    launcher=LaunchPreparation(source),
   )
   control._prepared[token] = prepared
   pending_launch.write(
@@ -1959,6 +1962,8 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
         journal=journal,
         reply=lambda peer, result: replies.append(result),
         draining=lambda mission: False,
+        accepting=lambda mission: True,
+        continue_after=continue_immediately,
       )
       handler = control.commit if kind == 'operator.commit' else control.claim
       handler(cast(Any, context), 'operator', message(kind, args))
@@ -2038,8 +2043,7 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
   assert set(executed['talk'].split(',')) == host.descriptor.values['talk']
   assert journal.records[token].talk == host.descriptor.values['talk']
   assert (
-    executed['recipe']
-    == ride_session.checked_recipe(host.descriptor, source, ('echo:echo', '--llm')).dump()
+    executed['recipe'] == checked_recipe(host.descriptor, source, ('echo:echo', '--llm')).dump()
   )
 
 
@@ -2103,7 +2107,7 @@ def test_configured_record_reaches_harness_argv_and_banner(
   host_file = tmp_path / 'host.json'
   host_file.write_text(json.dumps(config))
   monkeypatch.setattr(host_config, 'HOST_CONFIG_FILE', host_file)
-  real_reading = ride_session.Reading.take
+  real_reading = ride_session.ConfigurationSnapshot.take
   spec = replace(
     _spec(bro='bro'),
     repo=None,

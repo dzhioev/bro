@@ -39,12 +39,12 @@ class ScopeRecipe:
 
 def launch_recipe(driver: SessionHarness, bro_name: str, llm: str | None) -> Recipe:
   from ride.authority_launch import request
-  from ride.authority_reading import Reading
   from ride.authority_scope import checked_recipe
   from ride.bro_worker import BroType
+  from ride.configuration_snapshot import ConfigurationSnapshot
 
   with launch_scope_errors():
-    reading = Reading.take()
+    reading = ConfigurationSnapshot.take()
     fields = {'target': bro_name, 'harness': driver.name}
     if llm is not None:
       fields['llm'] = llm
@@ -64,11 +64,11 @@ def scoped_secrets(
   recording: bool = True,
 ) -> ScopedSecrets:
   from ride.authority_launch import credentials_for, request
-  from ride.authority_reading import Reading
   from ride.bro_worker import BroType
+  from ride.configuration_snapshot import ConfigurationSnapshot
 
   with launch_scope_errors():
-    reading = Reading.take()
+    reading = ConfigurationSnapshot.take()
     fields = {
       'target': bro_name,
       'harness': scope.harness.name,

@@ -112,7 +112,7 @@ def test_installation_preserves_broken_persona_and_provider_faults(monkeypatch):
   import importlib.metadata
 
   from bro import registry
-  from ride.authority_reading import Configuration, Installation, Reading
+  from ride.configuration_snapshot import Configuration, ConfigurationSnapshot, Installation
 
   entries = (
     *registry._entry_points(),
@@ -126,7 +126,7 @@ def test_installation_preserves_broken_persona_and_provider_faults(monkeypatch):
   installation = Installation.take()
   assert 'fixture declaration failed' in installation.unavailable_bros['faulty-persona']
   assert 'fixture declaration failed' in installation.unavailable_providers['faulty']
-  reading = Reading(Configuration.parse({}), {}, installation)
+  reading = ConfigurationSnapshot(Configuration.parse({}), {}, installation)
   from ride.authority_scope import resolve_recipe
 
   spec = resolve_recipe(reading, 'bro-dev', 'bro', ('echo:echo', '--llm')).recipe

@@ -19,9 +19,14 @@ from bro.mcp import MCPServerSpec, ToolLayer, creds
 from bro.mission_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride.authority_launch import mission_view
-from ride.authority_reading import Configuration, HarnessReading, Installation, Reading
 from ride.authority_scope import configured_entries, configured_kinds, existence
 from ride.bro_worker import BroType
+from ride.configuration_snapshot import (
+  Configuration,
+  ConfigurationSnapshot,
+  HarnessConfiguration,
+  Installation,
+)
 
 
 def unbuilt() -> NoReturn:
@@ -86,8 +91,8 @@ def installation(monkeypatch):
   return Installation(
     {'child': Child(credential_presence=kinds), 'other': Other(credential_presence=kinds)},
     {
-      'native': HarnessReading(native, llm_key=True),
-      'auth': HarnessReading(auth, auth_kind='auth'),
+      'native': HarnessConfiguration(native, llm_key=True),
+      'auth': HarnessConfiguration(auth, auth_kind='auth'),
     },
     kinds,
     {'echo': frozenset({'provider_key'})},
@@ -101,7 +106,7 @@ def reading(installation, configuration=None, defaults=None, settings=None):
     'llm': {'native': 'echo:echo', 'auth': 'echo:echo'},
     **configuration.get('defaults', {}),
   }
-  return Reading(
+  return ConfigurationSnapshot(
     Configuration.parse(
       {**configuration, 'defaults': defaults_layer}, bros=installation.registered_bros
     ),
@@ -210,7 +215,9 @@ def test_configured_instances_are_target_harness_provider_scoped(installation):
   for target, harness, provider in product(
     ('child', 'other'), ('native', 'auth'), ('echo', 'other-provider')
   ):
-    probe = Descriptor('bro', {'target': target, 'harness': harness, 'provider': provider})
+    probe = source.rules.partial(
+      Request('bro', {'target': target, 'harness': harness, 'provider': provider}), source
+    )
     actual = base.evaluate(atom, probe, installation.declarations).use.matches(probe)
     assert actual == (target == 'child' and provider == 'echo')
   other_atom = Atom('bro', 'cred.other_key', 'other-secret')
@@ -279,7 +286,7 @@ def test_reading_validates_unregistered_default_syntax(tmp_path, installation, d
   (tmp_path / 'creds.json').write_text(json.dumps({'defaults': defaults}))
 
   with pytest.raises(ValueError):
-    Reading.take(host=tmp_path / 'absent', store=tmp_path, installation=installation)
+    ConfigurationSnapshot.take(host=tmp_path / 'absent', store=tmp_path, installation=installation)
 
 
 def test_home_settings_refuse_instance_entries(tmp_path, installation, home_settings_file):
@@ -288,7 +295,7 @@ def test_home_settings_refuse_instance_entries(tmp_path, installation, home_sett
   for entry in ('bro.cred=cookies+profile', 'bro.cred=cookies+* to @child'):
     home_settings_file.write_text('grant = [' + json.dumps(entry) + ']')
     with pytest.raises(ValueError, match='credential instances'):
-      Reading.take(
+      ConfigurationSnapshot.take(
         host=tmp_path / 'absent',
         store=tmp_path / 'absent',
         installation=installation,
@@ -506,7 +513,7 @@ def recipe_reading(installation, harness, spec):
   driver._llm_providers = (spec.TYPE,)
   installed = replace(
     installation,
-    harnesses={harness: HarnessReading(driver, llm_key=True)},
+    harnesses={harness: HarnessConfiguration(driver, llm_key=True)},
     provider_needs={spec.TYPE: frozenset({'provider_key'})},
   )
   return reading(installed, {'defaults': {'llm': {harness: format_recipe(spec)}}})
@@ -623,7 +630,9 @@ def test_configured_authority_agrees_with_configured_kinds_on_every_start(instal
   for target, harness, provider in product(
     installation.bros, installation.harnesses, installation.provider_needs
   ):
-    start = Descriptor('bro', {'target': target, 'harness': harness, 'provider': provider})
+    start = source.rules.partial(
+      Request('bro', {'target': target, 'harness': harness, 'provider': provider}), source
+    )
     held = configured_kinds(target, harness, provider, source)
     for kind in installation.credential_kinds:
       for instance in {source.picks(name).get(kind, '') for name in installation.bros}:
@@ -652,16 +661,16 @@ def test_later_starts_under_a_reading_do_no_per_target_work(installation, monkey
   start = Request('bro', {'target': 'child'})
   source.rules.start(start, Authority.top(), source)
   calls = []
-  picks = Reading.picks
+  picks = ConfigurationSnapshot.picks
   monkeypatch.setattr(
-    Reading, 'picks', lambda self, target: calls.append(target) or picks(self, target)
+    ConfigurationSnapshot, 'picks', lambda self, target: calls.append(target) or picks(self, target)
   )
   source.rules.start(start, Authority.top(), source)
   assert len(calls) <= len(installation.credential_kinds)
 
 
 def test_unset_harness_does_not_prevent_reading_or_explicit_summons(installation):
-  source = Reading(Configuration.parse({}), {}, installation)
+  source = ConfigurationSnapshot(Configuration.parse({}), {}, installation)
   with pytest.raises(ValueError, match='no recipe'):
     normalized(source, harness='native')
   with pytest.raises(ValueError, match='set "summon-harness" or "harness"'):
@@ -709,7 +718,7 @@ def test_passthrough_cannot_be_overridden_or_set_on_a_manual_start(installation)
 def test_layer_winners_are_per_harness_for_roots_and_summons(installation):
   from ride.authority_scope import checked_recipe, resolve_recipe
 
-  source = Reading(
+  source = ConfigurationSnapshot(
     Configuration.parse(
       {
         'defaults': {
@@ -749,7 +758,7 @@ def test_owned_recipes_bind_even_when_no_start_uses_them(installation, part):
   )
   with pytest.raises(ValueError, match=r'(defaults|other|home settings).llm.native.*invalid'):
     if part == 'settings':
-      Reading(
+      ConfigurationSnapshot(
         Configuration.parse({}),
         {},
         installation,
@@ -998,7 +1007,7 @@ def test_reading_freezes_the_home_stack(tmp_path, installation, home_settings_fi
   }
   host = tmp_path / 'host.json'
   host.write_text(json.dumps(config))
-  source = Reading.take(host=host, installation=installation)
+  source = ConfigurationSnapshot.take(host=host, installation=installation)
   config['homes']['test-home']['bros']['child']['llm']['native'] = 'uninstalled:model'
   host.write_text(json.dumps(config))
   from ride.authority_scope import resolve_recipe
@@ -1136,3 +1145,38 @@ def test_bro_cap_lowers_the_subtree_even_with_generations_left(installation):
   assert grandchild.value == 0
   with pytest.raises(ValueError, match=r'allowance 0.*homes.test-home.bros.child.summon-depth=1'):
     grandchild.check(Descriptor('webview'))
+
+
+@pytest.mark.parametrize('boundary', ['unbounded', 'revoke', 'limit'])
+def test_recorded_configured_base_keeps_layer_bounds(installation, boundary):
+  from bro.authority.records import dump_authority, load_authority
+  from ride.authority_launch import prepare_start
+
+  scope = 'bro.cred=active+work'
+  layer = {
+    'unbounded': {},
+    'revoke': {'revoke': [scope]},
+    'limit': {'limit': [f'{scope} for @other']},
+  }[boundary]
+  snapshot = reading(
+    installation, {'homes': {'test-home': {'bros': {'child': {'creds': ['active+work'], **layer}}}}}
+  )
+  request = Request('bro', {'target': 'child'})
+  prepared = prepare_start(snapshot, request)
+  restored = load_authority(json.loads(json.dumps(prepared.base)), snapshot.syntax)
+  assert dump_authority(restored, prepared.descriptor) == prepared.base
+  for configured in (None, {}, {'active': 'work'}, {'active': 'other'}):
+    probe = replace(prepared.descriptor, configured=configured)
+    permission = Atom('bro', 'cred.active', 'work')
+    allowed = restored.evaluate(permission, probe, snapshot.rules.types).use
+    assert allowed.matches(probe) == (boundary == 'unbounded' and configured == {'active': 'work'})
+    assert allowed.matches(probe, prepare=True) == (
+      boundary == 'unbounded' and (configured is None or configured == {'active': 'work'})
+    )
+
+
+def test_snapshot_does_not_treat_an_unreadable_source_as_missing(installation, tmp_path):
+  source = tmp_path / 'config'
+  source.mkdir()
+  with pytest.raises(ValueError, match=str(source)):
+    ConfigurationSnapshot.take(host=source, store=tmp_path / 'store', installation=installation)

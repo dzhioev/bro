@@ -64,7 +64,7 @@ def launches(monkeypatch, tmp_path) -> _Launches:
   bundle.__enter__.return_value = bundle
   monkeypatch.setattr(ride_session, 'resolve_runtime_bundle', lambda *_arguments: bundle)
   monkeypatch.setattr(ride_session, 'reexec_from_runtime', lambda *_arguments: None)
-  monkeypatch.setattr(ride_session.Reading, 'take', lambda: reading())
+  monkeypatch.setattr(ride_session.ConfigurationSnapshot, 'take', lambda: reading())
   monkeypatch.setattr(ride_session, 'hydrate', lambda _scoped: ({}, frozenset()))
   monkeypatch.setattr(CLAUDE, 'preflight_auth', lambda _spec, _scoped: None)
   result = _Launches()

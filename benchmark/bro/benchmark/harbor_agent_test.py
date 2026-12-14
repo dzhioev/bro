@@ -616,8 +616,13 @@ def test_trial_configuration_resolves_the_preset_for_root_and_summon(preset_name
   from bro.harness import Harness
   from bro.llm.providers import bind_recipe
   from bro.mission_types import installed_types
-  from ride.authority_reading import Configuration, HarnessReading, Installation, Reading
   from ride.authority_scope import checked_recipe, resolve_recipe
+  from ride.configuration_snapshot import (
+    Configuration,
+    ConfigurationSnapshot,
+    HarnessConfiguration,
+    Installation,
+  )
 
   preset = compose(workspace_root(), agents=preset_name, settings='smoke', tasks='smoke')['agents'][
     0
@@ -631,13 +636,13 @@ def test_trial_configuration_resolves_the_preset_for_root_and_summon(preset_name
   bro = type('TrialBro', (BaseBro,), {'name': preset['kwargs']['bro']})()
   installation = Installation(
     {bro.name: bro},
-    {harness: HarnessReading(driver)},
+    {harness: HarnessConfiguration(driver)},
     kinds,
     {expected.TYPE: frozenset(expected.needed_secrets())},
     {name: worker.authority_declaration(kinds) for name, worker in installed_types().items()},
   )
   configuration = trial_host_config(harness, text)
-  reading = Reading(
+  reading = ConfigurationSnapshot(
     Configuration.parse(configuration, home='benchmark'), {}, installation, home='benchmark'
   )
   root_harness = reading.resolve_harness(target=bro.name)

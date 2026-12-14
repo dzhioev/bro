@@ -47,8 +47,13 @@ def running():
 
 
 def apply(running, *changes):
-  return overrides.apply(
-    running.peers, running.journal, running.source, {'id': 'root-id', 'changes': list(changes)}
+  requested = overrides.changes(list(changes))
+  facts, record, mission = overrides.running_bro(running.peers, running.journal, 'root-id')
+  prepared = overrides.prepare_override(mission, requested, running.source)
+  installation = running.source.installation
+  proposed = overrides.check_override(mission, requested, prepared, installation)
+  return overrides.apply_authority(
+    running.peers, running.journal, installation, facts, record, proposed, requested
   )
 
 

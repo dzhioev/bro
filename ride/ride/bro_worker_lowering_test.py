@@ -56,9 +56,9 @@ from bro.workspace.paths import (
   workspace_tree,
 )
 from ride.authority_launch import credentials_for
-from ride.authority_reading import Reading
 from ride.authority_scope import checked_recipe, resolve_recipe
-from ride.authority_test_helper import mission, reading
+from ride.authority_test_helper import mission, reading, root_authority
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.repo_attachment import repository_attachment
 from ride.runtime_bundle import RuntimeBundle
 from ride.session_test import _prepared_container_environment
@@ -97,7 +97,7 @@ SESSION = 'session-ws'
 
 
 def _do_ride_environment(workspace_name: str, record: Mission) -> dict[str, str]:
-  assert isinstance(record.reading, Reading)
+  assert isinstance(record.reading, ConfigurationSnapshot)
   workspace = Workspace.open(workspace_name)
   spec = ride.session.load_resume_spec(workspace)
   assert spec is not None
@@ -376,7 +376,7 @@ class TestSummonLowering:
       json.loads(lowered.launch.env[ride.do_ride.RESOLVED_RECIPE_ENV])
       == checked_recipe(
         launch.record.descriptor,
-        cast(Reading, launch.record.reading),
+        cast(ConfigurationSnapshot, launch.record.reading),
         None if launch.llm is None else (launch.llm, 'summon llm'),
       ).dump()
     )
@@ -1144,7 +1144,7 @@ with session_broxy():
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=mission(grant=('@dev', 'bro.placement=join', 'bro.placement=unboxed')),
+    **root_authority(mission(grant=('@dev', 'bro.placement=join', 'bro.placement=unboxed'))),
     container_runtime=_container_runtime(),
     runtime_bundle=runtime_bundle,
   )
@@ -1333,7 +1333,7 @@ class TestClaudeSummonLowering:
       json.loads(lowered.launch.env[ride.do_ride.RESOLVED_RECIPE_ENV])
       == checked_recipe(
         launch.record.descriptor,
-        cast(Reading, launch.record.reading),
+        cast(ConfigurationSnapshot, launch.record.reading),
         None if launch.llm is None else (launch.llm, 'summon llm'),
       ).dump()
     )
@@ -1422,7 +1422,7 @@ class TestRunRootViaBroker:
         launch,
         workspace=workspace,
         bro='bro-dev',
-        mission=mission(),
+        **root_authority(mission()),
         container_runtime=_container_runtime(),
         runtime_bundle=MagicMock(),
         types={'test': TestMissionType},

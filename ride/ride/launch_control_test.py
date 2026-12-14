@@ -32,11 +32,12 @@ from bro.mission_types import (
 )
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT
 from ride import pending_launch
-from ride.authority_test_helper import mission, reading
+from ride.authority_launch import LaunchPreparation
+from ride.authority_test_helper import continue_immediately, mission, reading
 from ride.launch_control import LaunchControl
 from ride.operator import MissionIndexUnavailable
-from ride.peer_facts import WorkerFacts
-from ride.workspace.metadata import Isolation
+from ride.peer_facts import ParentContext, WorkerFacts
+from ride.workspace.metadata import Isolation, WorkspaceNotFound
 from ride.workspace.model import Workspace
 
 ROOT = 'ROOT'
@@ -167,10 +168,19 @@ class Peers:
     self.unattributable = False
     self.facts = {}
 
-  def resolve(self, context, peer):
+  def attributed_mission(self, context, peer):
     if self.unattributable:
       raise UnattributablePeer('no owner')
-    return self.owner
+    return self.owner.mission
+
+  def launch_parent(self, mission):
+    owner = replace(self.owner, mission_record=None)
+    attribution = self.attribution_for_mission(None, mission)
+    try:
+      workspace = Workspace.open(owner.workspace)
+    except WorkspaceNotFound:
+      return ParentContext(owner, attribution, (), Isolation.UNBOXED, None)
+    return ParentContext(owner, attribution, workspace.attachments, workspace.isolation, None)
 
   def add(self, mission, facts):
     self.facts[mission] = facts
@@ -181,7 +191,10 @@ class Peers:
   def for_mission(self, mission):
     if mission not in self.facts:
       raise UnattributablePeer('missing facts')
-    return self.facts[mission]
+    facts = self.facts[mission]
+    if mission == self.owner.mission:
+      facts.record = self.owner.mission_record
+    return facts
 
 
 class Context:
@@ -195,6 +208,11 @@ class Context:
 
   def draining(self, mission_id: str) -> bool:
     return mission_id in self.draining_missions
+
+  def accepting(self, mission):
+    return not self.draining(mission)
+
+  continue_after = staticmethod(continue_immediately)
 
   def deny(self, peer, error, *, type=None):
     self.denied.append((peer, error, type))
@@ -249,7 +267,8 @@ def _control(
     audit_file=tmp_path / 'audit.jsonl',
     runtime_bundle=runtime,
     session_env={'ONE': '1'},
-    reading=source,
+    installation=source.installation,
+    launcher=LaunchPreparation(source, peers.launch_parent),
     session_spawner=cast(Spawner, object()),
     worker_container_spawner=cast(
       Spawner,
@@ -427,17 +446,20 @@ def test_shipped_types_without_pass_fields_deny_passes(tmp_path, owner, worker_n
   host = Host()
   worker_type = worker_class(cast(Any, host))
   owner = replace(owner, mission_record=mission(top=True))
+  snapshot = reading()
+  peers = Peers(owner)
   control = LaunchControl(
     ride='ride',
     types={worker_name: worker_type},
-    peers=Peers(owner),
+    peers=peers,
     journal=cast(Any, object()),
     audit_file=tmp_path / 'audit.jsonl',
     runtime_bundle=SimpleNamespace(reference='/runtime'),
     session_env={},
     worker_container_spawner=cast(Spawner, object()),
     session_spawner=cast(Spawner, object()),
-    reading=reading(),
+    installation=snapshot.installation,
+    launcher=LaunchPreparation(snapshot, peers.launch_parent),
   )
 
   context = _handle(
@@ -497,7 +519,7 @@ def test_share_is_resolved_for_spawn(tmp_path, owner):
   control, _, _, host = _control(tmp_path, owner, _container())
   context = _handle(control, _message(share=[ref]))
   assert context.spawned
-  assert host.artifacts.resolved == [(ref, owner)]
+  assert host.artifacts.resolved == [(ref, replace(owner, mission_record=None))]
 
 
 def test_unreachable_share_is_denied(tmp_path, owner):
@@ -746,6 +768,8 @@ def test_manual_prepare_defers_exhausted_allowance_check_to_commit(allowance_con
     journal=SimpleNamespace(records={token: SimpleNamespace(parent=identifier, state='accepted')}),
     reply=lambda peer, result: replies.append(result),
     draining=lambda mission_id: False,
+    accepting=lambda mission: True,
+    continue_after=continue_immediately,
   )
   control.commit(
     context,
@@ -766,3 +790,121 @@ def test_other_mission_types_can_only_declare_jobs_or_containers(tmp_path, owner
   [(_, error, _)] = context.denied
   assert 'must declare a job or container' in error
   assert not context.spawned and not context.jobs and not context.expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interruption', ['cancel', 'override', 'parent ended'])
+async def test_summon_rechecks_the_tree_after_prepare(tmp_path, owner, monkeypatch, interruption):
+  import asyncio
+
+  from bro.authority.rules import Override
+  from bro.broker.dispatcher import Dispatcher, cancel_handler
+
+  control, worker, peers, _ = _control(tmp_path, owner, _container())
+  dispatcher = Dispatcher()
+  delivered = []
+  dispatcher.bind(cast(Any, SimpleNamespace(send=lambda peer, message: delivered.append(message))))
+  parent = dispatcher.journal.open(owner.mission, 'root', None, None, {}, type='bro')
+  dispatcher.live[owner.mission] = parent
+  dispatcher.workers[ROOT] = owner.mission
+  monkeypatch.setattr(
+    dispatcher,
+    '_supervisor_for',
+    lambda mission: SimpleNamespace(ending=False, settle=lambda: None),
+  )
+  dispatcher.on('launch', control.handle)
+  dispatcher.on('cancel', cancel_handler)
+
+  entered, release = asyncio.Event(), asyncio.Event()
+  prepare = control._launcher.prepare
+
+  async def paused(*args, **kwargs):
+    prepared = await prepare(*args, **kwargs)
+    entered.set()
+    try:
+      await release.wait()
+    except asyncio.CancelledError:
+      return prepared
+    return prepared
+
+  monkeypatch.setattr(control._launcher, 'prepare', paused)
+  opening = _message()
+  dispatcher.on_message(ROOT, opening)
+  [checking] = dispatcher._request_tasks
+  async with asyncio.timeout(10):
+    await entered.wait()
+    if interruption == 'cancel':
+      cancel = request('cancel', {'id': opening.request_id})
+      dispatcher.on_message(ROOT, cancel)
+      assert next(
+        result for result in delivered if result.request_id == cancel.request_id
+      ).payload == {'outcome': 'ok'}
+    elif interruption == 'override':
+      original = peers.owner.mission_record
+      assert original is not None
+      cap = Cap((Entry(Permission('test'), Pair()),))
+      updated = control._rules.check_override(
+        original, Override(cap=cap), original.descriptor, Authority.top()
+      )
+      peers.owner = replace(peers.owner, mission_record=updated)
+    else:
+      from bro.broker.supervisor import DeathReport
+
+      supervisor = SimpleNamespace(mission=parent.mission_id, peer=ROOT)
+      monkeypatch.setattr(dispatcher, '_retire', lambda _: None)
+      dispatcher._on_death(cast(Any, supervisor), DeathReport(reason='exit'))
+    release.set()
+    await checking
+
+  assert worker.calls == []
+  assert opening.request_id not in peers.facts
+  retained = dispatcher.journal.records[opening.request_id]
+  assert retained.parent == parent.mission_id
+  if interruption == 'cancel':
+    assert retained.reason == 'cancelled'
+    assert retained.settled and retained.accepted_at is None
+  elif interruption == 'override':
+    assert retained.reason is not None and 'use rule: test:' in retained.reason
+  else:
+    assert retained.reason == 'orphaned' and retained.accepted_at is None
+
+
+@pytest.mark.parametrize('failure', ['validity', 'unreadable'])
+def test_failed_prepare_refuses_before_lowering(tmp_path, owner, monkeypatch, failure):
+  control, worker, _, _ = _control(tmp_path, owner, _container())
+  if failure == 'unreadable':
+
+    async def unreadable(*args, **kwargs):
+      raise OSError('cannot read snapshot')
+
+    monkeypatch.setattr(control._launcher, 'prepare', unreadable)
+  context = _handle(control, _message(timeout=0) if failure == 'validity' else _message())
+  [(_, reason, _)] = context.denied
+  assert ('domain check' if failure == 'validity' else 'cannot read snapshot') in reason
+  assert worker.calls == []
+
+
+def test_summon_audits_the_prepared_parent_without_recapturing_it(tmp_path, owner, monkeypatch):
+  control, worker, peers, _ = _control(tmp_path, owner, _container())
+  context = Context()
+  prepared_tree = owner.tree
+  trail = 'prepare-trail'
+  monkeypatch.setattr(
+    peers, 'attribution_for_mission', lambda journal, mission: {'trail_id': trail}
+  )
+
+  def after_prepare(peer, ready, resume, *, opening=None):
+    def moved(prepared):
+      nonlocal trail
+      trail = 'later-trail'
+      peers.owner = replace(peers.owner, tree=tmp_path / 'changed')
+      resume(prepared)
+
+    continue_immediately(peer, ready, moved, opening=opening)
+
+  monkeypatch.setattr(context, 'continue_after', after_prepare)
+  opening = _message()
+  control.handle(cast(Any, context), ROOT, opening)
+  assert context.denied == []
+  assert worker.requests[0].owner.tree == prepared_tree
+  assert control._owners[opening.request_id]['trail_id'] == 'prepare-trail'
