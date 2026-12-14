@@ -38,6 +38,7 @@ Scenario containers synchronize with the harness through files on the shared
 no tty parsing on the critical path.
 """
 
+import asyncio
 import contextlib
 import json
 import os
@@ -65,8 +66,9 @@ from bro.authority.rules import Mission
 from bro.broker.brotocol import Message
 from bro.broker.dispatcher import Broker, Dispatcher, ping_handler, spawn_test_handler
 from bro.broker.runtime import Peer
-from bro.broker.transports.tcp import TcpServerTransport, parse_address
-from bro.worker_types import WorkerType
+from bro.broker.transport import Provisioned
+from bro.broker.transports.tcp import Endpoint, TcpServerTransport, parse_address
+from bro.mission_types import MissionType
 from bro.workspace.installation import installation_home
 from ride.authority_launch import request as authority_request
 from ride.authority_reading import Reading
@@ -78,13 +80,10 @@ from ride.repo_attachment import repository_attachment
 from ride.repository import Repository
 from ride.runtime_bundle import resolve_runtime_bundle
 from ride.workspace.docker import CONTAINER_BROKER_HOST, find_container_id
-from ride.workspace.spawn import DockerLaunchSpec, DockerSpawner
+from ride.workspace.spawn import SESSION_GRACE_PERIOD, DockerLaunchSpec, DockerSpawner
 
 pytestmark = [
   *host_docker.HOST_DAEMON_ONLY,
-  # a peer killed at broker teardown leaves its docker attach client un-awaited; the
-  # subprocess transport's __del__ then runs after its loop closed and raises the benign
-  # 'Event loop is closed', which GC surfaces in whatever test happens to run next
   pytest.mark.filterwarnings('ignore::pytest.PytestUnraisableExceptionWarning'),
 ]
 
@@ -120,7 +119,7 @@ def _root_mission(
   placements=('boxed',),
   passes=(),
   depth: int | None = None,
-  types: dict[str, type[WorkerType]] | None = None,
+  types: dict[str, type[MissionType]] | None = None,
   target: str = 'bro-dev',
   placement: str = 'boxed',
 ) -> Mission:
@@ -340,6 +339,8 @@ with client:
       report['transitions'].append(message.payload['transition'])
     elif message.type == 'message':
       report['worker'] = message.payload
+      if message.payload['cancel']:
+        client.send('cancel', {'id': launched.id})
     elif message.type == 'result':
       report['result'] = message.payload
       break
@@ -349,10 +350,21 @@ Path('/tree/.worker-container-report').write_text(json.dumps(report))
 
 _WORKER_CONTAINER_SCRIPT = b"""#!/var/ride/runtime/venv/bin/python
 import os
+import signal
 from pathlib import Path
 
 from bro.artifact import mint_artifact
 from bro.broker.client import Client
+
+shutdown = os.environ['WORKER_SHUTDOWN']
+
+if shutdown != 'natural':
+  def term(*_):
+    Path('/tree/term-received').touch()
+    if shutdown == 'cooperative':
+      raise SystemExit(42)
+
+  signal.signal(signal.SIGTERM, term)
 
 Path('/tree/worker-output').write_text('worker-container-e2e')
 artifact = mint_artifact('worker-output', timeout=30)
@@ -366,7 +378,13 @@ assert client is not None
 with client:
   ping = client.request('ping', {'worker': True}, 30)
   assert ping.payload == {'outcome': 'ok', 'value': {'worker': True}}, ping.payload
-  client.message(os.environ['BROKER_MISSION'], 'memo', {'ref': artifact.ref, 'port': ports['8080']})
+  client.message(os.environ['BROKER_MISSION'], 'memo', {
+    'ref': artifact.ref, 'port': ports['8080'], 'cancel': shutdown != 'natural',
+  })
+
+if shutdown != 'natural':
+  while True:
+    signal.pause()
 """
 
 
@@ -1096,13 +1114,18 @@ def _run_broker_scenario(
     ping_handler(context, peer, message)
 
   facade.on('ping', recording_ping)
-  facade.on('spawn', spawn_test_handler(child, spawner, timeout=mission_timeout))
+  facade.on(
+    'spawn',
+    spawn_test_handler(child, spawner, timeout=mission_timeout, grace_period=SESSION_GRACE_PERIOD),
+  )
 
   result: dict[str, int] = {}
   with pytest.MonkeyPatch.context() as monkeypatch:
     monkeypatch.setenv('HOME', str(env.home))
     thread = threading.Thread(
-      target=lambda: result.update(code=facade.run(root, spawner, type='bro'))
+      target=lambda: result.update(
+        code=facade.run(root, spawner, type='bro', grace_period=SESSION_GRACE_PERIOD)
+      )
     )
     thread.start()
     max_channels = 0
@@ -1784,7 +1807,15 @@ def _run_boxed_join_scenario(
       party_workspace=name,
       records_directory=str(records),
     )
-    context.spawn(member, exec_spawner, peer, talk=frozenset(), type='bro', timeout=600)
+    context.spawn(
+      member,
+      exec_spawner,
+      peer,
+      talk=frozenset(),
+      type='bro',
+      timeout=600,
+      grace_period=SESSION_GRACE_PERIOD,
+    )
 
   party_members = PartyMembers()
   transport = TcpServerTransport(broker_bind_hosts())
@@ -1798,7 +1829,9 @@ def _run_boxed_join_scenario(
   with pytest.MonkeyPatch.context() as monkeypatch:
     monkeypatch.setenv('HOME', str(env.home))
     thread = threading.Thread(
-      target=lambda: result.update(code=facade.run(root, docker_spawner, type='bro'))
+      target=lambda: result.update(
+        code=facade.run(root, docker_spawner, type='bro', grace_period=SESSION_GRACE_PERIOD)
+      )
     )
     thread.start()
     ready = env.tree(name) / '.e2e-ready'
@@ -3572,7 +3605,7 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
   from bro.bench import job as bench_job
   from bro.bench.job import BenchmarkType
   from bro.broker.job import CommandJob
-  from bro.worker_types import Job, LaunchRequest
+  from bro.mission_types import Job, LaunchRequest
   from ride.root import run_started_party
   from ride.runtime_bundle import RuntimeBundle
   from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
@@ -3626,7 +3659,7 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
       ),
       env=run.command.env,
     )
-    return Job(command, run.extension)
+    return replace(run, command=command)
 
   monkeypatch.setattr(BenchmarkType, 'launch', quick_launch)
   monkeypatch.setattr(bench_job, 'compose_missing', lambda: False)
@@ -3671,12 +3704,13 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
 # --- N: worker container registered type --------------------------------------
 
 
+@pytest.mark.parametrize('shutdown', ['natural', 'cooperative', 'stubborn'])
 def test_worker_container_runs_through_the_live_broker(
-  isolated_env: IsolatedEnv, monkeypatch
+  isolated_env: IsolatedEnv, monkeypatch, shutdown
 ) -> None:
   import ride.broker_root as broker_root
   from bro.broker.brotocol import Talk
-  from bro.worker_types import Container, LaunchRequest, WorkerContainer, WorkerType
+  from bro.mission_types import Container, LaunchRequest, MissionType, WorkerContainer
   from bro.workspace.paths import launch_dir
   from ride.artifacts import audit_file as artifact_audit_file
   from ride.runtime_bundle import RuntimeBundle
@@ -3685,7 +3719,7 @@ def test_worker_container_runs_through_the_live_broker(
   from ride.workspace.model import Workspace
   from ride.workspace.spawn import DockerLaunchSpec
 
-  class ContainerType(WorkerType):
+  class ContainerType(MissionType):
     name = 'container-e2e'
     default_timeout = 120.0
 
@@ -3716,13 +3750,15 @@ def test_worker_container_runs_through_the_live_broker(
             'worker.py': _WORKER_CONTAINER_SCRIPT,
           },
           command=('container-e2e-worker',),
-          env={'WORKER_MARKER': 'e2e'},
+          env={'WORKER_SHUTDOWN': shutdown},
           published_ports={8080: None},
-        )
+        ),
+        grace_period=2,
       )
 
   env = isolated_env
-  name = f'{_NAME_PREFIX}n-worker-container'
+  name = f'{_NAME_PREFIX}n-worker-{shutdown}'
+  previous_workers = set(env.workspaces_dir.glob('container-e2e-*'))
   workspace = Workspace.ensure(name, (repository_attachment(env.project, name),), Isolation.BOXED)
   runtime_bundle = RuntimeBundle(
     env.runtime_root / 'runtime' / env.runtime_bundle_hash,
@@ -3761,11 +3797,12 @@ def test_worker_container_runs_through_the_live_broker(
   report = json.loads(diagnostic)
   assert report['transitions'] == ['accepted', 'started']
   assert report['result']['outcome'] == 'failed'
-  assert report['result']['detail']['reason'] == 'exit'
-  assert report['result']['detail']['exit_code'] == 0
+  detail = report['result']['detail']
+  assert detail['reason'] == ('exit' if shutdown == 'natural' else 'cancelled')
+  assert detail['exit_code'] == {'natural': 0, 'cooperative': 42, 'stubborn': 137}[shutdown]
   assert report['worker']['ref'].startswith('sha256:')
   assert int(report['worker']['port']) > 0
-  assert not any(path.name.startswith('container-e2e-') for path in env.workspaces_dir.iterdir())
+
   artifact_audit = [json.loads(line) for line in artifact_audit_file(name).read_text().splitlines()]
   assert any(
     entry.get('event') == 'mint' and entry.get('ref') == report['worker']['ref']
@@ -3777,6 +3814,57 @@ def test_worker_container_runs_through_the_live_broker(
     entry['published_ports'] == [[int(report['worker']['port']), 8080]] for entry in worker_events
   )
   assert env.live_containers() == []
+  worker_workspaces = set(env.workspaces_dir.glob('container-e2e-*')) - previous_workers
+  if shutdown == 'natural':
+    assert not worker_workspaces
+  else:
+    [worker_workspace] = worker_workspaces
+    assert (worker_workspace / 'tree' / 'term-received').is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cooperative', [True, False])
+async def test_boxed_root_gets_sigterm_before_escalation(isolated_env, cooperative):
+  env = isolated_env
+  name = f'{_NAME_PREFIX}root-stop-{cooperative}'.lower()
+  source = f"""
+import signal
+from pathlib import Path
+
+def stop(*_):
+  Path('/tree/term-received').touch()
+  if {cooperative!r}:
+    raise SystemExit(42)
+
+signal.signal(signal.SIGTERM, stop)
+Path('/tree/ready-to-stop').touch()
+while True:
+  signal.pause()
+"""
+  launch = DockerLaunchSpec(
+    workspace_docker.Launch(
+      name=name,
+      command=[_RUNTIME_PYTHON, '-c', source],
+      env={},
+      secrets=(),
+      tty=False,
+      image=env.image,
+      runtime_bundle_hash=env.runtime_bundle_hash,
+      attachments=(repository_attachment(env.project, name),),
+    ),
+    capture_output=False,
+  )
+  channel = Provisioned(channel='test', host_endpoint=Endpoint(port=7321, token='test'))
+  async with asyncio.timeout(90):
+    child = await DockerSpawner().spawn(launch, channel, 'root', frozenset())
+    tree = env.tree(name)
+    async with asyncio.timeout(30):
+      while not (tree / 'ready-to-stop').exists():
+        await asyncio.sleep(0.05)
+    await child.stop(2)
+    assert await child.wait() == (42 if cooperative else 137)
+  assert (tree / 'term-received').is_file()
+  assert name not in env.live_containers()
 
 
 _PERMISSION_REFUSAL_ROOT = r"""

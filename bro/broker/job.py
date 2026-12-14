@@ -22,18 +22,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from bro.broker.spawn import ChildHandle
+from bro.broker.spawn import ChildHandle, StoppableChild
 
 # the fixed layout of a run directory
 OUTPUT_DIRECTORY = 'output'  # the job's own files, the ones the requester receives
 STDOUT_FILE = 'stdout'
 STDERR_FILE = 'stderr'
 STATUS_FILE = 'status.json'
-
-# seconds a killed job gets to end on SIGTERM before the group is SIGKILLed —
-# room for a command supervising resources of its own (containers, temp state)
-# to tear them down
-TERM_GRACE = 10.0
 
 
 @dataclass(frozen=True)
@@ -48,28 +43,41 @@ class CommandJob:
   env: dict[str, str]
 
 
-class _CommandHandle(ChildHandle):
+class _CommandHandle(StoppableChild):
   def __init__(self, process: asyncio.subprocess.Process):
     self._process = process
-
-  def _signal_group(self, signum: int) -> None:
-    # the group can be gone already (the process exited between the caller's
-    # check and this signal) — that is the kill succeeding, not an error
-    with contextlib.suppress(ProcessLookupError):
-      os.killpg(self._process.pid, signum)
+    self._signalled = False
 
   async def wait(self) -> int:
+    code = await self._wait_for_exit()
+    if self._stop_task is not None:
+      await asyncio.shield(self._stop_task)
+    return code
+
+  async def _wait_for_exit(self) -> int:
     return await self._process.wait()
 
-  async def kill(self) -> None:
-    if self._process.returncode is not None:
-      return
-    self._signal_group(signal.SIGTERM)
+  async def _ask_to_end(self) -> None:
     try:
-      await asyncio.wait_for(self._process.wait(), TERM_GRACE)
-    except TimeoutError:
-      self._signal_group(signal.SIGKILL)
-      await self._process.wait()
+      self._process.terminate()
+    except ProcessLookupError:
+      return
+    self._signalled = True
+
+  async def _wait_for_graceful_exit(self) -> None:
+    await self._wait_for_exit()
+    if not self._signalled:
+      return
+    while True:
+      try:
+        os.killpg(self._process.pid, 0)
+      except ProcessLookupError:
+        return
+      await asyncio.sleep(0.05)
+
+  async def _force_end(self) -> None:
+    with contextlib.suppress(ProcessLookupError):
+      os.killpg(self._process.pid, signal.SIGKILL)
 
   def output_tail(self) -> str:
     return ''

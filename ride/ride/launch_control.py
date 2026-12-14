@@ -14,27 +14,30 @@ from bro.authority.rules import Admission, Mission, Prepared
 from bro.base import credentials, log
 from bro.base.lulid import lulid
 from bro.broker.brotocol import TALK_RIGHTS, Talk
-from bro.worker_types import (
+from bro.mission_types import (
   ArtifactDenied,
   Container,
   Expect,
   Job,
   LaunchDenied,
   LaunchRequest,
+  MissionType,
   PeerDescription,
   Run,
-  Spawn,
   UnattributablePeer,
-  WorkerType,
   type_name,
 )
+from bro.quest import BRO
 from bro.workspace.paths import is_workspace_name
 from ride import pending_launch
 from ride.authority_launch import mission_view, request as authority_request
 from ride.authority_reading import Reading, SummonAllowance
+from ride.bro_worker import BroType, Session
 from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
+from ride.session_worker import SummonSession
 from ride.worker_container import WorkerContainerLaunch
+from ride.workspace.spawn import SESSION_GRACE_PERIOD
 
 if TYPE_CHECKING:
   from bro.broker.brotocol import Message
@@ -66,13 +69,14 @@ class LaunchControl:
     self,
     *,
     ride: str,
-    types: Mapping[str, WorkerType],
+    types: Mapping[str, MissionType],
     peers: Any,
     journal: Journal,
     audit_file: Path,
     runtime_bundle: Any,
     session_env: Mapping[str, str],
     worker_container_spawner: Spawner,
+    session_spawner: Spawner,
     reading: Reading,
   ):
     self.reading = reading
@@ -84,6 +88,7 @@ class LaunchControl:
     self._runtime_bundle = runtime_bundle
     self._session_env = dict(session_env)
     self._worker_container_spawner = worker_container_spawner
+    self._session_spawner = session_spawner
     self._prepared: dict[str, Prepared] = {}
     self._commits: dict[str, dict[str, Any]] = {}
     self._audit_passes: dict[str, tuple[str, ...]] = {}
@@ -122,7 +127,12 @@ class LaunchControl:
         ),
       )
       self._peers.add(request.id, facts)
-      run = worker_type.launch(request)
+      if request.type == BRO and isinstance(worker_type, BroType):
+        run = worker_type.prepare_session(request)
+      else:
+        run = worker_type.launch(request)
+        if not isinstance(run, (Job, Container)):
+          raise LaunchDenied(f'mission type {request.type!r} must declare a job or container')
       if request.passes and isinstance(run, Job):
         raise LaunchDenied(f"worker type {request.type!r} cannot honor 'pass' for this run")
       if request.share and isinstance(run, (Job, Expect)):
@@ -157,17 +167,18 @@ class LaunchControl:
     context: Dispatcher,
     peer: Peer,
     request: LaunchRequest,
-    run: Run,
+    run: Run | Session | Expect,
     talk: Talk,
   ) -> None:
-    if isinstance(run, Spawn):
+    if isinstance(run, Session):
       context.spawn(
-        run.launch,
-        run.spawner,
+        SummonSession(run.launch),
+        self._session_spawner,
         peer,
         type=request.type,
         talk=talk,
         timeout=request.timeout,
+        grace_period=SESSION_GRACE_PERIOD,
       )
       return
     if isinstance(run, Job):
@@ -176,6 +187,7 @@ class LaunchControl:
         peer,
         type=request.type,
         timeout=request.timeout,
+        grace_period=run.grace_period,
       )
       return
     if isinstance(run, Container):
@@ -192,6 +204,7 @@ class LaunchControl:
         type=request.type,
         talk=talk,
         timeout=request.timeout,
+        grace_period=run.grace_period,
       )
       return
     context.expect(
@@ -201,7 +214,7 @@ class LaunchControl:
       ready=lambda provisioned: self._ready(request, run, talk, provisioned),
     )
 
-  def _request(self, message: Message, owner: PeerDescription) -> tuple[LaunchRequest, WorkerType]:
+  def _request(self, message: Message, owner: PeerDescription) -> tuple[LaunchRequest, MissionType]:
     args = message.args
     unknown_type = args.get('type')
     if not isinstance(unknown_type, str):

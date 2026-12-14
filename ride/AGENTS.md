@@ -40,12 +40,13 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/authority_scope.py` — bro option defaults, credential gate-outcome manifests, wire mapping, existence checks, and layered bases.
 - `ride/authority_launch.py` — request/gift/cap mapping, descriptor-based credential hydration, live authority views, and resume-layer replacement.
 - `ride/root.py` — supervision of either neutral started-party launch for roots and manually launched children, behind the broker availability gate.
-- `ride/broker_root.py` — broker-root composition over the installed `bro.worker_types` classes, the common launch control, and artifact kinds.
+- `ride/broker_root.py` — broker-root composition over the installed `bro.mission_types` classes, the common launch control, and artifact kinds.
   The channel listener binds loopback plus the Docker bridge gateway when that is an address of this host.
-- `ride/bro_worker.py` — the registered bro worker type and summon lowering:
-  admitted descriptors, placement, the manual expectation, lifecycle projection, `SummonLaunchSpec`, and `SummonSpawner`.
+- `ride/bro_worker.py` — the registered bro mission type and summon lowering:
+  admitted descriptors, placement, the manual expectation, and lifecycle projection.
   Started parties go through the common isolation-parameterized launcher and carry a resume spec;
   joined members run in the summoner’s existing tree with member-scoped records and no resume.
+- `ride/session_worker.py` — starts roots and summons as session workers.
 - `ride/launch_control.py` — starter attribution, common admission under the root reading, mission records, authority reads, operator commits, run lowering, and launch audit.
 - `ride/worker_container.py` — container execution for core `WorkerContainer` declarations:
   off-loop broker lowering with coordinated image builds and pruning, detached throwaway workspaces, passed-instance store hydration, artifact views, and requested-or-available loopback port allocation and facts;

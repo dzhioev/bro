@@ -23,7 +23,7 @@ dependencies = [
 [project.entry-points."bro.bros.bro"]
 browser = "bros.browser:Browser"
 
-[project.entry-points."bro.worker_types"]
+[project.entry-points."bro.mission_types"]
 webview = "bro.webview.worker:WebviewType"
 
 [project.entry-points."bro.toolsets"]

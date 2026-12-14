@@ -16,14 +16,14 @@ from bro.authority.rules import Mission
 from bro.base import log
 from bro.broker.dispatcher import PING, Broker, ping_handler
 from bro.broker.journal import Journal
-from bro.broker.spawn import LaunchSpec, Spawner
+from bro.broker.spawn import LaunchSpec
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
+from bro.mission_types import MissionType, installed_types
 from bro.quest import BRO, LAUNCH
-from bro.worker_types import WorkerType, installed_types
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, launch_dir
 from ride.artifacts import ArtifactControl, ArtifactStore, JobArtifacts
 from ride.authority_reading import Reading
-from ride.bro_worker import BroFacts, Placement, SummonSpawner
+from ride.bro_worker import BroFacts, Placement
 from ride.launch_control import LaunchControl
 from ride.operator import (
   ARTIFACT_FETCH,
@@ -34,10 +34,12 @@ from ride.operator import (
 )
 from ride.peer_facts import PeerFacts, WorkerFacts
 from ride.runtime_bundle import RuntimeBundle
+from ride.session_worker import SessionSpawner
 from ride.worker_container import WorkerContainerSpawner
 from ride.workspace.docker import ContainerRuntimeResolver, bridge_gateway
 from ride.workspace.model import Workspace
 from ride.workspace.spawn import (
+  SESSION_GRACE_PERIOD,
   DockerLaunchSpec,
   DockerSpawner,
   ExecSpawner,
@@ -55,7 +57,6 @@ class RideHost:
   journal: Any
   session_env: dict[str, str]
   runtime_bundle: RuntimeBundle
-  summon_spawner: SummonSpawner
   reading: Reading
 
 
@@ -82,7 +83,7 @@ def run_root_via_broker(
   session_env: Mapping[str, str] = MappingProxyType({}),
   container_runtime: ContainerRuntimeResolver,
   runtime_bundle: RuntimeBundle,
-  types: Mapping[str, type[WorkerType]] | None = None,
+  types: Mapping[str, type[MissionType]] | None = None,
 ) -> int:
   """Run a root peer and serve launch through the installed worker types."""
   reading = cast(Reading, mission.reading)
@@ -118,13 +119,9 @@ def run_root_via_broker(
     root_path=workspace.path,
   )
   artifacts = ArtifactStore(workspace, root_boxed=isinstance(launch, DockerLaunchSpec))
-  if isinstance(launch, DockerLaunchSpec):
-    root_spawner: Spawner = docker_spawner
-  elif isinstance(launch, ProcessLaunchSpec):
-    root_spawner = process_spawner
-  else:
+  if not isinstance(launch, (DockerLaunchSpec, ProcessLaunchSpec)):
     raise TypeError(f'unsupported root launch {type(launch).__name__}')
-  summon_spawner = SummonSpawner(
+  session_spawner = SessionSpawner(
     docker_spawner,
     process_spawner,
     exec_spawner,
@@ -157,22 +154,22 @@ def run_root_via_broker(
     reading=reading,
     session_env=dict(session_env),
     runtime_bundle=runtime_bundle,
-    summon_spawner=summon_spawner,
   )
   classes = installed_types() if types is None else dict(types)
   for name, worker_type in classes.items():
     if worker_type.name != name:
       raise ValueError(f'worker type mapping key {name!r} names class {worker_type.name!r}')
-  worker_types = {name: worker_type(host) for name, worker_type in classes.items()}
+  mission_types = {name: worker_type(host) for name, worker_type in classes.items()}
   control = LaunchControl(
     ride=workspace.name,
-    types=worker_types,
+    types=mission_types,
     peers=facts,
     journal=facade.journal,
     audit_file=launch_dir() / f'{workspace.name}.jsonl',
     runtime_bundle=runtime_bundle,
     session_env=session_env,
     worker_container_spawner=worker_container_spawner,
+    session_spawner=session_spawner,
     reading=reading,
   )
   facade.on(PING, ping_handler)
@@ -199,7 +196,7 @@ def run_root_via_broker(
   facade.subscribe(facts.observe_journal)
   facade.subscribe(control.audit_event)
   facade.subscribe(control.observe_journal)
-  for worker_type in worker_types.values():
+  for worker_type in mission_types.values():
     for subscriber in worker_type.subscribers():
       facade.subscribe(subscriber)
 
@@ -211,8 +208,9 @@ def run_root_via_broker(
   with contextlib.closing(artifacts):
     return facade.run(
       launch,
-      root_spawner,
+      session_spawner,
       type=BRO,
+      grace_period=SESSION_GRACE_PERIOD,
       end_on_sigterm=True,
       lifetime=lifetime,
       timeout=None

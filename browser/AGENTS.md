@@ -1,6 +1,6 @@
 # Browser
 
-The `bro-browser` member publishes the `browser` persona and its page reader, the registered `webview` worker type, its owner and setup commands, and its container-side daemon and capture process.
+The `bro-browser` member publishes the `browser` persona and its page reader, the registered `webview` mission type, its owner and setup commands, and its container-side daemon and capture process.
 It depends on core for broker and artifact contracts, on `bro-ride` for setup's foreground worker run, and on the MCP SDK for the Playwright stdio client.
 Only `bro.webview.setup` imports `ride`;
 the persona declaration, registered type, and mounted toolsets stay dependency-light because every launch-scope fold and broker root loads them.
@@ -33,7 +33,7 @@ Run `sync-scripts --project browser` after adding or removing a CLI, and build t
 `browser` is the semantic interface to webview missions.
 It navigates and extracts:
 before browsing, it refuses a request or instruction that asks for analysis, suggesting an extraction-only rewording.
-Its own seed grants the whole webview worker type, while profile selection, a visible view, and page downloads require the guarded `webview.cred`, `webview.vnc`, and `webview.downloads` permissions.
+Its own seed grants the whole webview mission type, while profile selection, a visible view, and page downloads require the guarded `webview.cred`, `webview.vnc`, and `webview.downloads` permissions.
 It mounts `webview::`, `browser::`, and only `fetch`, `list`, `read` and `grep` from `artifact::`, withholds Claude's file, shell, and web tools, and closes a webview before answering a one-shot request.
 It is not attachable, so its summons start detached whatever the summoner's attachment.
 Its answers omit element refs, page markup such as snapshot syntax or HTML, and tool names;

@@ -19,8 +19,8 @@ A distribution contributes through these `[project.entry-points]` groups of its 
 - `bro.credential_sources` — minting source types
 - `bro.brog.backends` — task-tracker backends
 - `bro.session_commands` — console scripts exposed on a managed session's PATH
-- `bro.worker_types` — worker classes served through the common `launch` kind;
-  each entry's name matches its `bro.worker_types.WorkerType.name`
+- `bro.mission_types` — mission classes served through the common `launch` kind;
+  each entry's name matches its `bro.mission_types.MissionType.name`
 - `bro.attachment_types` — typed workspace attachment objects, `<name> = "<module>:<object>"`;
   each object derives from `ride.attachments.AttachmentType` and its `name` matches the entry ([ride](ride.md#attachments))
 - `bro.harnesses` — one installed driving-harness object per entry, `<name> = "<module>:<object>"`;
@@ -402,6 +402,19 @@ The remote consumer opens only paths below refs it fetched in that view.
 The host enforces reach and confines tree mints, but the consumer must still open only its fetched file.
 A persona without a shell gets refs for its own files through the explicitly mounted `artifact::mint` tool;
 that grant makes its whole tree available to tools that send files outward ([ride](ride.md#sharing-artifacts-between-peers)).
+
+## Declaring a mission type
+
+Register a `MissionType` subclass in `bro.mission_types` under its `name`.
+The class declares the permission options and maps request fields to option values and request content.
+Its `talk` method selects chat rights, and its `launch` method describes the worker for an admitted request:
+
+- `Job(command, grace_period=…)` runs a command with an explicit environment in a run directory and collects its output.
+- `Container(spec, grace_period=…)` runs a `WorkerContainer` declaring a build context over the runtime image, a command, environment and port bindings.
+
+The grace period is the number of seconds to wait after SIGTERM before forcing the worker to stop.
+The launcher starts and stops the worker; the declaration supplies no spawner.
+The built-in `bro` mission type runs a managed session instead.
 
 ## Adding a watch handler
 

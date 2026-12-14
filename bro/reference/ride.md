@@ -988,13 +988,14 @@ A proxy-less *summoned child* cannot report its result
 The live broker registers the reserved `ping` kind, so a session can verify its channel with `broker request ping '{}'`;
 the journal projection logs the root's host-anchored mission
 — its launch carries the mission id in `BROKER_MISSION` beside the channel, and the host process is the owner;
-and the `launch` kind handler over the installed `bro.worker_types` registry, including the bro, benchmark, and webview types.
+and the `launch` kind handler over the installed `bro.mission_types` registry, including the bro, benchmark, and webview types.
 The root provisions its mission record and registers the operator channel.
-`LaunchControl` checks the [permission rules](permissions.md) before dispatch; worker types declare options and run admitted work, without making their own permission checks.
+`LaunchControl` checks the [permission rules](permissions.md) before dispatch; mission types declare options and workers without starting them or making their own permission checks.
 Because the channel sits on the critical path of every launch, a broker defect would too
 — `BROKER_DISABLED` (presence-checked, parallel to `TRAILS_DISABLED`) is the kill-switch that skips broker provisioning and dispatch entirely, so no launcher starts a broxy.
 The broker-less path runs `docker start -a -i` in boxed isolation and a plain runner spawn in unboxed isolation.
 The post-exit finish (resume hint, `--drop`) runs after `Broker.run()` returns, so it is identical on both paths.
+Under broker supervision, ending a root asks its session to exit on SIGTERM and gives it the same grace period as a summoned session.
 
 While an interactive root owns the terminal
 — from the attached child's spawn to its exit
@@ -1011,7 +1012,7 @@ workspace removal (`--drop`, `ride clean`) deletes it with the workspace.
 
 ### Worker containers
 
-A registered worker type can return a core `Container(WorkerContainer(…))` run without importing ride.
+A mission type can [declare a container worker](extending.md#declaring-a-mission-type) without importing ride.
 The shipped `webview` type is a browser worker container driven through `webview open`, `mission ask`, and `webview close`;
 its optional noVNC loopback view requires `webview.vnc`, its page downloads require `webview.downloads`, and every webview launch requires `webview`.
 `webview open --cookies <instance>` passes one `cookies` profile into the worker's scoped store, while `--vnc --port <port>` requests the noVNC host port.
@@ -1050,7 +1051,7 @@ a clean exit removes the throwaway workspace, while a failed or killed worker ke
 ### Summoning another bro
 
 A session can summon another bro over its channel.
-The summon surfaces are wrappers over `launch {type: bro, …}`, the same request kind every registered worker type uses.
+The summon surfaces are wrappers over `launch {type: bro, …}`, the same request kind every registered mission type uses.
 The target runs as a one-shot, non-TTY session that either starts a party of its own or joins the summoner’s party.
 A *manual* summon instead has the user launch the child themselves either interactively or one-shot;
 see "Manual summon" below.
@@ -1135,11 +1136,11 @@ underneath it are two client surfaces over the same request, each split into the
   and the session's replies to a child render no line but reach the session watch's handlers.
   A child's service marks (`accepted`, `started`, `trail`, `listening`) and either end's memos are quiet lines;
   notices, questions, replies, refusals, ends, denials, and watch-gap lines wake the session.
-  An optional worker type narrows the child missions it streams.
+  An optional mission type narrows the child missions it streams.
   An event-retention gap prints a notice, re-arms from the current head, and repeats the retained replay.
   `quest cancel <id> [--timeout <seconds>]` ends a bro quest this session owns and waits for it to end;
   it exits 0 once the quest has ended and 3 when the bound passes first, the end still on its way.
-  `mission check|history|memo|notice|reply|ask|share|list|watch|cancel` is the corresponding universal surface for every worker type:
+  `mission check|history|memo|notice|reply|ask|share|list|watch|cancel` is the corresponding universal surface for every mission type:
   Chat payloads are JSON objects, and `history --seq N` recovers one full retained entry.
   A blocking `mission ask` has the same exits and reply handling as `quest ask`, printing a JSON payload and putting `<json>` in the ready counter-question command.
   `share <id> <ref> [--timeout <seconds>]` hands an owner-reachable artifact to a live worker.
@@ -1214,7 +1215,7 @@ the token works with `quest check` / `quest list` / `mission watch`, reading as 
 ### Summon allowance
 
 Every mission records how many more generations may start below it.
-Launching any worker type requires an allowance of at least 1:
+Launching any mission type requires an allowance of at least 1:
 a summon, a joined bro, a webview and a benchmark all consume one generation.
 
 A root takes the last `summon-depth` in its installation's home settings, host `defaults` and `homes.<installation home>`, or the framework default when none sets it.
@@ -1234,7 +1235,7 @@ A resumed session is a fresh root and receives a root allowance from its new rea
 
 Host side, `PeerFacts` (`ride/ride/peer_facts.py`) holds a generic `WorkerFacts` row keyed by the mission a peer undertakes:
 type, workspace, the session records directory where it is not the workspace's own, expected/artifact-view state, published ports, summon allowance with its sources, and a type-owned extension.
-The extension is the `bro.worker_types.Extension` a type's run carries, and its `view()` is the JSON the host lists and audits for it;
+The extension is the `bro.mission_types.Extension` a type's run carries, and its `view()` is the JSON the host lists and audits for it;
 the bro extension carries its name, resolved placement, and a joined member's name.
 The journal's host-anchored mission seeds the root row;
 an authorized launch adds its worker row before starting, with a started bro’s channel-named workspace or the claimed workspace for an expected bro filled at launch;
@@ -1252,8 +1253,8 @@ A child with summon attribution records `summoned_by` with the summoner's curren
 A native tool summon also names the step containing the response and the id of the tool call in that response.
 Owner attribution has one shape in the audit: `{workspace, type, extension?, trail_id?}`, with the owner's extension view.
 The trail is read from the pointer under that session's records directory for every request because a harness may move a session to a new trail mid-run, with the answered quest’s journal `trail` mark as fallback.
-The authorized spawn carries its `SummonSpawner` into the dispatcher with the requesting peer as parent.
-`SummonSpawner` lowers the request off-loop through the started-party launcher or joined-member builder, then dispatches its concrete Docker, process, or member-exec description;
+The dispatcher records the requesting peer as parent.
+The session launcher lowers the admitted request off-loop and starts it as a new workspace or a joined member;
 a grandchild’s lifecycle routes to the child that summoned it, and root exit still tears down the whole tree.
 Every event lands a host log line and a durable audit row under `<runtime-root>/launch/<name>.jsonl`.
 Each row keys the ride under `ride`, using the root workspace name.
@@ -1263,11 +1264,11 @@ a join reports the isolation it inherits and its member name from its spawn on, 
 Live readers never read that audit back:
 check, list, watch, and the session-local statusLine projector query the caller-scoped in-memory journal over their own broker channel, so the same surfaces work at any summon depth.
 Quest verbs keep the bro workflow's type filter, while the mission surface, turn-end guards, and statusLine account for every owned mission.
-The statusLine places a child's pending question beside its live summon, renders another live launch as its worker type, and keeps the most recent terminal outcome briefly visible.
+The statusLine places a child's pending question beside its live summon, renders another live launch as its mission type, and keeps the most recent terminal outcome briefly visible.
 The scope is the quests the caller requested and nothing beneath them;
 it excludes the parent-owned quest that the caller's own worker answers.
 A peer reads its live descriptor and authority through its broker channel; the banner exposes that view without participating in enforcement.
-On a normal interactive quit, the session warns on the terminal about its live direct launches, naming each target or worker type, mission id, age, and any known trail.
+On a normal interactive quit, the session warns on the terminal about its live direct launches, naming each target or mission type, mission id, age, and any known trail.
 It then stops and reaps the spawned work from the leaves up, including members that share the exiting session's container, and detaches manual summons.
 A spawned worker gets a bounded chance to finish on termination before it is killed.
 A result lost on exit stays recoverable from the child's trail.
@@ -1329,7 +1330,7 @@ Peers pass files by content-addressed reference through the ride's store the lau
   A persona that only reads artifacts mounts `fetch`, `list`, `read` and `grep` by name instead of mounting the whole toolset.
 - Reach follows the launch tree, and nothing a peer says widens it:
   a mint is readable by the minting peer and its summoners up to the ride root;
-  a launch request's `share` list (`summon --share <ref>`, the service tool's `share` field, or another worker type's corresponding launch argument) hands refs the owner itself can read down as the mission opens;
+  a launch request's `share` list (`summon --share <ref>`, the service tool's `share` field, or another mission type's corresponding launch argument) hands refs the owner itself can read down as the mission opens;
   and `mission share <id> <ref>` gives one such ref to a live mission owned by the caller,
   provided the mission's talk carries the owner to its worker at all
   — `owner.say`, `owner.question`, or a reply to a `worker.question`

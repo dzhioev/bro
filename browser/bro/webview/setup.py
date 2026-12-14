@@ -8,6 +8,7 @@ import sys
 from typing import Any, BinaryIO, NoReturn, cast
 
 from bro.base import credentials
+from bro.mission_types import WorkerContainer
 from bro.webview.capture_protocol import CAPTURE_OPTIONS_ENV, EXCHANGE_MAX_BYTES
 from bro.webview.profile import (
   ProfileError,
@@ -19,7 +20,6 @@ from bro.webview.profile import (
   validate_storage_state,
 )
 from bro.webview.worker import VNC_PORT, WEBVIEW, _dockerfile, vnc_url
-from bro.worker_types import WorkerContainer
 
 
 class SetupError(Exception):

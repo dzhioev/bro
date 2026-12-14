@@ -51,7 +51,7 @@ class FakeHandle:
   async def wait(self):
     return await self.exit
 
-  async def kill(self):
+  async def stop(self, grace_period):
     self.killed = True
     if self.release is not None:
       await self.release.wait()
@@ -121,7 +121,9 @@ def _request(kind, args, quest):
 
 def _spawn_handler(spawner: Spawner):
   def handle(context, peer, message):
-    context.spawn(LaunchSpec(), spawner, peer, talk=frozenset(), type='bro', timeout=None)
+    context.spawn(
+      LaunchSpec(), spawner, peer, talk=frozenset(), grace_period=0.2, type='bro', timeout=None
+    )
 
   return handle
 
@@ -205,7 +207,13 @@ async def test_a_handler_raising_after_opening_its_record_gets_no_second_answer(
 
   def open_then_crash(context, peer, message):
     context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     )
     raise RuntimeError('after open')
 
@@ -261,7 +269,7 @@ def test_a_primitive_failing_before_supervision_is_denied_without_a_record(caplo
   dispatcher.on(
     'work',
     lambda context, peer, message: context.job(
-      CommandJob(('true',), {}), peer, type='benchmark', timeout=None
+      CommandJob(('true',), {}), peer, grace_period=0.2, type='benchmark', timeout=None
     ),
   )
 
@@ -282,7 +290,13 @@ async def test_a_supervisor_failing_to_begin_ends_its_record_with_one_launch_fai
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
 
@@ -347,7 +361,7 @@ async def test_job_output_open_failure_closes_the_journal_record():
   dispatcher.on(
     'job',
     lambda context, peer, message: context.job(
-      CommandJob(('true',), {}), peer, type='benchmark', timeout=None
+      CommandJob(('true',), {}), peer, grace_period=0.2, type='benchmark', timeout=None
     ),
   )
   dispatcher.on_message('requester', _request('job', {}, 'job'))
@@ -367,7 +381,13 @@ async def test_spawn_launch_failure_synthesizes_one_terminal():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
   dispatcher.on_message('requester', _request('work', {}, 'work'))
@@ -411,7 +431,13 @@ async def test_messages_sent_during_launch_follow_started_in_the_journal():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
   dispatcher.on_message('requester', _request('work', {}, 'work'))
@@ -433,7 +459,13 @@ async def test_spawned_quest_marks_lifecycle_and_routes_only_its_worker():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
   dispatcher.on_message('requester', _request('work', {'prompt': 'go'}, 'work'))
@@ -468,7 +500,13 @@ async def test_result_disarms_the_deadline_while_the_worker_stays_routable():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), timeout=10, type='bro'
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      timeout=10,
+      type='bro',
     ),
   )
   dispatcher.on(PING, ping_handler)
@@ -525,6 +563,7 @@ async def test_none_timeout_leaves_the_started_mission_unbounded():
       cast(Spawner, runtime),
       peer,
       talk=frozenset(),
+      grace_period=0.2,
       timeout=None,
       type='bro',
     ),
@@ -546,7 +585,13 @@ async def test_process_cannot_emit_dispatcher_or_worker_marks():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
   dispatcher.on_message('requester', _request('work', {}, 'work'))
@@ -777,7 +822,7 @@ def test_spawn_and_expect_require_explicit_talk():
   spawner = cast(Spawner, runtime)
   with pytest.raises(TypeError, match='talk'):
     dispatcher.spawn(  # type: ignore[call-arg]
-      LaunchSpec(), spawner, 'requester', type='bro', timeout=None
+      LaunchSpec(), spawner, 'requester', grace_period=0.2, type='bro', timeout=None
     )
   with pytest.raises(TypeError, match='talk'):
     dispatcher.expect(  # type: ignore[call-arg]
@@ -789,11 +834,16 @@ def test_spawn_and_job_require_an_explicit_timeout():
   dispatcher, runtime = _dispatcher()
   with pytest.raises(TypeError, match='timeout'):
     dispatcher.spawn(  # type: ignore[call-arg]
-      LaunchSpec(), cast(Spawner, runtime), 'requester', type='bro', talk=frozenset()
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      'requester',
+      grace_period=0.2,
+      type='bro',
+      talk=frozenset(),
     )
   with pytest.raises(TypeError, match='timeout'):
     dispatcher.job(  # type: ignore[call-arg]
-      CommandJob(('true',), {}), 'requester', type='benchmark'
+      CommandJob(('true',), {}), 'requester', grace_period=0.2, type='benchmark'
     )
 
 
@@ -1137,7 +1187,13 @@ async def test_worker_death_synthesizes_one_failed_result():
   dispatcher.on(
     'work',
     lambda context, peer, message: context.spawn(
-      LaunchSpec(), cast(Spawner, runtime), peer, talk=frozenset(), type='bro', timeout=None
+      LaunchSpec(),
+      cast(Spawner, runtime),
+      peer,
+      talk=frozenset(),
+      grace_period=0.2,
+      type='bro',
+      timeout=None,
     ),
   )
   dispatcher.on_message('requester', _request('work', {}, 'work'))
@@ -1157,7 +1213,9 @@ async def test_sigterm_ends_an_owning_run_through_its_teardown():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   run = asyncio.create_task(
-    dispatcher.run(LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, type='bro')
+    dispatcher.run(
+      LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, grace_period=0.2, type='bro'
+    )
   )
   await _settle()
   assert runtime.handle is not None
@@ -1181,7 +1239,9 @@ async def test_an_owning_run_holds_sigterm_through_its_teardown():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   run = asyncio.create_task(
-    dispatcher.run(LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, type='bro')
+    dispatcher.run(
+      LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, grace_period=0.2, type='bro'
+    )
   )
   await _settle()
   assert runtime.handle is not None
@@ -1207,7 +1267,9 @@ def test_a_run_leaves_the_processs_sigterm_alone_unless_asked():
       runtime = FakeRuntime()
       dispatcher = Dispatcher()
       dispatcher.bind(cast(Runtime, runtime))
-      task = asyncio.create_task(dispatcher.run(LaunchSpec(), cast(Spawner, runtime), type='bro'))
+      task = asyncio.create_task(
+        dispatcher.run(LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro')
+      )
       await _settle()
       assert runtime.handle is not None
       runtime.handle.exit.set_result(7)
@@ -1308,13 +1370,13 @@ async def test_drain_reaps_descendants_before_their_parent_and_detaches_expected
     grandchild = runtime.handles['grandchild']
     grandchild.release = asyncio.Event()
     stopping = asyncio.Event()
-    kill = grandchild.kill
+    stop = grandchild.stop
 
-    async def stop_grandchild():
+    async def stop_grandchild(grace_period):
       stopping.set()
-      await kill()
+      await stop(grace_period)
 
-    monkeypatch.setattr(grandchild, 'kill', stop_grandchild)
+    monkeypatch.setattr(grandchild, 'stop', stop_grandchild)
 
     request('requester', DRAIN, 'prepare', prepare=True)
     assert (await received('prepare')).payload['value']['active']
@@ -1341,7 +1403,9 @@ async def test_root_exit_keeps_closing_live_quests_as_killed():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   dispatcher.on('work', _spawn_handler(cast(Spawner, runtime)))
-  run = asyncio.create_task(dispatcher.run(LaunchSpec(), cast(Spawner, runtime), type='bro'))
+  run = asyncio.create_task(
+    dispatcher.run(LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro')
+  )
   await _settle()
   root_peer = dispatcher.root
   assert root_peer is not None
@@ -1475,7 +1539,9 @@ async def test_root_timeout_is_enforced_by_supervision():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   async with asyncio.timeout(2):
-    code = await dispatcher.run(LaunchSpec(), cast(Spawner, runtime), type='bro', timeout=0.01)
+    code = await dispatcher.run(
+      LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro', timeout=0.01
+    )
   [root] = dispatcher.journal.records.values()
   assert code != 0
   assert root.reason == 'timeout'

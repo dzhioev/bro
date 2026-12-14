@@ -138,6 +138,16 @@ def _stream(
 
 
 class TestRunStreaming:
+  def test_reports_the_print_process_identity(self, tmp_path, store, waiters, monkeypatch):
+    record = tmp_path / 'harness.json'
+    monkeypatch.setenv(workspace_session.HARNESS_PROCESS_RECORD_ENV, str(record))
+    with workspace_session.record_harness_processes():
+      run = _stream(
+        tmp_path, 'import os\nresult(str(os.getpid()))\nsys.stdin.read()\n', store, waiters
+      )
+    assert run.code == 0
+    assert json.loads(record.read_text())['pid'] == int(run.results[0])
+
   def test_the_prompt_is_the_first_message_and_an_idle_turn_end_ends_the_run(
     self, tmp_path, store, waiters
   ):
@@ -521,14 +531,20 @@ class TestRunInteractive:
     assert (run.code, run.stopped) == (0, False)
     assert len(echoed) == 1
 
-  def test_the_pty_is_sized_like_the_session_terminal(self, tmp_path, waiters, stopped_calls):
+  def test_the_pty_is_sized_like_the_session_terminal(
+    self, tmp_path, waiters, stopped_calls, monkeypatch
+  ):
     size = tmp_path / 'size'
-    argv = _fake_claude(tmp_path, f'stty size > {size}\n')
-    with _session_terminal() as terminal:
+    pid = tmp_path / 'pid'
+    record = tmp_path / 'harness.json'
+    monkeypatch.setenv(workspace_session.HARNESS_PROCESS_RECORD_ENV, str(record))
+    argv = _fake_claude(tmp_path, f'stty size > {size}\necho $$ > {pid}\n')
+    with workspace_session.record_harness_processes(), _session_terminal() as terminal:
       fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack('HHHH', 31, 101, 0, 0))
       run = _interactive(argv, tmp_path, waiters, stopped_calls)
     assert (run.code, run.stopped) == (0, False)
     assert size.read_text().split() == ['31', '101']
+    assert json.loads(record.read_text())['pid'] == int(pid.read_text())
 
   def test_a_resize_of_the_session_terminal_reaches_claude(self, tmp_path, waiters, stopped_calls):
     size = tmp_path / 'size'

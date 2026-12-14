@@ -53,7 +53,7 @@ The module imports only the standard library, so launch paths may import it befo
 - `transports/tcp.py` serves every host-minted channel on one listener.
   The secret attach token authenticates and attributes a channel;
   a new accepted attach supersedes its predecessor.
-- `spawn.py` defines the `Spawner` / `ChildHandle` launch port and the bounded output-tail buffer.
+- `spawn.py` defines the `Spawner` / `ChildHandle` launch port, the shared worker stop sequence, and the bounded output-tail buffer.
   Every spawner publishes `BROKER_MISSION` and `BROKER_TALK` beside the channel.
 - `job.py` launches mute host jobs in their own process group and owns the run-directory layout.
 - `runtime.py` owns shape-free transport serving, channel demultiplexing, send, and provision/close.

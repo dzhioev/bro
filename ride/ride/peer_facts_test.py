@@ -8,8 +8,8 @@ from bro.authority.records import dump_values
 from bro.authority.rules import Mission
 from bro.broker.dispatcher import Dispatcher
 from bro.broker.journal import Journal
+from bro.mission_types import PeerDescription, UnattributablePeer
 from bro.monitor import party_member_dir
-from bro.worker_types import PeerDescription, UnattributablePeer
 from bro.workspace.paths import (
   CONTAINER_ARTIFACTS_ROOT,
   CONTAINER_TREE,
@@ -290,6 +290,7 @@ def test_first_listing_after_manual_worker_ends_retains_claimed_workspace(facts,
     runtime_bundle=MagicMock(),
     session_env={},
     worker_container_spawner=MagicMock(),
+    session_spawner=MagicMock(),
   )
   context.journal.subscribe(control.observe_journal)
   pending_launch.write(

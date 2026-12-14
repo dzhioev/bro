@@ -52,7 +52,7 @@ from bro.benchmark.trial_store import token_totals
 from bro.llm.llm import FAILURE_CATEGORIES
 from bro.llm.providers import declarations, parse_recipe
 from bro.trails.model import NoProjector, TransientUnavailable
-from ride.workspace.spawn import PROCESS_TERM_GRACE
+from ride.workspace.spawn import SESSION_GRACE_PERIOD
 
 AGENT_NAME = 'bro'
 DEFAULT_HARNESS = 'bro'
@@ -117,7 +117,7 @@ def _error_patterns() -> list[ErrorPattern]:
 # the ride through its own teardown, which gives each member the process grace,
 # so the KILL waits past that grace or it would orphan what the teardown was
 # still ending
-TERM_GRACE_SEC = int(PROCESS_TERM_GRACE) + 10
+TERM_GRACE_SEC = int(SESSION_GRACE_PERIOD) + 10
 
 # how much of the activity log a failed run reports back to harbor: enough for
 # the error classifier and the recorded failure detail, bounded because the log

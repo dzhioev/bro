@@ -45,7 +45,7 @@ names it `JOB_RUN_NAME` and reaches the peer that requested the job and its owne
 `artifact.list`, `artifact.share`, and `artifact.export` kinds (contract:
 `bro/artifact.py`), the operator's `operator.artifact.share`,
 `operator.artifact.fetch`, and `operator.artifact.list`, and implements the
-worker-type resolver (`bro.worker_types.ArtifactResolver`).
+worker-type resolver (`bro.mission_types.ArtifactResolver`).
 Attribution, authorization, and shape validation run on the broker loop;
 store I/O runs in a thread with the correlated result delivered
 from a done-callback. The request never enters the dispatcher's table, so
@@ -83,7 +83,7 @@ from bro.artifact import (
 )
 from bro.base import log
 from bro.base.lulid import lulid
-from bro.worker_types import ArtifactDenied, PeerDescription, UnattributablePeer
+from bro.mission_types import ArtifactDenied, PeerDescription, UnattributablePeer
 from bro.workspace.paths import CONTAINER_MINT_DIR, artifacts_dir, workspace_dir
 from ride.peer_facts import PeerFacts
 from ride.workspace.model import Workspace

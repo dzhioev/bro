@@ -427,19 +427,6 @@ def _launch(log_path: str, upstream: Optional[str], timeout: float) -> int:
 
 
 @contextlib.contextmanager
-def _forward_sigterm(process: subprocess.Popen) -> Generator[None]:
-  def forward(_number, _frame) -> None:
-    if process.poll() is None:
-      process.terminate()
-
-  previous = signal.signal(signal.SIGTERM, forward)
-  try:
-    yield
-  finally:
-    signal.signal(signal.SIGTERM, previous)
-
-
-@contextlib.contextmanager
 def _command_proxy(upstream: str, log_path: Optional[str]) -> Generator[Optional[Address]]:
   with contextlib.ExitStack() as resources:
     scratch = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix='broxy-run-')))
@@ -494,7 +481,7 @@ def _run(argv: list[str], log_path: Optional[str]) -> int:
     except OSError as error:
       log.error('cannot start command: %s', error)
       return 1
-    with _forward_sigterm(process):
+    with spawn.forward_sigterm(process):
       status = process.wait()
   return status if status >= 0 else 128 - status
 

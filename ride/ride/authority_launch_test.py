@@ -21,7 +21,7 @@ from bro.base import credentials, host_config
 from bro.bro import BaseBro
 from bro.broker.brotocol import request as message
 from bro.harness import Harness
-from bro.worker_types import installed_types
+from bro.mission_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride.authority_launch import (
   credential_values,
@@ -241,6 +241,7 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     runtime_bundle=object(),
     session_env={},
     worker_container_spawner=cast(Any, object()),
+    session_spawner=cast(Any, object()),
     reading=source,
   )
   control._prepared['manual'] = prepared
@@ -348,6 +349,7 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     runtime_bundle=object(),
     session_env={},
     worker_container_spawner=cast(Any, object()),
+    session_spawner=cast(Any, object()),
     reading=source,
   )
   fields = {
@@ -399,6 +401,7 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     runtime_bundle=object(),
     session_env={},
     worker_container_spawner=cast(Any, object()),
+    session_spawner=cast(Any, object()),
     reading=source,
   )
   fields = {

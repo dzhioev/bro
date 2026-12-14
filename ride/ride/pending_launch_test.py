@@ -65,7 +65,7 @@ def test_record_token_must_match_its_file(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
   ('field', 'value', 'message'),
   [
-    ('type', 'Bro', 'invalid worker type'),
+    ('type', 'Bro', 'invalid mission type'),
     ('talk', ['worker.shout'], 'unknown talk right'),
     ('owner_tree', '', 'owner tree'),
     ('env', ['not', 'an', 'object'], 'env additions'),

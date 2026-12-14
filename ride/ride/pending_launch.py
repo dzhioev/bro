@@ -99,7 +99,7 @@ def peek(token: str) -> PendingLaunch:
   if not isinstance(talk_values, list) or not all(isinstance(value, str) for value in talk_values):
     raise ValueError(f'pending manual launch {token!r} carries invalid talk')
   from bro.broker.brotocol import decode_talk
-  from bro.worker_types import type_name
+  from bro.mission_types import type_name
 
   try:
     decode_talk(','.join(talk_values))

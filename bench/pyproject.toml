@@ -18,7 +18,7 @@ dependencies = [
 "bro.bench.job" = "bro.bench._entrypoints:bro_bench_job"
 "bro.bench.run" = "bro.bench._entrypoints:bro_bench_run"
 
-[project.entry-points."bro.worker_types"]
+[project.entry-points."bro.mission_types"]
 benchmark = "bro.bench.job:BenchmarkType"
 
 [project.entry-points."bro.credentials"]

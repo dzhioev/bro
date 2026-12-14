@@ -13,7 +13,8 @@ Workspace creation, provisioning, containers, credential hydration, and teardown
 - `repository.py` — repository provisioning configuration and uninterpreted owner tables, read at a repo attachment's clone root
 - `banner.py` — typed session facts plus visual and LLM renderings, consumed by launch surfaces and the `bro::banner` service tool
 - `launch_facts.py` — `launch-facts.json`, the baseline a regular resume compares with, and the notices for regular and trail resumes
-- `session.py` — in-session termination through `RIDE_RUNNER_PID`, carrying the status the session is to report
+- `session.py` — in-session termination through `RIDE_RUNNER_PID`, carrying the status the session is to report;
+  optional publication of the harness process identity
 - `human.py` — the human a session works for: the environment carrying their git identity, the checkout read that resolves it, and the session read back
 
 Consumers import submodules directly;
