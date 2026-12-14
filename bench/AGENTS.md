@@ -2,7 +2,7 @@
 
 Launcher-side integration for benchmark runs.
 The workspace member publishes `bro-bench`, and its package is `bro.bench`, a portion of the framework's `bro` namespace.
-It carries only code the root environment must install so launches can register benchmark credentials, the benchmark worker type, and session commands without importing Harbor.
+It carries only code the root environment must install so launches can register benchmark credentials, the benchmark mission type, and session commands without importing Harbor.
 
 ## Development
 

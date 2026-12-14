@@ -34,7 +34,7 @@ from bro.benchmark.harbor_agent import (
 )
 from bro.benchmark.trial_store_test_helper import keep_earlier_index, record_trial
 from bro.trails.local import LocalStore
-from ride.workspace.spawn import PROCESS_TERM_GRACE
+from ride.workspace.spawn import SESSION_GRACE_PERIOD
 
 CREDENTIAL = 'openai'
 INSTANCE = 'openai+benchmark'
@@ -253,7 +253,7 @@ def test_an_in_container_ceiling_is_opt_in():
 
 
 def test_the_kill_waits_past_the_rides_own_teardown_grace():
-  assert harbor_agent.TERM_GRACE_SEC > PROCESS_TERM_GRACE
+  assert harbor_agent.TERM_GRACE_SEC > SESSION_GRACE_PERIOD
   assert f'seq {harbor_agent.TERM_GRACE_SEC}' in kill_command()
 
 
@@ -615,7 +615,7 @@ def test_trial_configuration_resolves_the_preset_for_root_and_summon(preset_name
   from bro.bro import BaseBro
   from bro.harness import Harness
   from bro.llm.providers import bind_recipe
-  from bro.worker_types import installed_types
+  from bro.mission_types import installed_types
   from ride.authority_reading import Configuration, HarnessReading, Installation, Reading
   from ride.authority_scope import checked_recipe, resolve_recipe
 

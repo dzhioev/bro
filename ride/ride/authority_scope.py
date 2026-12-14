@@ -338,7 +338,7 @@ def existence(
 
 def option_values(fields: Mapping[str, object], source: object):
   from bro.base import credentials
-  from bro.worker_types import OptionValues
+  from bro.mission_types import OptionValues
 
   reading = _reading(source)
   options = set(reading.installation.declarations['bro'].options)

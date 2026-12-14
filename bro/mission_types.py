@@ -1,9 +1,10 @@
-"""The core contract and registry for broker-launched worker types."""
+"""The core contract and registry for broker-launched mission types."""
 
 from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import math
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
@@ -21,12 +22,12 @@ if TYPE_CHECKING:
   from bro.broker.job import CommandJob
   from bro.broker.journal import Event, Record
 
-WORKER_TYPE_GROUP = 'bro.worker_types'
+MISSION_TYPE_GROUP = 'bro.mission_types'
 _TYPE_NAME = re.compile(r'[a-z][a-z0-9-]*')
 
 
 class LaunchDenied(Exception):
-  """A worker type refused a launch request."""
+  """A mission type refused a launch request."""
 
 
 class UnattributablePeer(Exception):
@@ -38,7 +39,7 @@ class ArtifactDenied(Exception):
 
 
 class Extension(ABC):
-  """A worker type's own facts about one launch, opaque to the host."""
+  """A mission type's own facts about one launch, opaque to the host."""
 
   @abstractmethod
   def view(self) -> Mapping[str, Any]:
@@ -216,23 +217,34 @@ class WorkerContainer:
     return digest.hexdigest()[:12]
 
 
-@dataclass(frozen=True)
-class Spawn:
-  launch: Any
-  spawner: Any
-  extension: Extension | None = None
+def _validate_grace_period(seconds: float) -> None:
+  if (
+    isinstance(seconds, bool)
+    or not isinstance(seconds, (int, float))
+    or not math.isfinite(seconds)
+    or seconds < 0
+  ):
+    raise ValueError('worker grace period must be finite and non-negative')
 
 
 @dataclass(frozen=True)
 class Job:
   command: CommandJob
+  grace_period: float
   extension: Extension | None = None
+
+  def __post_init__(self) -> None:
+    _validate_grace_period(self.grace_period)
 
 
 @dataclass(frozen=True)
 class Container:
   spec: WorkerContainer
+  grace_period: float
   extension: Extension | None = None
+
+  def __post_init__(self) -> None:
+    _validate_grace_period(self.grace_period)
 
 
 @dataclass(frozen=True)
@@ -241,7 +253,7 @@ class Expect:
   extension: Extension | None = None
 
 
-Run = Spawn | Job | Container | Expect
+Run = Job | Container
 JournalSubscriber = Callable[['Event', 'Record'], None]
 
 
@@ -271,7 +283,7 @@ class OptionValues:
     object.__setattr__(self, 'content', MappingProxyType(dict(self.content)))
 
 
-class WorkerType(ABC):
+class MissionType(ABC):
   name: str
   default_timeout: float | None = None
   widens_talk: bool = False
@@ -294,9 +306,9 @@ class WorkerType(ABC):
   def talk(self, request: LaunchRequest) -> Talk:
     """Return the effective talk rights for a validated common request."""
 
-  @abstractmethod
   def launch(self, request: LaunchRequest) -> Run:
-    """Check existence and choose a host run for an admitted descriptor."""
+    """Choose a run for an admitted request."""
+    raise NotImplementedError(f'{self.name} must declare a run')
 
   def subscribers(self) -> Sequence[JournalSubscriber]:
     return ()
@@ -304,47 +316,47 @@ class WorkerType(ABC):
 
 def type_name(value: str) -> str:
   if not isinstance(value, str) or _TYPE_NAME.fullmatch(value) is None:
-    raise ValueError(f'invalid worker type {value!r}; expected [a-z][a-z0-9-]*')
+    raise ValueError(f'invalid mission type {value!r}; expected [a-z][a-z0-9-]*')
   return value
 
 
 def _entry_points() -> tuple[importlib.metadata.EntryPoint, ...]:
-  return tuple(importlib.metadata.entry_points(group=WORKER_TYPE_GROUP))
+  return tuple(importlib.metadata.entry_points(group=MISSION_TYPE_GROUP))
 
 
 def installed_type_names() -> tuple[str, ...]:
   return tuple(sorted({entry.name for entry in _entry_points()}))
 
 
-def _load(entry: importlib.metadata.EntryPoint) -> type[WorkerType]:
+def _load(entry: importlib.metadata.EntryPoint) -> type[MissionType]:
   type_name(entry.name)
   loaded = entry.load()
-  if not isinstance(loaded, type) or not issubclass(loaded, WorkerType):
-    raise TypeError(f'worker type entry point {entry.name!r} must load a WorkerType subclass')
-  worker_type = cast(type[WorkerType], loaded)
-  if worker_type.name != entry.name:
+  if not isinstance(loaded, type) or not issubclass(loaded, MissionType):
+    raise TypeError(f'mission type entry point {entry.name!r} must load a MissionType subclass')
+  mission_type = cast(type[MissionType], loaded)
+  if mission_type.name != entry.name:
     raise ValueError(
-      f'worker type entry point {entry.name!r} loads class named {worker_type.name!r}'
+      f'mission type entry point {entry.name!r} loads class named {mission_type.name!r}'
     )
-  return worker_type
+  return mission_type
 
 
-def installed_type(name: str) -> type[WorkerType]:
+def installed_type(name: str) -> type[MissionType]:
   type_name(name)
   matches = [entry for entry in _entry_points() if entry.name == name]
   if len(matches) == 0:
     available = ', '.join(installed_type_names()) or '(none)'
-    raise KeyError(f'unknown worker type {name!r}; installed types: {available}')
+    raise KeyError(f'unknown mission type {name!r}; installed types: {available}')
   if len(matches) > 1:
-    raise ValueError(f'duplicate worker type {name!r}')
+    raise ValueError(f'duplicate mission type {name!r}')
   return _load(matches[0])
 
 
-def installed_types() -> dict[str, type[WorkerType]]:
-  types: dict[str, type[WorkerType]] = {}
+def installed_types() -> dict[str, type[MissionType]]:
+  types: dict[str, type[MissionType]] = {}
   for entry in sorted(_entry_points(), key=lambda candidate: candidate.name):
     if entry.name in types:
-      raise ValueError(f'duplicate worker type {entry.name!r}')
+      raise ValueError(f'duplicate mission type {entry.name!r}')
     types[entry.name] = _load(entry)
   return types
 

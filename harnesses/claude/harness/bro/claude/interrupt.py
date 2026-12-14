@@ -40,7 +40,7 @@ from bro.claude.claude_config import latest_jsonl
 from bro.claude.session_end_state import StoppedCallMark
 from bro.claude.transcripts import read_lines_after
 from bro.claude.waiter_state import REWAKE_STATUS, WAITER_EVENTS, WAITER_MARK, WaiterState
-from bro.workspace.session import requested_exit_status
+from bro.workspace.session import report_harness_process, requested_exit_status
 from ride.do_ride import stopped_on_sigterm
 
 # the bytes a terminal delivers for Ctrl-C and Ctrl-D
@@ -118,6 +118,7 @@ def run_streaming(
     stopped_on_sigterm(lambda: _stop_printing(process, waiters)) as stopped,
     _ended(process),
   ):
+    report_harness_process(process)
     with contextlib.closing(process.stdin) as stdin:
       with _StreamSession(stdin, store, waiters, on_timer_failure=process.terminate) as session:
         session.send(prompt)
@@ -502,6 +503,7 @@ def _terminal_run(argv: list[str], env: Mapping[str, str]) -> Generator[_Termina
     # the child holds the only handle on its end now, so the proxy reads EOF
     # from the pty when it exits
     os.close(child_end)
+    report_harness_process(process)
     teardown.enter_context(_proxied(terminal))
     yield _TerminalRun(process, terminal)
 

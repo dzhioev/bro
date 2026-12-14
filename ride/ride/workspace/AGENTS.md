@@ -38,7 +38,7 @@ a globally named tree plus its recorded typed attachments, lock, exit record, re
 - `clones.py` — the repo type's clone creation, upstream retargeting, base checkout, and submodule initialization
 - `containers.py` — boxed execution and attachment plus the broker availability gate
 - `spawn.py` — boxed, unboxed-process, and member-exec broker spawner adapters, each selected by the launch that owns it.
-  They add the mission id and talk environment, bound child output, handle process-group and record-checked exec kills, and share the party-member registry.
+  They add the mission id and talk environment, bound child output, provide container, process and record-checked exec signals, and share the party-member registry.
   The module owns a started unboxed child's lifetime workspace lock and throwaway-workspace or joined-member record teardown.
   It also owns a boxed member's local-trail adoption into the ride's host store, private-credential teardown, terminal ownership, and launcher-log redirection.
 - `store.py` — scoped credential tiers, directory materialization, and container tar packing

@@ -1123,7 +1123,7 @@ class TestMayLaunch:
       def __init__(self):
         super().__init__(system_prompt='')
 
-    with pytest.raises(ValueError, match=r'Invalid\.may_launch.*invalid worker type'):
+    with pytest.raises(ValueError, match=r'Invalid\.may_launch.*invalid mission type'):
       Invalid()
 
   def test_bro_is_refused_because_the_framework_seeds_it(self):

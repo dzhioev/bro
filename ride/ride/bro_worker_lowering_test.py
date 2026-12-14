@@ -62,6 +62,7 @@ from ride.authority_test_helper import mission, reading
 from ride.repo_attachment import repository_attachment
 from ride.runtime_bundle import RuntimeBundle
 from ride.session_test import _prepared_container_environment
+from ride.session_worker import SessionSpawner, SummonSession
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
 
@@ -945,7 +946,7 @@ raise SystemExit(3)
     runtime_bundle = MagicMock(spec=RuntimeBundle)
     runtime_bundle.recorded_reference = None
     runtime_bundle.host_root = Path('/runtime')
-    spawner = ride.bro_worker.SummonSpawner(
+    spawner = SessionSpawner(
       docker,
       workspace_spawn.ProcessSpawner(),
       workspace_spawn.ExecSpawner(),
@@ -964,7 +965,7 @@ raise SystemExit(3)
       summoner=SUMMONER,
       harness='bro',
     )
-    await spawner.spawn(launch, channel, 'X-1', frozenset({'worker.say'}))
+    await spawner.spawn(SummonSession(launch), channel, 'X-1', frozenset({'worker.say'}))
     [(lowered, lowered_channel, lowered_quest, lowered_talk)] = docker.spawned
     assert isinstance(lowered, workspace_spawn.DockerLaunchSpec)
     assert lowered.launch.command == [
@@ -993,7 +994,7 @@ raise SystemExit(3)
       records_directory=str(parent.path / 'party' / 'member'),
     )
     monkeypatch.setattr(ride.bro_worker, '_lower_join', lambda *args: lowered)
-    spawner = ride.bro_worker.SummonSpawner(
+    spawner = SessionSpawner(
       MagicMock(),
       MagicMock(),
       RecordingExec(),
@@ -1014,7 +1015,7 @@ raise SystemExit(3)
     )
 
     await spawner.spawn(
-      launch,
+      SummonSession(launch),
       Provisioned(channel='CH', host_endpoint=Endpoint(port=7321, token='tk')),
       'X-1',
       frozenset(),
@@ -1030,7 +1031,7 @@ raise SystemExit(3)
 
   @pytest.mark.asyncio
   async def test_lowering_failure_propagates_out_of_spawn(self, lowering_harness):
-    spawner = ride.bro_worker.SummonSpawner(
+    spawner = SessionSpawner(
       workspace_spawn.DockerSpawner(),
       workspace_spawn.ProcessSpawner(),
       workspace_spawn.ExecSpawner(),
@@ -1053,7 +1054,7 @@ raise SystemExit(3)
     # the raise crosses to_thread back onto the loop: Dispatcher.spawn turns it
     # into the correlated failed{reason: 'launch'}
     with pytest.raises(ValueError, match='nope'):
-      await spawner.spawn(launch, channel, 'X-1', frozenset({'worker.say'}))
+      await spawner.spawn(SummonSession(launch), channel, 'X-1', frozenset({'worker.say'}))
 
 
 def test_unboxed_root_can_chain_joins_and_end_a_started_childs_party_without_a_daemon(
@@ -1362,12 +1363,12 @@ class TestBrokerBindHosts:
 
 class TestRunRootViaBroker:
   def test_wires_registered_types_through_launch(self, monkeypatch, tmp_path):
-    from bro.worker_types import LaunchRequest, WorkerType
+    from bro.mission_types import LaunchRequest, MissionType
     from ride.operator import MISSIONS
 
     captured: dict = {}
 
-    class TestWorkerType(WorkerType):
+    class TestMissionType(MissionType):
       name = 'test'
 
       def talk(self, request: LaunchRequest):
@@ -1388,9 +1389,24 @@ class TestRunRootViaBroker:
       def subscribe(self, observer):
         captured['observers'].append(observer)
 
-      def run(self, launch, spawner, *, type, timeout=None, end_on_sigterm=False, lifetime=None):
+      def run(
+        self,
+        launch,
+        spawner,
+        *,
+        type,
+        grace_period,
+        timeout=None,
+        end_on_sigterm=False,
+        lifetime=None,
+      ):
         captured.update(
-          launch=launch, spawner=spawner, type=type, end=end_on_sigterm, lifetime=lifetime
+          launch=launch,
+          spawner=spawner,
+          type=type,
+          end=end_on_sigterm,
+          lifetime=lifetime,
+          grace_period=grace_period,
         )
         return 3
 
@@ -1409,7 +1425,7 @@ class TestRunRootViaBroker:
         mission=mission(),
         container_runtime=_container_runtime(),
         runtime_bundle=MagicMock(),
-        types={'test': TestWorkerType},
+        types={'test': TestMissionType},
       )
       == 3
     )
@@ -1436,7 +1452,8 @@ class TestRunRootViaBroker:
       'credentials.acknowledge',
       'credentials.close',
     }
-    assert isinstance(captured['spawner'], workspace_spawn.ProcessSpawner)
+    assert isinstance(captured['spawner'], SessionSpawner)
+    assert captured['grace_period'] == workspace_spawn.SESSION_GRACE_PERIOD
     assert captured['type'] == 'bro'
     assert captured['end'] is True
     assert callable(captured['lifetime'])

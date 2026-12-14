@@ -1,5 +1,8 @@
+import contextlib
 import os
 import signal
+import subprocess
+import sys
 
 import pytest
 
@@ -50,3 +53,18 @@ class TestRequestedExitStatus:
     (session / workspace_session.FILENAME).write_text('7')
     workspace_session.clear_requested_exit_status()
     assert workspace_session.requested_exit_status() is None
+
+
+def test_a_harness_is_reaped_if_its_identity_cannot_be_published(monkeypatch, tmp_path):
+  marker = tmp_path / 'missing' / 'harness.json'
+  monkeypatch.setenv(workspace_session.HARNESS_PROCESS_RECORD_ENV, str(marker))
+  command = [sys.executable, '-c', 'import signal; signal.pause()']
+  with (
+    workspace_session.record_harness_processes(),
+    subprocess.Popen(command) as process,
+    contextlib.ExitStack() as cleanup,
+  ):
+    cleanup.callback(process.kill)
+    with pytest.raises(FileNotFoundError):
+      workspace_session.report_harness_process(process)
+    assert process.poll() == -signal.SIGKILL

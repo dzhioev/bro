@@ -25,7 +25,7 @@ from bro.broker import brotocol
 from bro.broker.dispatcher import Dispatcher
 from bro.broker.environment import Talk
 from bro.broker.journal import Journal, Record
-from bro.worker_types import ArtifactDenied, PeerDescription, UnattributablePeer
+from bro.mission_types import ArtifactDenied, PeerDescription, UnattributablePeer
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, workspace_dir, workspace_tree
 from ride.artifacts import JOB_RUN_NAME, ArtifactControl, ArtifactStore, JobArtifacts
 from ride.bro_worker import BroFacts
@@ -1178,7 +1178,7 @@ class TestArtifactControl:
     assert payload['outcome'] == 'denied'
     assert 'cannot attribute' in payload['error']
 
-  def test_resolve_serves_worker_types_with_the_same_denial(self, control, store):
+  def test_resolve_serves_mission_types_with_the_same_denial(self, control, store):
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     resolved = control.resolve(ref, _root_identity())
     assert resolved.read_bytes() == b'payload'

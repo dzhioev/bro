@@ -211,6 +211,7 @@ class Dispatcher:
     type: str,
     talk: Talk,
     timeout: Optional[float],
+    grace_period: float,
   ) -> None:
     supervisor = SpawnedSupervisor(
       self.runtime,
@@ -220,13 +221,22 @@ class Dispatcher:
       spawner,
       talk=talk,
       timeout=timeout,
+      grace_period=grace_period,
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=talk)
     if record is not None:
       self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
 
-  def job(self, command: CommandJob, owner: Peer, *, type: str, timeout: Optional[float]) -> None:
+  def job(
+    self,
+    command: CommandJob,
+    owner: Peer,
+    *,
+    type: str,
+    timeout: Optional[float],
+    grace_period: float,
+  ) -> None:
     supervisor = JobSupervisor(
       self.runtime,
       self._supervisor_events,
@@ -236,6 +246,7 @@ class Dispatcher:
       self,
       owner,
       timeout=timeout,
+      grace_period=grace_period,
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=EMPTY_TALK)
@@ -362,6 +373,7 @@ class Dispatcher:
     spawner: Spawner,
     *,
     type: str,
+    grace_period: float,
     end_on_sigterm: bool = False,
     lifetime: Lifetime | None = None,
     timeout: float | None = None,
@@ -391,6 +403,7 @@ class Dispatcher:
         spawner,
         talk=EMPTY_TALK,
         timeout=timeout,
+        grace_period=grace_period,
         launch_timeout=None,
         schedule=self._schedule,
       )
@@ -923,13 +936,20 @@ class Broker:
     spawner: Spawner,
     *,
     type: str,
+    grace_period: float,
     end_on_sigterm: bool = False,
     lifetime: Lifetime | None = None,
     timeout: float | None = None,
   ) -> int:
     return asyncio.run(
       self._dispatcher.run(
-        root, spawner, type=type, end_on_sigterm=end_on_sigterm, lifetime=lifetime, timeout=timeout
+        root,
+        spawner,
+        type=type,
+        grace_period=grace_period,
+        end_on_sigterm=end_on_sigterm,
+        lifetime=lifetime,
+        timeout=timeout,
       )
     )
 
@@ -1015,10 +1035,18 @@ def _carried_chat(args: dict[str, Any]) -> Message:
 
 
 def spawn_test_handler(
-  launch: LaunchSpec, spawner: Spawner, *, timeout: Optional[float]
+  launch: LaunchSpec, spawner: Spawner, *, timeout: Optional[float], grace_period: float
 ) -> RequestHandler:
   def handler(context: Dispatcher, peer: Peer, _message: Message) -> None:
-    context.spawn(launch, spawner, peer, type='test', talk=EMPTY_TALK, timeout=timeout)
+    context.spawn(
+      launch,
+      spawner,
+      peer,
+      type='test',
+      talk=EMPTY_TALK,
+      timeout=timeout,
+      grace_period=grace_period,
+    )
 
   return handler
 

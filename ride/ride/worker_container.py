@@ -19,7 +19,7 @@ from bro.base import credentials, log
 from bro.broker.brotocol import Talk
 from bro.broker.spawn import ChildHandle, LaunchSpec, Spawner
 from bro.broker.transport import Provisioned
-from bro.worker_types import WorkerContainer
+from bro.mission_types import WorkerContainer
 from bro.workspace.paths import CONTAINER_TREE, workspace_tree
 from ride.artifacts import ArtifactStore, view_mount
 from ride.peer_facts import PeerFacts
@@ -312,8 +312,8 @@ class _WorkerContainerChild(ChildHandle):
     await self._remove_artifact_view_mount()
     return code
 
-  async def kill(self) -> None:
-    await self._child.kill()
+  async def stop(self, grace_period: float) -> None:
+    await self._child.stop(grace_period)
     await self._remove_artifact_view_mount()
 
   def output_tail(self) -> str:

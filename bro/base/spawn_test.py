@@ -5,6 +5,7 @@ of blocking the agent, and stdin defaults to /dev/null."""
 import asyncio
 import contextlib
 import errno
+import selectors
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -202,3 +203,38 @@ class TestConsoleScript:
   def test_an_absent_script_is_not_a_silent_bare_name(self) -> None:
     with pytest.raises(FileNotFoundError):
       spawn.console_script('no-such-console-script')
+
+
+def test_forward_sigterm_relays_a_signal_sent_only_to_the_parent():
+  command = '''
+import signal
+import subprocess
+import sys
+from bro.base.spawn import forward_sigterm
+
+worker = """
+import signal
+signal.signal(signal.SIGTERM, lambda *_: exit(42))
+print('ready', flush=True)
+while True:
+  signal.pause()
+"""
+with subprocess.Popen([sys.executable, '-c', worker], stdout=subprocess.PIPE) as child:
+  with forward_sigterm(child):
+    assert child.stdout.readline() == b'ready\\n'
+    print('ready', flush=True)
+    sys.exit(child.wait())
+'''
+  with (
+    spawn.popen([sys.executable, '-c', command], stdout=subprocess.PIPE) as parent,
+    contextlib.ExitStack() as cleanup,
+  ):
+    assert parent.stdout is not None
+    cleanup.callback(spawn.kill_group, parent)
+    with contextlib.closing(selectors.DefaultSelector()) as selector:
+      selector.register(parent.stdout, selectors.EVENT_READ)
+      assert selector.select(5), 'the child did not install its handler'
+      assert parent.stdout.readline() == b'ready\n'
+    parent.terminate()
+    assert parent.wait(timeout=5) == 42
+    cleanup.pop_all()

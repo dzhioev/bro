@@ -12,7 +12,7 @@ from bro.base.condition import when
 from bro.bro import BaseBro, feature
 from bro.harness import Harness
 from bro.mcp import MCPServerSpec, ToolLayer, creds
-from bro.worker_types import installed_types
+from bro.mission_types import installed_types
 from bro.workspace.settings import HomeSettings
 from ride import scope
 from ride.authority_reading import Configuration, HarnessReading, Installation, Policy, Reading

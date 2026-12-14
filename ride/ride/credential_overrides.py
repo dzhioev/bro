@@ -22,7 +22,7 @@ from bro.broker.dispatcher import Dispatcher
 from bro.broker.journal import Event, Journal, Record
 from bro.broker.runtime import Peer
 from bro.broker.transports.tcp import LOCAL_HOST
-from bro.worker_types import UnattributablePeer
+from bro.mission_types import UnattributablePeer
 from ride.authority_launch import hydrate, mission_view
 from ride.authority_reading import Reading
 from ride.bro_worker import bro_facts

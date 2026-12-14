@@ -40,13 +40,12 @@ def test_run_job_starts_harbor_then_records_the_bundle_and_presets(
   job_directory = jobs_directory / 'chosen-name'
   events = []
 
-  def run(command, check):
-    assert check is True
+  def run(command):
     events.append(tuple(command))
     job_directory.mkdir(parents=True)
 
   monkeypatch.setattr(job, 'cached', lambda workspace, root: bundle)
-  monkeypatch.setattr(job.subprocess, 'run', run)
+  monkeypatch.setattr(job, '_run_harbor', run)
 
   result = job.run_job(config, jobs_directory, job_name='chosen-name')
 
@@ -72,8 +71,8 @@ def test_a_config_without_a_presets_record_fails_before_harbor_runs(tmp_path, mo
   config = tmp_path / 'config.json'
   config.write_text(json.dumps({'agents': [{'kwargs': {'bro': 'dev'}}]}))
   monkeypatch.setattr(
-    job.subprocess,
-    'run',
+    job,
+    '_run_harbor',
     lambda *args, **kwargs: pytest.fail('a config without presets must fail before Harbor runs'),
   )
 
@@ -86,8 +85,8 @@ def test_a_docker_job_on_a_host_without_compose_fails_before_harbor_runs(
 ):
   monkeypatch.setattr(bench_job, 'compose_missing', lambda: True)
   monkeypatch.setattr(
-    job.subprocess,
-    'run',
+    job,
+    '_run_harbor',
     lambda *args, **kwargs: pytest.fail('a job without compose must fail before Harbor runs'),
   )
 
@@ -113,8 +112,8 @@ def test_a_field_harbor_would_drop_fails_before_harbor_runs(
   config = tmp_path / 'config.json'
   config.write_text(json.dumps({'presets': PRESETS, **content}))
   monkeypatch.setattr(
-    job.subprocess,
-    'run',
+    job,
+    '_run_harbor',
     lambda *args, **kwargs: pytest.fail('a dropped field must fail before Harbor runs'),
   )
 
@@ -124,8 +123,8 @@ def test_a_field_harbor_would_drop_fails_before_harbor_runs(
 
 def test_a_job_name_cannot_escape_the_jobs_directory(tmp_path, monkeypatch, config):
   monkeypatch.setattr(
-    job.subprocess,
-    'run',
+    job,
+    '_run_harbor',
     lambda *args, **kwargs: pytest.fail('an invalid job name must fail before Harbor runs'),
   )
 
@@ -159,10 +158,10 @@ def test_harbor_failure_is_reported_without_post_processing(
 ):
   monkeypatch.setattr(job, 'cached', lambda workspace, root: bundle)
 
-  def fail(command, check):
+  def fail(command):
     raise subprocess.CalledProcessError(1, command)
 
-  monkeypatch.setattr(job.subprocess, 'run', fail)
+  monkeypatch.setattr(job, '_run_harbor', fail)
 
   assert job.main(['bro.benchmark.job', '-c', str(config), '-o', str(tmp_path)]) == 1
   assert 'benchmark job failed' in caplog.text
