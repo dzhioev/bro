@@ -10,7 +10,7 @@ from bro.authority.records import dump_request, load_authority
 from bro.authority.rules import Override
 from bro.broker.journal import Journal
 from bro.monitor import party_member_dir
-from ride import overrides
+from ride import override_files, overrides
 from ride.authority_launch import mission_view
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, Placement
@@ -32,15 +32,17 @@ def running():
   journal.subscribe(peers.observe_journal)
   record = journal.open('root-id', 'root', None, None, {}, type='bro')
   journal.bind(record, 'worker')
-  peers.started(
-    'root-id', WorkerStarted(workspace.name, workspace.isolation, workspace.tree, workspace.path)
-  )
+  location = WorkerStarted(workspace.name, workspace.isolation, workspace.tree, workspace.path)
+  peers.started('root-id', location)
+  files = override_files.LocalOverrideFiles()
+  files.started('root-id', location)
   journal.started(record)
   workspace.resume_file.write_text(
     json.dumps({'authority_request': dump_request(original.request, original.descriptor)})
   )
   return SimpleNamespace(
     workspace=workspace,
+    files=files,
     source=source,
     original=original,
     facts=facts,
@@ -57,7 +59,7 @@ def apply(running, *changes):
   installation = running.source.installation
   proposed = overrides.check_override(mission, requested, prepared, installation)
   return overrides.apply_authority(
-    running.peers, running.journal, installation, facts, record, proposed, requested
+    running.files, running.journal, installation, facts, record, proposed, requested
   )
 
 
@@ -91,7 +93,7 @@ def test_latest_flag_wins_above_starter_cap_and_revoke_refuses_the_next_start(ru
 def test_pending_candidate_is_recorded_before_persistence_and_blocks_another_override(
   running, monkeypatch
 ):
-  write = overrides.atomic_record
+  write = override_files.atomic_record
   observed = []
 
   def persist(path, data):
@@ -101,7 +103,7 @@ def test_pending_candidate_is_recorded_before_persistence_and_blocks_another_ove
       apply(running, ('revoke', '@bro'))
     write(path, data)
 
-  monkeypatch.setattr(overrides, 'atomic_record', persist)
+  monkeypatch.setattr(override_files, 'atomic_record', persist)
   result = apply(running, ('grant', '@bro'))
   assert observed == [result['operation']]
 
@@ -113,7 +115,7 @@ def test_failed_resume_write_leaves_authority_journal_and_record_unchanged(runni
   def fail(*args):
     raise OSError('read-only record')
 
-  monkeypatch.setattr(overrides.os, 'replace', fail)
+  monkeypatch.setattr(override_files.os, 'replace', fail)
   with pytest.raises(OSError, match='read-only record'):
     apply(running, ('grant', '@bro'))
   assert running.facts.record is running.original
@@ -126,7 +128,11 @@ def test_failed_resume_write_leaves_authority_journal_and_record_unchanged(runni
 def test_member_operation_uses_member_records_and_never_rewrites_party_resume(running):
   member = party_member_dir(running.workspace.path, 'member')
   member.mkdir(parents=True)
-  running.facts.records = member
+  workspace = running.workspace
+  running.files.started(
+    'root-id',
+    WorkerStarted(workspace.name, workspace.isolation, workspace.tree, member, member=member.name),
+  )
   running.facts.extension = BroFacts('bro', Placement('join', Isolation.UNBOXED), member='member')
   saved = running.workspace.resume_file.read_bytes()
   result = apply(running, ('grant', '@bro'))

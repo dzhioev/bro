@@ -1,9 +1,7 @@
 """Pending credential overrides, supervisor acknowledgements and durable receipts."""
 
 import asyncio
-import base64
 import contextlib
-import json
 import os
 import subprocess
 import tempfile
@@ -15,7 +13,6 @@ from typing import Any, BinaryIO, cast
 from bro.authority.records import dump_authority, dump_request
 from bro.authority.rules import Mission
 from bro.base import credentials, log
-from bro.base.credential_apply import atomic_file
 from bro.base.lulid import lulid
 from bro.broker.brotocol import Message
 from bro.broker.dispatcher import Dispatcher
@@ -23,55 +20,21 @@ from bro.broker.journal import Event, Journal, Record
 from bro.broker.runtime import Peer
 from bro.broker.transports.tcp import LOCAL_HOST
 from bro.mission_types import UnattributablePeer
-from ride.authority_launch import LaunchPreparation, hydrate, mission_view
+from ride.authority_launch import LaunchPreparation, mission_view
 from ride.bro_worker import bro_facts
 from ride.configuration_snapshot import Installation
+from ride.override_files import CredentialChange, OverrideFiles
 from ride.overrides import (
   PreparedOverride,
   apply_authority,
-  atomic_record,
   changes,
   check_override,
   running_bro,
 )
 from ride.peer_facts import PeerFacts
-from ride.workspace.store import ScopedSecrets
 
 ACK_TIMEOUT = 10.0
 LIFETIME_READY = b'1'
-
-
-def receipt_path(directory: Path, operation: str) -> Path:
-  return directory / 'credential-receipts' / (operation + '.json')
-
-
-def receipt(directory: Path, operation: str) -> dict[str, Any] | None:
-  try:
-    value = json.loads(receipt_path(directory, operation).read_text())
-  except FileNotFoundError:
-    return None
-  if (
-    value.get('operation') != operation
-    or type(value.get('generation')) is not int
-    or value['generation'] < 1
-  ):
-    raise ValueError(f'invalid credential receipt for {operation}')
-  return value
-
-
-def settle_resume(directory: Path) -> None:
-  path = directory / 'resume.json'
-  if not path.exists():
-    return
-  data = json.loads(path.read_text())
-  operation = data.get('override_operation', {})
-  if operation.get('kind') != 'credentials' or operation.get('state') != 'pending':
-    return
-  acknowledged = receipt(directory, operation['id'])
-  if acknowledged is not None:
-    data.update(operation['values'])
-  data['override_operation'] = {**operation, 'state': 'applied' if acknowledged else 'dropped'}
-  atomic_record(path, data)
 
 
 @dataclass
@@ -89,10 +52,12 @@ class CredentialOverrides:
     journal: Journal,
     installation: Installation,
     launcher: LaunchPreparation,
+    files: OverrideFiles,
   ):
     self.peers, self.journal = peers, journal
     self._installation, self._launcher = installation, launcher
-    self._pending: dict[str, tuple[Mission, dict[str, Any], dict[str, Any]]] = {}
+    self._files = files
+    self._pending: dict[str, tuple[Mission, dict[str, Any], CredentialChange]] = {}
     self._signals: dict[str, asyncio.Event] = {}
     self._available: dict[str, asyncio.Event] = {}
     self._tasks: set[asyncio.Task] = set()
@@ -132,20 +97,6 @@ class CredentialOverrides:
           for watcher in watchers:
             watcher.cancel()
           await asyncio.gather(*watchers, return_exceptions=True)
-
-  def _record(self, mission_id: str, operation: dict[str, Any], *, commit: bool) -> None:
-    directory = self.peers.records_directory(mission_id)
-    joined = bro_facts(self.peers.for_mission(mission_id)).member is not None
-    resume = directory / 'resume.json'
-    path = resume if not joined and resume.exists() else directory / 'override.json'
-    if path.exists() and not joined:
-      data = json.loads(path.read_text())
-      if commit:
-        data.update(operation['values'])
-      data['override_operation'] = operation
-    else:
-      data = {'override_operation': operation}
-    atomic_record(path, data)
 
   def handle(self, context: Dispatcher, peer: Peer, message: Message) -> None:
     try:
@@ -192,7 +143,7 @@ class CredentialOverrides:
       proposed = check_override(mission, requested, prepared, self._installation)
       if all(name.startswith('@') for _, name in requested):
         value = apply_authority(
-          self.peers, self.journal, self._installation, facts, record, proposed, requested
+          self._files, self.journal, self._installation, facts, record, proposed, requested
         )
         context.reply(peer, {'outcome': 'ok', 'value': value})
         return
@@ -206,8 +157,6 @@ class CredentialOverrides:
         for name, value in proposed.descriptor.values.items()
         if name.startswith('cred.')
       }
-      selected = ScopedSecrets(set(selection) & changed, set(), selection)
-      files, _ = hydrate(selected)
       operation = {
         'id': lulid(),
         'kind': 'credentials',
@@ -220,18 +169,13 @@ class CredentialOverrides:
           'operator_cap': dump_authority(proposed.operator_cap, proposed.descriptor),
         },
       }
-      request = {
-        'operation': operation['id'],
-        'changed': sorted(changed),
-        'files': {name: base64.b64encode(value).decode() for name, value in files.items()},
-      }
       facts.pending_override = operation
       try:
-        self._record(mission_id, operation, commit=False)
+        change = self._files.credentials(mission_id, operation, changed, selection)
       except BaseException:
         facts.pending_override = None
         raise
-      self._pending[mission_id] = proposed, operation, request
+      self._pending[mission_id] = proposed, operation, change
       self._available.setdefault(mission_id, asyncio.Event()).set()
       signal = self._signals.setdefault(mission_id, asyncio.Event())
       signal.clear()
@@ -281,19 +225,13 @@ class CredentialOverrides:
     }
 
   async def _apply(self, mission_id: str) -> None:
-    facts = self.peers.for_mission(mission_id)
     while mission_id in self._pending:
-      _, operation, request = self._pending[mission_id]
-      if facts.credential_applier is not None:
+      _, operation, change = self._pending[mission_id]
+      apply = change.application()
+      if apply is not None:
         try:
           self._active.add(mission_id)
-          work = asyncio.create_task(
-            asyncio.to_thread(
-              facts.credential_applier.apply,
-              request,
-              receipt_path(self.peers.records_directory(mission_id), operation['id']),
-            )
-          )
+          work = asyncio.create_task(asyncio.to_thread(apply))
           self._inflight.add(work)
           work.add_done_callback(self._inflight.discard)
           await asyncio.shield(work)
@@ -308,7 +246,7 @@ class CredentialOverrides:
         ) as error:
           log.warning('credential operation %s awaiting applier: %s', operation['id'], error)
         self._active.discard(mission_id)
-      elif receipt(self.peers.records_directory(mission_id), operation['id']) is not None:
+      else:
         self.settle(mission_id)
       record = self.journal.records.get(mission_id)
       if (
@@ -324,24 +262,23 @@ class CredentialOverrides:
   def settle(self, mission_id: str, *, ended: bool = False) -> None:
     if mission_id not in self._pending:
       return
-    proposed, operation, _ = self._pending[mission_id]
+    proposed, operation, change = self._pending[mission_id]
     facts = self.peers.for_mission(mission_id)
-    directory = self.peers.records_directory(mission_id)
     if ended and bro_facts(facts).member is not None:
-      (directory / 'override.json').unlink(missing_ok=True)
+      change.discard_member_record()
       operation['state'] = 'dropped'
       facts.pending_override = None
       self._pending.pop(mission_id)
       self._signals[mission_id].set()
       return
-    acknowledged = receipt(directory, operation['id'])
-    if acknowledged is None and not ended:
+    generation = change.generation()
+    if generation is None and not ended:
       return
-    state = 'applied' if acknowledged else 'dropped'
+    state = 'applied' if generation is not None else 'dropped'
     settled = {**operation, 'state': state}
-    self._record(mission_id, settled, commit=acknowledged is not None)
+    change.record(settled, commit=generation is not None)
     operation['state'] = state
-    if acknowledged is not None:
+    if generation is not None:
       facts.record = proposed
       self.journal.override(
         self.journal.records[mission_id],
@@ -349,7 +286,7 @@ class CredentialOverrides:
           'operation': operation['id'],
           'status': state,
           'changes': operation['changes'],
-          'generation': acknowledged['generation'],
+          'generation': generation,
           'may_summon': mission_view(proposed, self._installation)['may_summon'],
         },
       )
@@ -359,8 +296,7 @@ class CredentialOverrides:
     if state is not None:
       state.claimed = False
     self._signals[mission_id].set()
-    if self._staging is not None:
-      (self._staging / (operation['id'] + '.json')).unlink(missing_ok=True)
+    change.remove_staged()
 
   def observe(self, event: Event, record: Record) -> None:
     if (
@@ -431,10 +367,9 @@ class CredentialOverrides:
       state.claimed = True
       if self._staging is None:
         raise RuntimeError('credential override control has no staging lifetime')
-      path = self._staging / (pending[1]['id'] + '.json')
-      if not path.exists():
-        atomic_file(path, json.dumps(pending[2]).encode())
-      return {'outcome': 'ok', 'value': {'operation': pending[1]['id'], 'request_file': str(path)}}
+      _, operation, change = pending
+      path = change.stage(self._staging)
+      return {'outcome': 'ok', 'value': {'operation': operation['id'], 'request_file': path}}
 
     context.defer(peer, next_request())
 

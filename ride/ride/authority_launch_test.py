@@ -262,7 +262,9 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     workers=cast(
       Any,
       SimpleNamespace(
-        manual_location=lambda name: WorkerStarted(name, Isolation.UNBOXED, tmp_path, tmp_path)
+        manual_location=lambda mission, name: WorkerStarted(
+          name, Isolation.UNBOXED, tmp_path, tmp_path
+        )
       ),
     ),
     installation=source.installation,

@@ -1930,7 +1930,8 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     runtime_reference=runtime.reference,
     session_env={},
     workers=cast(
-      Any, SimpleNamespace(manual_location=lambda name: session_started(Workspace.open(name)))
+      Any,
+      SimpleNamespace(manual_location=lambda mission, name: session_started(Workspace.open(name))),
     ),
     installation=source.installation,
     launcher=LaunchPreparation(source),

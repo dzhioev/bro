@@ -106,11 +106,6 @@ class LaunchControl:
     self._audit_passes: dict[str, tuple[str, ...]] = {}
     self._refusals: dict[str, dict[str, str]] = {}
     self._owners: dict[str, dict[str, Any]] = {}
-    from ride.credential_overrides import CredentialOverrides
-
-    self.credential_overrides = CredentialOverrides(
-      peers, journal, self._installation, self._launcher
-    )
 
   def handle(self, context: Dispatcher, peer: Peer, message: Message) -> None:
     requested_type = message.args.get('type')
@@ -376,9 +371,6 @@ class LaunchControl:
     except (ValueError, UnattributablePeer) as error:
       context.reply(peer, {'outcome': 'denied', 'error': str(error)})
 
-  def override(self, context: Dispatcher, peer: Peer, message: Message) -> None:
-    self.credential_overrides.handle(context, peer, message)
-
   def _pending_commit(self, context: Dispatcher, token: str) -> tuple[str, Prepared]:
     facts = self._peers.for_mission(token)
     prepared = self._prepared.get(token, facts.record)
@@ -493,7 +485,7 @@ class LaunchControl:
         raise ValueError(f'claim check: {token}: admitted mission record missing')
       claimed = pending_launch.claimed_workspace(token)
       if claimed is None:
-        location = self._workers.manual_location(workspace)
+        location = self._workers.manual_location(token, workspace)
         pending_launch.claim(token, workspace=workspace)
         self._peers.started(token, location)
       elif claimed != workspace:

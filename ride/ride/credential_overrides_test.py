@@ -14,7 +14,7 @@ from bro.base.credential_environment import overlay
 from bro.broker import brotocol
 from bro.broker.journal import Journal
 from bro.monitor import party_member_dir
-from ride import credential_overrides
+from ride import credential_overrides, override_files
 from ride.authority_launch import LaunchPreparation, mission_view
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, Placement
@@ -96,7 +96,6 @@ def running(tmp_path, monkeypatch):
     workspace.name,
     record=original,
     extension=BroFacts('bro'),
-    credential_applier=CredentialApplier(environment),
   )
   peers = PeerFacts(facts)
   journal = Journal()
@@ -104,19 +103,24 @@ def running(tmp_path, monkeypatch):
   journal.subscribe(peers.observe_journal)
   record = journal.open('root-id', 'root', None, None, {}, type='bro')
   journal.bind(record, 'worker')
-  peers.started(
-    'root-id', WorkerStarted(workspace.name, workspace.isolation, workspace.tree, workspace.path)
-  )
+  location = WorkerStarted(workspace.name, workspace.isolation, workspace.tree, workspace.path)
+  peers.started('root-id', location)
+  files = override_files.LocalOverrideFiles()
+  files.started('root-id', location)
+  original_applier = CredentialApplier(environment)
+  files.register_applier('root-id', original_applier)
   journal.started(record)
   workspace.resume_file.write_text(
     json.dumps({'authority_request': dump_request(original.request, original.descriptor)})
   )
   manager = credential_overrides.CredentialOverrides(
-    peers, journal, reading_value.installation, LaunchPreparation(reading_value)
+    peers, journal, reading_value.installation, LaunchPreparation(reading_value), files
   )
   journal.subscribe(manager.observe)
   return SimpleNamespace(
     workspace=workspace,
+    files=files,
+    applier=original_applier,
     source=reading_value,
     original=original,
     facts=facts,
@@ -130,7 +134,13 @@ def running(tmp_path, monkeypatch):
 
 
 def _join(running, records):
-  running.facts.records = records
+  workspace = running.workspace
+  running.files.started(
+    'root-id',
+    WorkerStarted(
+      workspace.name, workspace.isolation, workspace.tree, records, member=records.name
+    ),
+  )
   running.facts.extension = BroFacts(
     'bro', Placement('join', Isolation.UNBOXED), member=records.name
   )
@@ -180,6 +190,25 @@ async def test_live_applier_updates_store_git_and_environment_without_replacing_
 
 
 @pytest.mark.asyncio
+async def test_override_files_do_not_require_the_broker_to_have_a_records_directory(running):
+  running.facts.records = None
+  async with running.manager.lifetime():
+    credential = await change(running, ('cred', 'brave+two')).result()
+    authority = await change(running, ('grant', '@bro')).result()
+
+  assert credential['value']['status'] == authority['value']['status'] == 'applied'
+  assert running.store.get_json('brave')['api_key'] == 'second'
+  assert 'bro' in authority['value']['may_summon']
+  saved = json.loads(running.workspace.resume_file.read_text())
+  assert saved['authority_request']['values']['cred.brave'] == 'two'
+  assert saved['override_operation']['id'] == authority['value']['operation']
+  assert [event['operation'] for event in running.record.overrides] == [
+    credential['value']['operation'],
+    authority['value']['operation'],
+  ]
+
+
+@pytest.mark.asyncio
 async def test_revoke_and_grant_a_held_kind_and_refuse_missing_material(running):
   async with running.manager.lifetime():
     result = await change(running, ('revoke', 'brave')).result()
@@ -203,7 +232,7 @@ async def test_uncertain_acknowledgement_settles_from_receipt_alive_or_ended(
 ):
   monkeypatch.setattr(credential_overrides, 'ACK_TIMEOUT', 0.01)
   entered, release = threading.Event(), threading.Event()
-  original = running.facts.credential_applier
+  original = running.applier
 
   class LostAcknowledgement:
     def apply(self, request, receipt):
@@ -212,7 +241,7 @@ async def test_uncertain_acknowledgement_settles_from_receipt_alive_or_ended(
       original.apply(request, receipt)
       raise ConnectionError('acknowledgement lost')
 
-  running.facts.credential_applier = LostAcknowledgement()
+  running.files.register_applier('root-id', LostAcknowledgement())
   async with running.manager.lifetime():
     context = change(running, ('cred', 'brave+two'))
     assert await asyncio.to_thread(entered.wait, 10)
@@ -228,7 +257,7 @@ async def test_uncertain_acknowledgement_settles_from_receipt_alive_or_ended(
     assert saved['override_operation']['state'] == 'pending'
     if ended:
       running.journal.end(running.record, {'outcome': 'ok'})
-    running.facts.credential_applier = original
+    running.files.register_applier('root-id', original)
     release.set()
     await asyncio.wait_for(running.manager._signals['root-id'].wait(), 10)
     assert pending['state'] == 'applied'
@@ -240,16 +269,16 @@ async def test_uncertain_acknowledgement_settles_from_receipt_alive_or_ended(
 @pytest.mark.parametrize('acknowledged', [False, True])
 async def test_next_resume_commits_only_a_receipted_operation(running, monkeypatch, acknowledged):
   monkeypatch.setattr(credential_overrides, 'ACK_TIMEOUT', 0.01)
-  running.facts.credential_applier = None
+  running.files._appliers.pop('root-id')
   async with running.manager.lifetime():
     result = await change(running, ('cred', 'brave+two')).result()
     operation = result['value']['operation']
     if acknowledged:
       credential_apply.atomic_file(
-        credential_overrides.receipt_path(running.workspace.path, operation),
+        override_files.receipt_path(running.workspace.path, operation),
         json.dumps({'operation': operation, 'generation': 1}).encode(),
       )
-    credential_overrides.settle_resume(running.workspace.path)
+    override_files.settle_resume(running.workspace.path)
     saved = json.loads(running.workspace.resume_file.read_text())
     assert saved['authority_request']['values']['cred.brave'] == ('two' if acknowledged else 'one')
     assert saved['override_operation']['state'] == ('applied' if acknowledged else 'dropped')
@@ -267,7 +296,7 @@ async def test_joined_member_uses_its_records_without_touching_the_party_resume(
   assert running.workspace.resume_file.read_bytes() == saved
   assert (member / 'override.json').is_file()
   assert not (member / 'resume.json').exists()
-  saved_receipt = credential_overrides.receipt(member, result['value']['operation'])
+  saved_receipt = override_files.receipt(member, result['value']['operation'])
   assert saved_receipt is not None and saved_receipt['generation'] == 1
 
 
@@ -313,7 +342,7 @@ async def test_member_ending_during_apply_drops_the_pending_operation(running, m
       )
       return 1
 
-  running.facts.credential_applier = FinishingApplier()
+  running.files.register_applier('root-id', FinishingApplier())
   async with running.manager.lifetime():
     result = change(running, ('cred', 'brave+two'))
     assert await asyncio.to_thread(entered.wait, 10)
@@ -356,7 +385,7 @@ async def test_manual_receipt_settles_after_the_applier_connection_disappears(
 ):
   monkeypatch.setattr(credential_overrides, 'ACK_TIMEOUT', 0.01)
   running.facts.expected = True
-  running.facts.credential_applier = None
+  running.files._appliers.pop('root-id')
   async with running.manager.lifetime(), manual_applier(running) as lifeline:
     result = await change(running, ('cred', 'brave+two')).result()
     assert result['value']['status'] == 'uncertain'
@@ -365,7 +394,7 @@ async def test_manual_receipt_settles_after_the_applier_connection_disappears(
     request = (await work.result())['value']
     assert request['operation'] == result['value']['operation']
     credential_apply.atomic_file(
-      credential_overrides.receipt_path(running.workspace.path, request['operation']),
+      override_files.receipt_path(running.workspace.path, request['operation']),
       json.dumps({'operation': request['operation'], 'generation': 1}).encode(),
     )
     lifeline.close()
@@ -401,9 +430,9 @@ async def test_manual_mission_end_waits_for_the_inflight_receipt(running, monkey
   import ride.credential_applier as appliers
 
   monkeypatch.setattr(credential_overrides, 'ACK_TIMEOUT', 0.01)
-  applier = running.facts.credential_applier
+  applier = running.applier
   running.facts.expected = True
-  running.facts.credential_applier = None
+  running.files._appliers.pop('root-id')
   publishing_receipt, release = threading.Event(), threading.Event()
   write = appliers.atomic_file
 
@@ -422,7 +451,7 @@ async def test_manual_mission_end_waits_for_the_inflight_receipt(running, monkey
       work = Context()
       running.manager.work(work, 'manual-applier', brotocol.request('credentials.work', {}))
       request = json.loads(Path((await work.result())['value']['request_file']).read_text())
-      receipt = credential_overrides.receipt_path(running.workspace.path, request['operation'])
+      receipt = override_files.receipt_path(running.workspace.path, request['operation'])
       publication = asyncio.create_task(asyncio.to_thread(applier.apply, request, receipt))
       assert await asyncio.to_thread(publishing_receipt.wait, 10), 'apply did not finish'
       assert running.store.get_json('brave')['api_key'] == 'second'
@@ -443,7 +472,7 @@ async def test_manual_launcher_death_drops_an_ended_operation_without_a_receipt(
 ):
   monkeypatch.setattr(credential_overrides, 'ACK_TIMEOUT', 0.01)
   running.facts.expected = True
-  running.facts.credential_applier = None
+  running.files._appliers.pop('root-id')
   async with running.manager.lifetime(), manual_applier(running) as lifeline:
     assert (await change(running, ('cred', 'brave+two')).result())['value']['status'] == 'uncertain'
     work = Context()
