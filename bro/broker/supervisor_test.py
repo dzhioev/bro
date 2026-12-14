@@ -27,7 +27,7 @@ class FakeHandle:
   async def wait(self):
     return await self.exit
 
-  async def kill(self):
+  async def stop(self, grace_period):
     self.killed = True
     if not self.exit.done():
       self.exit.set_result(-15)
@@ -134,6 +134,7 @@ async def test_spawned_supervisor_binds_before_launch_and_marks_started(tmp_path
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -163,6 +164,7 @@ async def test_a_supervisor_whose_deadline_cannot_be_armed_begins_nothing(tmp_pa
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
     schedule=refuse,
   )
@@ -189,6 +191,7 @@ async def test_spawned_supervisor_folds_started_before_messages_sent_during_laun
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -214,6 +217,7 @@ async def test_spawned_supervisor_drains_the_channel_before_reporting_exit(tmp_p
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -240,6 +244,7 @@ async def test_spawned_supervisor_warns_when_channel_drain_expires(tmp_path, mon
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -266,6 +271,7 @@ async def test_started_replaces_the_launch_bound_with_the_mission_timeout(tmp_pa
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
     launch_timeout=30,
     schedule=schedule,
@@ -294,6 +300,7 @@ async def test_launch_timeout_kills_a_handle_returned_after_cancellation(tmp_pat
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
     schedule=schedule,
   )
@@ -322,6 +329,7 @@ async def test_spawned_supervisor_timeout_kills_the_process_and_reports_on_reap(
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
     schedule=schedule,
   )
@@ -435,6 +443,7 @@ async def test_job_output_open_failure_is_terminal(tmp_path):
     RaisingOutput(),
     None,
     'requester',
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -457,6 +466,7 @@ async def test_job_supervisor_collects_clean_exit_as_success(tmp_path, monkeypat
     output,
     'context',
     'requester',
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -487,6 +497,7 @@ async def test_job_collection_failure_emits_failed_output_and_keeps_the_run(tmp_
     output,
     None,
     'requester',
+    grace_period=0.2,
     timeout=1,
   )
   supervisor.begin()
@@ -513,6 +524,7 @@ async def test_job_supervisor_carries_collected_output_on_failure(tmp_path, monk
     output,
     None,
     'requester',
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -537,6 +549,7 @@ async def test_spawned_supervisor_end_kills_the_process_and_reports_the_reason_o
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -563,6 +576,7 @@ async def test_end_before_start_reports_only_once_the_late_handle_is_reaped(tmp_
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -597,6 +611,7 @@ async def test_end_before_start_outranks_the_failure_of_the_interrupted_launch(t
     LaunchSpec(),
     cast(Spawner, runtime),
     talk=frozenset(),
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -683,6 +698,7 @@ async def test_job_supervisor_end_reports_the_reason_with_its_collected_output(
     output,
     None,
     'requester',
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -714,6 +730,7 @@ async def test_job_supervisor_end_during_collection_reports_the_reason_and_keeps
     output,
     None,
     'requester',
+    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()

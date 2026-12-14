@@ -23,7 +23,13 @@ from bro.monitor import PROCESS_FILENAME, SESSION_DIR_ENV, session_dir
 from bro.summon import RUNTIME_ENV, party_member
 from bro.workspace.launch_facts import LaunchFacts
 from bro.workspace.paths import ISOLATION_ENV, workspace_dir
-from bro.workspace.session import clear_requested_exit_status, requested_exit_status
+from bro.workspace.session import (
+  clear_requested_exit_status,
+  process_identity,
+  record_harness_processes,
+  report_harness_process,
+  requested_exit_status,
+)
 from ride.attachments import Attachment, get_attachment_type
 from ride.errors import reports_runtime_errors
 from ride.identity import bro_git_identity_env
@@ -152,23 +158,6 @@ def _session_run(args: dict) -> tuple['SessionHarness', SessionRun]:
   return harness, run
 
 
-def _process_start_time(process_id: int) -> str:
-  stat = Path(f'/proc/{process_id}/stat')
-  if stat.is_file():
-    fields = stat.read_text().rsplit(')', 1)[1].split()
-    return f'linux-ticks:{fields[19]}'
-  result = subprocess.run(
-    ['ps', '-o', 'lstart=', '-p', str(process_id)],
-    check=True,
-    capture_output=True,
-    text=True,
-  )
-  value = result.stdout.strip()
-  if len(value) == 0:
-    raise RuntimeError(f'cannot read start time for process {process_id}')
-  return f'ps:{value}'
-
-
 def _session_state() -> Path:
   state = session_dir()
   if state is None:
@@ -181,7 +170,10 @@ def _process_record() -> Generator[None]:
   state = _session_state()
   state.mkdir(parents=True, exist_ok=True)
   process_id = os.getpid()
-  content = json.dumps({'pid': process_id, 'start_time': _process_start_time(process_id)})
+  identity = process_identity(process_id)
+  if identity is None:
+    raise RuntimeError(f'cannot identify runner process {process_id}')
+  content = json.dumps({'pid': process_id, 'start_time': identity[1]})
   path = state / PROCESS_FILENAME
   temporary = path.with_suffix('.tmp')
   temporary.write_text(content)
@@ -258,6 +250,7 @@ def run_agent(argv: list[str], env: Optional[dict[str, str]] = None) -> int:
   """Spawn an agent process and terminate it when the session runner is stopped."""
   process = subprocess.Popen(argv, env=env)
   with stopped_on_sigterm(process.terminate):
+    report_harness_process(process)
     return process.wait()
 
 
@@ -338,4 +331,5 @@ def run_session(harness: 'SessionHarness', run: SessionRun) -> int:
 @reports_runtime_errors
 def main(argv: list[str]) -> Optional[int]:
   harness, run = _session_run(_parse(argv))
-  return run_session(harness, run)
+  with record_harness_processes():
+    return run_session(harness, run)

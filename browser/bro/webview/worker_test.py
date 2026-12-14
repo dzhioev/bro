@@ -10,14 +10,14 @@ import pytest
 from bro.authority.authority import Authority
 from bro.authority.rules import Request, Rules
 from bro.base import credentials
-from bro.webview import profile, worker
-from bro.worker_types import (
+from bro.mission_types import (
   Host,
   LaunchDenied,
   LaunchRequest,
   PeerDescription,
   installed_type,
 )
+from bro.webview import profile, worker
 
 if TYPE_CHECKING:
   from bro.broker.journal import Event, Record

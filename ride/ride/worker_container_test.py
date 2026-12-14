@@ -15,7 +15,7 @@ from bro.base import credentials, log
 from bro.broker.brotocol import Talk
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
-from bro.worker_types import WorkerContainer
+from bro.mission_types import WorkerContainer
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, workspace_dir
 from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver, Launch
 from ride.workspace.metadata import Isolation
@@ -408,7 +408,7 @@ def test_missing_pass_removes_the_throwaway_workspace(monkeypatch, tmp_path):
   assert not workspace_dir('webview-missing-pass').exists()
 
 
-@pytest.mark.parametrize('operation', ['wait', 'kill'])
+@pytest.mark.parametrize('operation', ['wait', 'stop'])
 @pytest.mark.asyncio
 async def test_worker_child_prunes_its_empty_artifact_view_after_termination(
   operation, monkeypatch, tmp_path
@@ -429,7 +429,7 @@ async def test_worker_child_prunes_its_empty_artifact_view_after_termination(
       self.waited = True
       return 3
 
-    async def kill(self):
+    async def stop(self, grace_period):
       self.killed = True
 
     def output_tail(self):
@@ -442,11 +442,11 @@ async def test_worker_child_prunes_its_empty_artifact_view_after_termination(
     PurePosixPath('/tree/mounts/artifacts'),
   )
 
-  result = await getattr(child, operation)()
+  result = await child.wait() if operation == 'wait' else await child.stop(0.5)
 
   assert result == (3 if operation == 'wait' else None)
   assert delegated.waited is (operation == 'wait')
-  assert delegated.killed is (operation == 'kill')
+  assert delegated.killed is (operation == 'stop')
   assert child.output_tail() == 'worker output'
   assert not artifact_view.exists()
   assert not artifact_view.parent.exists()

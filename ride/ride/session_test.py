@@ -1913,6 +1913,7 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     runtime_bundle=runtime,
     session_env={},
     worker_container_spawner=cast(Any, object()),
+    session_spawner=cast(Any, object()),
     reading=source,
   )
   control._prepared[token] = prepared

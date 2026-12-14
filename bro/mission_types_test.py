@@ -6,12 +6,12 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-import bro.worker_types as worker_types
-from bro.worker_types import LaunchRequest, PeerDescription, WorkerType
+import bro.mission_types as mission_types
+from bro.mission_types import LaunchRequest, MissionType, PeerDescription
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT
 
 
-class AlphaType(WorkerType):
+class AlphaType(MissionType):
   name = 'alpha'
 
   def talk(self, request: LaunchRequest):
@@ -34,60 +34,60 @@ class NotAType:
 
 
 def _entry(name: str, value: str) -> importlib.metadata.EntryPoint:
-  return importlib.metadata.EntryPoint(name, value, worker_types.WORKER_TYPE_GROUP)
+  return importlib.metadata.EntryPoint(name, value, mission_types.MISSION_TYPE_GROUP)
 
 
 def test_installed_type_loads_only_the_named_entry(monkeypatch):
   alpha = _entry('alpha', f'{__name__}:AlphaType')
   unread = _entry('unread', 'does.not.exist:Type')
-  monkeypatch.setattr(worker_types, '_entry_points', lambda: (unread, alpha))
+  monkeypatch.setattr(mission_types, '_entry_points', lambda: (unread, alpha))
 
-  assert worker_types.installed_type('alpha') is AlphaType
+  assert mission_types.installed_type('alpha') is AlphaType
 
 
 def test_installed_types_are_sorted(monkeypatch):
   second = _entry('zeta', f'{__name__}:ZetaType')
   first = _entry('alpha', f'{__name__}:AlphaType')
-  monkeypatch.setattr(worker_types, '_entry_points', lambda: (second, first))
-  assert list(worker_types.installed_types()) == ['alpha', 'zeta']
+  monkeypatch.setattr(mission_types, '_entry_points', lambda: (second, first))
+  assert list(mission_types.installed_types()) == ['alpha', 'zeta']
 
 
 def test_duplicate_worker_type_raises(monkeypatch):
   entry = _entry('alpha', f'{__name__}:AlphaType')
-  monkeypatch.setattr(worker_types, '_entry_points', lambda: (entry, entry))
-  with pytest.raises(ValueError, match='duplicate worker type'):
-    worker_types.installed_types()
+  monkeypatch.setattr(mission_types, '_entry_points', lambda: (entry, entry))
+  with pytest.raises(ValueError, match='duplicate mission type'):
+    mission_types.installed_types()
 
 
 def test_entry_point_and_class_names_must_match(monkeypatch):
   monkeypatch.setattr(
-    worker_types,
+    mission_types,
     '_entry_points',
     lambda: (_entry('alpha', f'{__name__}:MismatchedType'),),
   )
   with pytest.raises(ValueError, match='loads class named'):
-    worker_types.installed_type('alpha')
+    mission_types.installed_type('alpha')
 
 
 def test_entry_point_must_load_a_worker_type(monkeypatch):
   monkeypatch.setattr(
-    worker_types,
+    mission_types,
     '_entry_points',
     lambda: (_entry('alpha', f'{__name__}:NotAType'),),
   )
-  with pytest.raises(TypeError, match='WorkerType subclass'):
-    worker_types.installed_type('alpha')
+  with pytest.raises(TypeError, match='MissionType subclass'):
+    mission_types.installed_type('alpha')
 
 
 @pytest.mark.parametrize('name', ['', 'Alpha', 'alpha.beta', '-alpha', 'alpha_2'])
 def test_worker_type_name_grammar(name):
   with pytest.raises(ValueError, match='expected'):
-    worker_types.type_name(name)
+    mission_types.type_name(name)
 
 
 def test_unknown_type_lists_installed_names_without_loading_them(monkeypatch):
   monkeypatch.setattr(
-    worker_types,
+    mission_types,
     '_entry_points',
     lambda: (
       _entry('alpha', 'does.not.exist:Type'),
@@ -95,7 +95,7 @@ def test_unknown_type_lists_installed_names_without_loading_them(monkeypatch):
     ),
   )
   with pytest.raises(KeyError, match='installed types: alpha, zeta'):
-    worker_types.installed_type('missing')
+    mission_types.installed_type('missing')
 
 
 def test_loading_the_bro_type_does_not_import_broker_machinery():
@@ -103,7 +103,7 @@ def test_loading_the_bro_type_does_not_import_broker_machinery():
     [
       sys.executable,
       '-c',
-      'import sys; from bro.worker_types import installed_type; '
+      'import sys; from bro.mission_types import installed_type; '
       "installed_type('bro'); "
       "assert not any(name.startswith('bro.broker') for name in sys.modules)",
     ],
@@ -121,13 +121,13 @@ def peer(tmp_path):
 
 
 def test_wire_path_maps_a_container_view(peer):
-  assert worker_types.resolve_wire_path(peer, '/tree/clone/report') == peer.tree / 'clone/report'
+  assert mission_types.resolve_wire_path(peer, '/tree/clone/report') == peer.tree / 'clone/report'
 
 
 @pytest.mark.parametrize('path', ['relative', '/etc/hosts', '/tree/../outside', '/treehouse/file'])
 def test_wire_path_rejects_invalid_paths_and_names_them(peer, path):
   with pytest.raises(ValueError) as raised:
-    worker_types.resolve_wire_path(peer, path)
+    mission_types.resolve_wire_path(peer, path)
   assert repr(path) in str(raised.value)
 
 
@@ -138,7 +138,7 @@ def test_wire_path_refuses_a_symlink_outside_the_tree(peer, tmp_path, boxed):
     peer = replace(peer, tree_view=peer.tree)
   path = str(peer.tree_view / 'link/file')
   with pytest.raises(ValueError, match='escapes the tree') as raised:
-    worker_types.resolve_wire_path(peer, path)
+    mission_types.resolve_wire_path(peer, path)
   assert repr(path) in str(raised.value)
 
 
@@ -146,14 +146,14 @@ def test_unboxed_wire_path_accepts_a_symlink_to_the_runtime_root(peer, tmp_path)
   alias = tmp_path / 'alias'
   alias.symlink_to(peer.tree, target_is_directory=True)
   peer = replace(peer, tree_view=peer.tree)
-  assert worker_types.resolve_wire_path(peer, str(alias / 'report')) == peer.tree / 'report'
+  assert mission_types.resolve_wire_path(peer, str(alias / 'report')) == peer.tree / 'report'
 
 
 @pytest.mark.parametrize('path', ['/tree/loop', '/tree/nul\0path'])
 def test_wire_path_resolution_errors_name_the_peer_path(peer, path):
   (peer.tree / 'loop').symlink_to('loop')
   with pytest.raises(ValueError) as raised:
-    worker_types.resolve_wire_path(peer, path)
+    mission_types.resolve_wire_path(peer, path)
   assert repr(path) in str(raised.value)
 
 
@@ -161,7 +161,7 @@ def test_wire_path_resolves_a_symlinked_tree(peer, tmp_path):
   alias = tmp_path / 'alias'
   alias.symlink_to(peer.tree, target_is_directory=True)
   assert (
-    worker_types.resolve_wire_path(replace(peer, tree=alias), '/tree/report')
+    mission_types.resolve_wire_path(replace(peer, tree=alias), '/tree/report')
     == peer.tree / 'report'
   )
 
@@ -180,7 +180,7 @@ def _worker_container(**changes):
     'published_ports': {8080: None, 9090: 49090},
   }
   values.update(changes)
-  return worker_types.WorkerContainer(**values)
+  return mission_types.WorkerContainer(**values)
 
 
 def test_worker_container_copies_its_mappings_and_has_a_stable_image_hash():
@@ -319,3 +319,8 @@ def test_worker_container_refuses_a_nul_in_an_environment_value():
 def test_worker_container_refuses_invalid_published_ports(ports):
   with pytest.raises(ValueError, match='published ports'):
     _worker_container(published_ports=ports)
+
+
+def test_installed_mission_types_load_from_packaged_entry_points():
+  types = mission_types.installed_types()
+  assert {'bro', 'benchmark', 'webview'} <= types.keys()

@@ -56,7 +56,7 @@ class LiveHandle(ChildHandle):
     assert self._exit_code is not None
     return self._exit_code
 
-  async def kill(self) -> None:
+  async def stop(self, grace_period: float) -> None:
     self.finish(-15)
 
   def output_tail(self) -> str:
@@ -91,11 +91,11 @@ async def running_live_broker():
 
   def spawn_summon(context: Dispatcher, peer, message: Message) -> None:
     talk: Talk = frozenset(message.args.get('talk', []))
-    context.spawn(LaunchSpec(), spawner, peer, type='bro', talk=talk, timeout=None)
+    context.spawn(LaunchSpec(), spawner, peer, type='bro', talk=talk, timeout=None, grace_period=0)
 
   broker.on(LAUNCH, spawn_summon)
   broker_task = asyncio.create_task(
-    asyncio.to_thread(broker.run, LaunchSpec(), spawner, type='bro')
+    asyncio.to_thread(broker.run, LaunchSpec(), spawner, type='bro', grace_period=0)
   )
   root = await asyncio.to_thread(spawner.spawned.get, True, TIMEOUT)
   try:

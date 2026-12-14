@@ -28,10 +28,13 @@ import asyncio
 import contextlib
 import json
 import os
+import selectors
 import shutil
 import signal
 import stat
+import subprocess
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,10 +43,11 @@ from typing import Optional
 from bro.base import log
 from bro.broker.brotocol import Talk, encode_talk
 from bro.broker.environment import BROKER_CHANNEL, BROKER_MISSION, BROKER_TALK, BROKER_UPSTREAM
-from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner
+from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner, StoppableChild
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import LOCAL_HOST
 from bro.monitor import PROCESS_FILENAME, workspace_session_dir
+from bro.workspace.session import HARNESS_PROCESS_RECORD_ENV, process_identity
 from ride.credential_applier import CredentialApplier
 from ride.workspace.docker import (
   CONTAINER_BROKER_HOST,
@@ -62,9 +66,7 @@ from ride.workspace.model import Workspace
 DEFAULT_RING_BYTES = 1 << 16  # 64 KiB — a full traceback + context, bounded
 
 _DRAIN_CHUNK = 65536
-# seconds a process child gets to end on SIGTERM before its group is SIGKILLed:
-# room for do-ride's Claude path to flush a transcript and finish its own exit grace
-PROCESS_TERM_GRACE = 30.0
+SESSION_GRACE_PERIOD = 30.0
 
 
 @dataclass(frozen=True)
@@ -129,36 +131,85 @@ def _broker_launch(
   return replace(launch, env=env)
 
 
-async def _force_remove(container_id: str) -> None:
-  # --rm removes the container on its process's exit; -f also covers a wedged one.
-  # best-effort: a teardown race (already gone) is not an error.
+async def _docker_command(*args: str) -> tuple[int, bytes]:
   process = await asyncio.create_subprocess_exec(
-    'docker',
-    'rm',
-    '-f',
-    container_id,
-    stdout=asyncio.subprocess.DEVNULL,
-    stderr=asyncio.subprocess.DEVNULL,
+    'docker', *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
   )
-  await process.wait()
+  try:
+    output, _ = await process.communicate()
+  except asyncio.CancelledError:
+    with contextlib.suppress(ProcessLookupError):
+      process.kill()
+    await process.wait()
+    raise
+  assert process.returncode is not None
+  return process.returncode, output
 
 
-async def _stop_container(container_id: str) -> None:
-  process = await asyncio.create_subprocess_exec(
-    'docker',
-    'stop',
-    '--time',
-    str(int(PROCESS_TERM_GRACE)),
-    container_id,
-    stdout=asyncio.subprocess.DEVNULL,
-    stderr=asyncio.subprocess.DEVNULL,
+async def _docker_status(*args: str) -> int:
+  status, _ = await _docker_command(*args)
+  return status
+
+
+async def _container_ended(container_id: str) -> bool:
+  status, output = await _docker_command(
+    'ps', '--all', '--filter', f'id={container_id}', '--format', '{{.State}}'
   )
-  await process.wait()
-  # Stopping a created container can succeed before its pending start reaches Docker.
-  await _force_remove(container_id)
+  return status == 0 and output.strip() in (b'', b'exited', b'dead')
 
 
-class _DockerChild(ChildHandle):
+class _ContainerSignals(StoppableChild):
+  _container_id: str
+
+  async def _ask_to_end(self) -> None:
+    if await _docker_status('kill', '--signal', 'TERM', self._container_id) == 0:
+      return
+    # A pending docker start can race the signal. Removal without -f either takes
+    # the container before it starts or leaves a running container to signal.
+    if await _docker_status('rm', self._container_id) != 0:
+      await _docker_status('kill', '--signal', 'TERM', self._container_id)
+
+  async def _wait_for_graceful_exit(self) -> None:
+    while await _docker_status('wait', self._container_id) != 0:
+      if await _container_ended(self._container_id):
+        return
+      await asyncio.sleep(0.05)
+
+  async def _stop_after_client_exit(self) -> None:
+    if self._stop_task is not None or not await _container_ended(self._container_id):
+      await self.stop(SESSION_GRACE_PERIOD)
+
+  async def _force_end(self) -> None:
+    if await _docker_status('rm', '-f', self._container_id) != 0 and not await _container_ended(
+      self._container_id
+    ):
+      raise RuntimeError(f'could not remove worker container {self._container_id}')
+
+
+class _CapturedChild(StoppableChild):
+  def __init__(self, process: asyncio.subprocess.Process, ring_bytes: int):
+    self._process = process
+    self._ring = RingBuffer(ring_bytes)
+    self._drain = asyncio.create_task(self._drain_output())
+
+  async def _drain_output(self) -> None:
+    assert self._process.stdout is not None  # carries stderr too (merged at spawn)
+    while True:
+      chunk = await self._process.stdout.read(_DRAIN_CHUNK)
+      if len(chunk) == 0:
+        return
+      self._ring.write(chunk)
+
+  async def _wait_for_exit(self) -> int:
+    code = await self._process.wait()
+    await asyncio.shield(self._drain)
+    return code
+
+  def output_tail(self) -> str:
+    return self._ring.tail().decode('utf-8', errors='replace')
+
+
+class _DockerChild(_ContainerSignals, _CapturedChild):
   def __init__(
     self,
     container_id: str,
@@ -169,27 +220,12 @@ class _DockerChild(ChildHandle):
     party_members: 'PartyMembers',
   ):
     self._container_id = container_id
-    self._process = process
-    self._ring = RingBuffer(ring_bytes)
-    self._drain = asyncio.create_task(self._drain_output())
+    super().__init__(process, ring_bytes)
     self._workspace = workspace  # a derived throwaway workspace, removed on a clean exit
     self._party_name = party_name
     self._party_members = party_members
-    self._stopping: asyncio.Task[None] | None = None
-
-  async def _drain_output(self) -> None:
-    assert self._process.stdout is not None  # carries stderr too (merged at spawn)
-    while True:
-      chunk = await self._process.stdout.read(_DRAIN_CHUNK)
-      if len(chunk) == 0:
-        return
-      self._ring.write(chunk)
 
   def _detach_workspace(self) -> Optional[Workspace]:
-    # wait() and kill() can both get here (the timeout path kills, then the attach
-    # exits); the swap runs synchronously on the one loop, so the workspace is
-    # settled exactly once — a kill's keep decision holds even when the attach
-    # later exits 0.
     workspace, self._workspace = self._workspace, None
     return workspace
 
@@ -202,10 +238,9 @@ class _DockerChild(ChildHandle):
       log.warning('could not remove broker child workspace %s: %s', workspace.name, e)
 
   async def wait(self) -> int:
-    code = await self._process.wait()
-    await self._drain  # let the final output land in the ring before tail() is read
-    if self._stopping is not None:
-      await asyncio.shield(self._stopping)
+    code = await self._wait_for_exit()
+    if self._stop_task is not None:
+      await asyncio.shield(self._stop_task)
     await self._party_members.end(self._party_name)
     workspace = self._detach_workspace()
     if workspace is not None:
@@ -216,23 +251,16 @@ class _DockerChild(ChildHandle):
         log.info('child exited with code %d; keeping workspace %s', code, workspace.name)
     return code
 
-  async def _stop(self) -> None:
+  @contextlib.asynccontextmanager
+  async def _stopping(self) -> AsyncIterator[None]:
     workspace = self._detach_workspace()
     try:
       await self._party_members.end(self._party_name)
     finally:
-      await _stop_container(self._container_id)
+      yield
     if workspace is not None:
       workspace.record_session_end(None)
       log.info('child killed; keeping workspace %s', workspace.name)
-
-  async def kill(self) -> None:
-    if self._stopping is None:
-      self._stopping = asyncio.create_task(self._stop())
-    await asyncio.shield(self._stopping)
-
-  def output_tail(self) -> str:
-    return self._ring.tail().decode('utf-8', errors='replace')
 
 
 class _HostLogRedirect:
@@ -290,7 +318,71 @@ class _HostLogRedirect:
     self._file_fd = -1
 
 
-class _AttachedHandle(ChildHandle):
+def _group_is_live(group: int) -> bool:
+  output = subprocess.check_output(['ps', '-axo', 'pgid=,stat='], text=True)
+  return any(
+    int(process_group) == group and not state.startswith('Z')
+    for process_group, state in (line.split() for line in output.splitlines())
+  )
+
+
+def _kill_harness(record: Path, runner: int) -> None:
+  try:
+    identity = json.loads(record.read_text())
+  except FileNotFoundError:
+    return
+  pid, started = identity['pid'], identity['start_time']
+  if type(pid) is not int or pid < 1 or not isinstance(started, str):
+    raise ValueError(f'invalid harness identity in {record}')
+  with contextlib.suppress(ProcessLookupError):
+    if sys.platform == 'linux':
+      with contextlib.ExitStack() as resources:
+        descriptor = os.pidfd_open(pid)
+        resources.callback(os.close, descriptor)
+        if process_identity(pid) == (runner, started):
+          signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+          with selectors.DefaultSelector() as exited:
+            exited.register(descriptor, selectors.EVENT_READ)
+            exited.select()
+    elif process_identity(pid) == (runner, started):
+      os.kill(pid, signal.SIGKILL)
+
+
+class _HeadlessProcess(StoppableChild):
+  """Handle for a host root that shares the launcher's process group."""
+
+  def __init__(
+    self,
+    process: asyncio.subprocess.Process,
+    harness_record: Path | None = None,
+  ):
+    self._process = process
+    self._harness_record = harness_record
+    self._resources = contextlib.ExitStack()
+
+  async def wait(self) -> int:
+    with self._resources:
+      return await self._wait_for_exit()
+
+  async def _wait_for_exit(self) -> int:
+    return await self._process.wait()
+
+  async def _ask_to_end(self) -> None:
+    with contextlib.suppress(ProcessLookupError):
+      self._process.terminate()
+
+  async def _force_end(self) -> None:
+    if self._process.returncode is None:
+      if self._harness_record is not None:
+        await asyncio.to_thread(_kill_harness, self._harness_record, self._process.pid)
+      with contextlib.suppress(ProcessLookupError):
+        self._process.kill()
+
+  def output_tail(self) -> str:
+    return ''
+
+
+class _AttachedHandle(_HeadlessProcess):
   """base handle for an interactive root: the child owns the inherited stdio.
 
   While attached, SIGINT is forwarded to the child rather than left to raise
@@ -304,8 +396,14 @@ class _AttachedHandle(ChildHandle):
   once the child exits, then runs the subtype's `_on_exited` teardown.
   `output_tail()` is empty — the streams belong to the TTY."""
 
-  def __init__(self, process: asyncio.subprocess.Process, host_log: Optional[Path] = None):
-    self._process = process
+  def __init__(
+    self,
+    process: asyncio.subprocess.Process,
+    host_log: Optional[Path] = None,
+    *,
+    harness_record: Path | None = None,
+  ):
+    super().__init__(process, harness_record)
     self._interrupt_forwarded = False
     self._loop = asyncio.get_running_loop()
     self._loop.add_signal_handler(signal.SIGINT, self._forward_sigint)
@@ -319,13 +417,14 @@ class _AttachedHandle(ChildHandle):
       self._process.send_signal(signal.SIGINT)
 
   async def wait(self) -> int:
-    try:
-      return await self._wait_child()
-    finally:
-      self._loop.remove_signal_handler(signal.SIGINT)
-      if self._redirect is not None:
-        self._redirect.restore()
-      await self._on_exited()
+    with self._resources:
+      try:
+        return await self._wait_child()
+      finally:
+        self._loop.remove_signal_handler(signal.SIGINT)
+        if self._redirect is not None:
+          self._redirect.restore()
+        await self._on_exited()
 
   async def _wait_child(self) -> int:
     return await self._process.wait()
@@ -333,11 +432,8 @@ class _AttachedHandle(ChildHandle):
   async def _on_exited(self) -> None:
     """subtype teardown, run after the child exits and before `wait()` returns."""
 
-  def output_tail(self) -> str:
-    return ''
 
-
-class _AttachedRoot(_AttachedHandle):
+class _AttachedRoot(_ContainerSignals, _AttachedHandle):
   """handle for the interactive container root: the docker client owns the stdio.
 
   A client exit is ambiguous: the container may have exited (the client's code is its
@@ -361,7 +457,10 @@ class _AttachedRoot(_AttachedHandle):
       code = await self._process.wait()
       if code != 0 or self._interrupt_forwarded:
         return code
-      if not await asyncio.to_thread(container_running, self._container_id):
+      if self._stop_task is not None:
+        return code
+      running = await asyncio.to_thread(container_running, self._container_id)
+      if not running or self._stop_task is not None:
         return code
       await asyncio.to_thread(suspend_until_continued, self._container_id)
       self._process = await asyncio.create_subprocess_exec(
@@ -369,41 +468,11 @@ class _AttachedRoot(_AttachedHandle):
       )
 
   async def _on_exited(self) -> None:
-    # a tty attach runs with docker's sig-proxy off, so the client can die (e.g. a
-    # SIGINT targeted at it) while the container lives on. Client exit ends the
-    # session either way; force-remove so the container follows — a no-op on the
-    # normal path, where the container already exited and --rm is removing it.
-    await _force_remove(self._container_id)
-
-  async def kill(self) -> None:
-    await _force_remove(self._container_id)
+    await self._stop_after_client_exit()
 
 
 class _AttachedProcess(_AttachedHandle):
-  """handle for the interactive host root: the child process itself owns the stdio."""
-
-  async def kill(self) -> None:
-    if self._process.returncode is None:
-      self._process.kill()
-      await self._process.wait()
-
-
-class _HeadlessProcess(ChildHandle):
-  """handle for a non-interactive host root with inherited, separate streams."""
-
-  def __init__(self, process: asyncio.subprocess.Process):
-    self._process = process
-
-  async def wait(self) -> int:
-    return await self._process.wait()
-
-  async def kill(self) -> None:
-    if self._process.returncode is None:
-      self._process.kill()
-      await self._process.wait()
-
-  def output_tail(self) -> str:
-    return ''
+  """Handle for the interactive host root: the child process itself owns the stdio."""
 
 
 def _remove_member_directory(parent: int, name: str, descriptor: int) -> None:
@@ -479,7 +548,7 @@ async def _settle_member(
     log.info('party member exited with code %d; keeping records %s', code, records)
 
 
-class _ProcessChild(ChildHandle):
+class _ProcessChild(_CapturedChild):
   """A process-group child with private and persistent-record teardown."""
 
   def __init__(
@@ -495,9 +564,7 @@ class _ProcessChild(ChildHandle):
     credential_applier: CredentialApplier | None = None,
   ):
     self._credential_applier = credential_applier
-    self._process = process
-    self._ring = RingBuffer(ring_bytes)
-    self._drain = asyncio.create_task(self._drain_output())
+    super().__init__(process, ring_bytes)
     self._workspace = workspace
     self._party_workspace = party_workspace
     self._records_directory = records_directory
@@ -505,15 +572,6 @@ class _ProcessChild(ChildHandle):
     self._workspace_lock = workspace_lock
     self._party_members = party_members
     self._settlement: Optional[asyncio.Task[None]] = None
-    self._killed = False
-
-  async def _drain_output(self) -> None:
-    assert self._process.stdout is not None
-    while True:
-      chunk = await self._process.stdout.read(_DRAIN_CHUNK)
-      if len(chunk) == 0:
-        return
-      self._ring.write(chunk)
 
   def _detach_resources(
     self,
@@ -566,26 +624,31 @@ class _ProcessChild(ChildHandle):
     await asyncio.shield(self._settlement)
 
   async def wait(self) -> int:
-    code = await self._process.wait()
-    await self._drain
-    await self._settle(None if self._killed else code)
+    code = await self._wait_for_exit()
+    if self._stop_task is not None:
+      await asyncio.shield(self._stop_task)
+    await self._settle(None if self._stop_task is not None else code)
     return code
 
-  async def kill(self) -> None:
-    self._killed = True
+  async def _ask_to_end(self) -> None:
     self._signal_process(signal.SIGTERM)
-    try:
-      async with asyncio.timeout(PROCESS_TERM_GRACE):
-        await self._process.wait()
-        await asyncio.shield(self._drain)
-    except TimeoutError:
-      self._signal_group(signal.SIGKILL)
-      await self._process.wait()
-      await self._drain
-    await self._settle(None)
 
-  def output_tail(self) -> str:
-    return self._ring.tail().decode('utf-8', errors='replace')
+  async def _wait_for_group(self) -> None:
+    while await asyncio.to_thread(_group_is_live, self._process.pid):
+      await asyncio.sleep(0.05)
+
+  async def _wait_for_graceful_exit(self) -> None:
+    await self._wait_for_exit()
+    await self._wait_for_group()
+
+  async def _force_end(self) -> None:
+    self._signal_group(signal.SIGKILL)
+    await self._wait_for_group()
+
+  @contextlib.asynccontextmanager
+  async def _stopping(self) -> AsyncIterator[None]:
+    yield
+    await self._settle(None)
 
 
 class PartyMembers:
@@ -619,7 +682,7 @@ class PartyMembers:
     for name in members.values():
       log.warning('party %s ended; killing joined member %s', workspace, name)
     results = await asyncio.gather(
-      *(member.kill() for member in members),
+      *(member.stop(SESSION_GRACE_PERIOD) for member in members),
       return_exceptions=True,
     )
     errors = [result for result in results if isinstance(result, Exception)]
@@ -627,7 +690,7 @@ class PartyMembers:
       raise ExceptionGroup(f'could not stop every member of party {workspace}', errors)
 
 
-class _ExecChild(ChildHandle):
+class _ExecChild(_CapturedChild):
   """A boxed party member behind its `docker exec` client."""
 
   def __init__(
@@ -641,23 +704,12 @@ class _ExecChild(ChildHandle):
     party_members: PartyMembers,
   ):
     self._container_id = container_id
-    self._process = process
-    self._ring = RingBuffer(ring_bytes)
-    self._drain = asyncio.create_task(self._drain_output())
+    super().__init__(process, ring_bytes)
     self._record_path = record_path
     self._party_workspace: Optional[str] = party_workspace
     self._records_directory: Optional[Path] = records_directory
     self._party_members = party_members
     self._settlement: Optional[asyncio.Task[None]] = None
-    self._killed = False
-
-  async def _drain_output(self) -> None:
-    assert self._process.stdout is not None
-    while True:
-      chunk = await self._process.stdout.read(_DRAIN_CHUNK)
-      if len(chunk) == 0:
-        return
-      self._ring.write(chunk)
 
   async def wait_started(self) -> None:
     """block until the member's process record or the client's exit is seen —
@@ -714,26 +766,22 @@ class _ExecChild(ChildHandle):
     await asyncio.shield(self._settlement)
 
   async def wait(self) -> int:
-    code = await self._process.wait()
-    await self._drain
-    await self._settle(None if self._killed else code)
+    code = await self._wait_for_exit()
+    if self._stop_task is not None:
+      await asyncio.shield(self._stop_task)
+    await self._settle(None if self._stop_task is not None else code)
     return code
 
-  async def kill(self) -> None:
-    self._killed = True
+  async def _ask_to_end(self) -> None:
     await self._signal_member('TERM')
-    try:
-      async with asyncio.timeout(PROCESS_TERM_GRACE):
-        await self._process.wait()
-        await asyncio.shield(self._drain)
-    except TimeoutError:
-      await self._signal_member('KILL')
-      await self._process.wait()
-      await self._drain
-    await self._settle(None)
 
-  def output_tail(self) -> str:
-    return self._ring.tail().decode('utf-8', errors='replace')
+  async def _force_end(self) -> None:
+    await self._signal_member('KILL')
+
+  @contextlib.asynccontextmanager
+  async def _stopping(self) -> AsyncIterator[None]:
+    yield
+    await self._settle(None)
 
 
 class ExecSpawner(Spawner):
@@ -779,28 +827,22 @@ class ExecSpawner(Spawner):
     )
     await child.wait_started()
     if not self._party_members.add(launch.party_workspace, records, child):
-      await child.kill()
+      await child.stop(SESSION_GRACE_PERIOD)
       raise ValueError(f'party {launch.party_workspace!r} ended before the member started')
     return child
 
 
-class _HeadlessRoot(ChildHandle):
-  """handle for a non-TTY container root with inherited, separate streams."""
+class _HeadlessRoot(_ContainerSignals, _HeadlessProcess):
+  """Handle for a non-TTY container root with inherited, separate streams."""
 
   def __init__(self, container_id: str, process: asyncio.subprocess.Process):
+    super().__init__(process)
     self._container_id = container_id
-    self._process = process
 
   async def wait(self) -> int:
-    code = await self._process.wait()
-    await _force_remove(self._container_id)
+    code = await self._wait_for_exit()
+    await self._stop_after_client_exit()
     return code
-
-  async def kill(self) -> None:
-    await _force_remove(self._container_id)
-
-  def output_tail(self) -> str:
-    return ''
 
 
 def _prepare_docker_spawn(
@@ -913,6 +955,8 @@ class ProcessSpawner(Spawner):
     if self._credentials is not None:
       credential_applier = CredentialApplier(env)
       self._credentials(mission, credential_applier)
+    if not launch.capture_output:
+      return await self._spawn_root(launch, env)
     cleanup_directory = None if launch.cleanup_directory is None else Path(launch.cleanup_directory)
     records_directory = None if launch.records_directory is None else Path(launch.records_directory)
     async with _cleanup_on_failure(cleanup_directory) as cleanup:
@@ -929,32 +973,45 @@ class ProcessSpawner(Spawner):
           *launch.command,
           cwd=launch.cwd,
           env=env,
-          stdout=asyncio.subprocess.PIPE if launch.capture_output else None,
-          stderr=asyncio.subprocess.STDOUT if launch.capture_output else None,
-          start_new_session=launch.capture_output,
+          stdout=asyncio.subprocess.PIPE,
+          stderr=asyncio.subprocess.STDOUT,
+          start_new_session=True,
         )
-        if launch.interactive:
-          return _AttachedProcess(process, self._host_log)
-        if launch.capture_output:
-          cleanup.transfer()
-          child = _ProcessChild(
-            process,
-            launch.ring_bytes,
-            workspace,
-            launch.party_workspace,
-            records_directory,
-            cleanup_directory,
-            workspace_lock.pop_all(),
-            self._party_members,
-            credential_applier=credential_applier,
-          )
-          if launch.party_workspace is not None:
-            assert records_directory is not None
-            if not self._party_members.add(launch.party_workspace, records_directory, child):
-              await child.kill()
-              raise ValueError(f'party {launch.party_workspace!r} ended before the member started')
-          return child
-        return _HeadlessProcess(process)
+        cleanup.transfer()
+        child = _ProcessChild(
+          process,
+          launch.ring_bytes,
+          workspace,
+          launch.party_workspace,
+          records_directory,
+          cleanup_directory,
+          workspace_lock.pop_all(),
+          self._party_members,
+          credential_applier=credential_applier,
+        )
+        if launch.party_workspace is not None:
+          assert records_directory is not None
+          if not self._party_members.add(launch.party_workspace, records_directory, child):
+            await child.stop(SESSION_GRACE_PERIOD)
+            raise ValueError(f'party {launch.party_workspace!r} ended before the member started')
+        return child
+
+  async def _spawn_root(self, launch: ProcessLaunchSpec, env: dict[str, str]) -> ChildHandle:
+    with contextlib.ExitStack() as resources:
+      directory = resources.enter_context(tempfile.TemporaryDirectory(prefix='ride-root-'))
+      harness_record = Path(directory) / 'harness.json'
+      process = await asyncio.create_subprocess_exec(
+        *launch.command,
+        cwd=launch.cwd,
+        env={**env, HARNESS_PROCESS_RECORD_ENV: str(harness_record)},
+      )
+      handle: _HeadlessProcess
+      if launch.interactive:
+        handle = _AttachedProcess(process, self._host_log, harness_record=harness_record)
+      else:
+        handle = _HeadlessProcess(process, harness_record)
+      handle._resources = resources.pop_all()
+      return handle
 
 
 def _credential_operations(workspace: Workspace) -> bool:

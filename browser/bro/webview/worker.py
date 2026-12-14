@@ -20,14 +20,14 @@ from bro.authority.values import (
   Strings,
 )
 from bro.base.credentials import INSTANCE_CHARACTERS
-from bro.worker_types import (
+from bro.mission_types import (
   Container,
   Extension,
   LaunchDenied,
   LaunchRequest,
+  MissionType,
   OptionValues,
   WorkerContainer,
-  WorkerType,
 )
 from bro.workspace.paths import CONTAINER_TREE
 
@@ -65,7 +65,7 @@ def _dockerfile() -> bytes:
   return resources.files('bro.webview').joinpath('container', 'Dockerfile').read_bytes()
 
 
-class WebviewType(WorkerType):
+class WebviewType(MissionType):
   name = WEBVIEW
   default_timeout = None
   widens_talk = False
@@ -173,5 +173,6 @@ class WebviewType(WorkerType):
         published_ports={VNC_PORT: vnc_port} if vnc else {},
         artifact_view=ARTIFACT_VIEW,
       ),
+      grace_period=30.0,
       extension=WebviewFacts(allowed_origins, blocked_origins),
     )

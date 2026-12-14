@@ -10,7 +10,7 @@ from harbor.cli.config_sources import load_config_source
 from harbor.models.job.config import JobConfig
 
 import bro.base.args as base_args
-from bro.base import log
+from bro.base import log, spawn
 from bro.base.lulid import lulid
 from bro.bench.job import compose_refusal
 from bro.bench.presets import PRESETS_KEY, presets_of
@@ -64,6 +64,13 @@ def unknown_fields(config: dict[str, Any]) -> list[str]:
   )
 
 
+def _run_harbor(command: list[str]) -> None:
+  with subprocess.Popen(command) as process, spawn.forward_sigterm(process):
+    status = process.wait()
+  if status != 0:
+    raise subprocess.CalledProcessError(status, command)
+
+
 def run_job(config: Path, jobs_directory: Path, job_name: Optional[str] = None) -> Path:
   """Run Harbor on the cached bundle, then add the run's provenance to its job
   directory: the trial bundle's manifest and the presets the config was composed
@@ -92,7 +99,7 @@ def run_job(config: Path, jobs_directory: Path, job_name: Optional[str] = None) 
     '--job-name',
     selected_job_name,
   ]
-  subprocess.run(command, check=True)
+  _run_harbor(command)
   with (job_directory / BUNDLE_MANIFEST).open('xb') as manifest_file:
     manifest_file.write(bundle_manifest)
   with (job_directory / PRESETS_RECORD).open('x') as record_file:

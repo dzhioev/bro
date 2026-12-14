@@ -232,11 +232,13 @@ async def _own[T](work: Coroutine[Any, Any, T]) -> tuple[T, bool]:
         raise
 
 
-async def _owned_launch(launch: Coroutine[Any, Any, ChildHandle]) -> ChildHandle:
+async def _owned_launch(
+  launch: Coroutine[Any, Any, ChildHandle], grace_period: float
+) -> ChildHandle:
   handle, cancelled = await _own(launch)
   if not cancelled:
     return handle
-  await handle.kill()
+  await handle.stop(grace_period)
   await handle.wait()
   raise asyncio.CancelledError
 
@@ -252,6 +254,7 @@ class SpawnedSupervisor(Supervisor):
     *,
     talk: Talk,
     timeout: Optional[float],
+    grace_period: float,
     launch_timeout: Optional[float] = LAUNCH_TIMEOUT,
     schedule: Scheduler = call_later,
   ):
@@ -261,6 +264,7 @@ class SpawnedSupervisor(Supervisor):
     self._launch = launch
     self._spawner = spawner
     self._talk = talk
+    self._grace_period = grace_period
     self._handle: Optional[ChildHandle] = None
     self._connected = False
     self._disconnected = asyncio.Event()
@@ -270,7 +274,8 @@ class SpawnedSupervisor(Supervisor):
       provisioned = await self.runtime.provision(self)
       self._bind(provisioned.channel)
       self._handle = await _owned_launch(
-        self._spawner.spawn(self._launch, provisioned, self.mission, self._talk)
+        self._spawner.spawn(self._launch, provisioned, self.mission, self._talk),
+        self._grace_period,
       )
     except asyncio.CancelledError:
       raise
@@ -299,7 +304,7 @@ class SpawnedSupervisor(Supervisor):
 
   async def _kill(self) -> None:
     if self._handle is not None:
-      await self._handle.kill()
+      await self._handle.stop(self._grace_period)
 
   def on_connect(self) -> None:
     self._connected = True
@@ -359,6 +364,7 @@ class JobSupervisor(Supervisor):
     requester: Peer,
     *,
     timeout: Optional[float],
+    grace_period: float,
     launch_timeout: Optional[float] = LAUNCH_TIMEOUT,
     schedule: Scheduler = call_later,
   ):
@@ -370,6 +376,7 @@ class JobSupervisor(Supervisor):
     self._context = context
     self._requester = requester
     self._directory: Optional[Path] = None
+    self._grace_period = grace_period
     self._handle: Optional[ChildHandle] = None
     self._reaped = False
     self._exit_code: Optional[int] = None
@@ -390,7 +397,7 @@ class JobSupervisor(Supervisor):
       self._finish(DeathReport('output', error=str(error)))
       return
     try:
-      self._handle = await _owned_launch(launch_job(self._command, directory))
+      self._handle = await _owned_launch(launch_job(self._command, directory), self._grace_period)
     except asyncio.CancelledError:
       await asyncio.to_thread(_remove_run, directory)
       raise
@@ -436,7 +443,7 @@ class JobSupervisor(Supervisor):
 
   async def _kill(self) -> None:
     if self._handle is not None:
-      await self._handle.kill()
+      await self._handle.stop(self._grace_period)
 
 
 def _remove_run(directory: Path) -> None:

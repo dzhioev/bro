@@ -163,7 +163,7 @@ class Installation:
   @classmethod
   def take(cls) -> Installation:
     from bro import registry
-    from bro.worker_types import installed_types
+    from bro.mission_types import installed_types
     from ride.harness import get_harness, installed_harness_names
 
     kinds = frozenset(credentials.default_registry())

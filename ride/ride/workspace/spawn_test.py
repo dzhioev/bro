@@ -2,17 +2,20 @@ import asyncio
 import contextlib
 import json
 import os
+import shlex
 import signal
 import sys
 import textwrap
 import threading
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 
 import ride.workspace.docker as workspace_docker
 import ride.workspace.spawn as workspace_spawn
+from bro.base.liveness_test_helper import Liveness
 from bro.broker.transports.tcp import Endpoint
 from bro.monitor import PROCESS_FILENAME, party_member_dir, workspace_session_dir
 from bro.workspace.paths import workspace_dir
@@ -137,17 +140,20 @@ _INTERRUPTIBLE = textwrap.dedent("""
 
 class TestAttachedRoot:
   @pytest.fixture(autouse=True)
-  def removed(self, monkeypatch) -> list:
-    removed: list = []
+  def docker(self, monkeypatch):
+    commands = []
 
-    async def fake_remove(container_id):
-      removed.append(container_id)
+    async def status(*args):
+      commands.append(args)
+      return 0
 
-    monkeypatch.setattr(workspace_spawn, '_force_remove', fake_remove)
-    # default: the container exited with the client — the tests below that model a
-    # detach override this
+    async def ended(container_id):
+      return not workspace_spawn.container_running(container_id)
+
+    monkeypatch.setattr(workspace_spawn, '_docker_status', status)
+    monkeypatch.setattr(workspace_spawn, '_container_ended', ended)
     monkeypatch.setattr(workspace_spawn, 'container_running', lambda container_id: False)
-    return removed
+    return commands
 
   async def _spawn_interruptible(self) -> asyncio.subprocess.Process:
     process = await asyncio.create_subprocess_exec(
@@ -174,15 +180,6 @@ class TestAttachedRoot:
     root._forward_sigint()  # process gone; must not raise
 
   @pytest.mark.asyncio
-  async def test_wait_removes_the_container(self, removed):
-    # the client can die while the container lives (sig-proxy is off on a tty attach),
-    # so client exit must always be followed by container teardown
-    process = await asyncio.create_subprocess_exec(sys.executable, '-c', 'pass')
-    root = workspace_spawn._AttachedRoot('cid', process)
-    await root.wait()
-    assert removed == ['cid']
-
-  @pytest.mark.asyncio
   async def test_output_tail_is_empty(self):
     process = await asyncio.create_subprocess_exec(sys.executable, '-c', 'pass')
     root = workspace_spawn._AttachedRoot('cid', process)
@@ -190,7 +187,7 @@ class TestAttachedRoot:
     assert root.output_tail() == ''
 
   @pytest.mark.asyncio
-  async def test_detach_suspends_and_reattaches(self, removed, monkeypatch):
+  async def test_detach_suspends_and_reattaches(self, docker, monkeypatch):
     # client exits 0 with the container running: the user hit the detach key. the
     # session suspends, then re-attaches; the second client exit (container gone)
     # ends the session with the client's code
@@ -215,10 +212,11 @@ class TestAttachedRoot:
     assert await root.wait() == 5
     assert suspended == ['cid']
     assert attaches == [['docker', 'attach', '--detach-keys=ctrl-z', 'cid']]
-    assert removed == ['cid']
+    assert docker == []
 
   @pytest.mark.asyncio
-  async def test_client_death_ends_the_session_without_suspend(self, removed, monkeypatch):
+  @pytest.mark.parametrize('handle', [workspace_spawn._AttachedRoot, workspace_spawn._HeadlessRoot])
+  async def test_client_death_ends_the_session_without_suspend(self, docker, monkeypatch, handle):
     # a nonzero client exit is never a detach (the detach key exits 0), whatever the
     # container state
     monkeypatch.setattr(workspace_spawn, 'container_running', lambda container_id: True)
@@ -229,13 +227,13 @@ class TestAttachedRoot:
       lambda container_id: suspended.append(container_id),
     )
     process = await asyncio.create_subprocess_exec(sys.executable, '-c', 'raise SystemExit(3)')
-    root = workspace_spawn._AttachedRoot('cid', process)
+    root = handle('cid', process)
     assert await root.wait() == 3
     assert suspended == []
-    assert removed == ['cid']
+    assert docker == [('kill', '--signal', 'TERM', 'cid'), ('wait', 'cid')]
 
   @pytest.mark.asyncio
-  async def test_forwarded_interrupt_ends_the_session_not_suspends_it(self, removed, monkeypatch):
+  async def test_forwarded_interrupt_ends_the_session_not_suspends_it(self, docker, monkeypatch):
     # an interrupted docker client also exits 0 while the container lives on — only
     # the remembered forward tells this apart from a detach
     monkeypatch.setattr(workspace_spawn, 'container_running', lambda container_id: True)
@@ -260,7 +258,7 @@ class TestAttachedRoot:
     root._forward_sigint()
     assert await root.wait() == 0
     assert suspended == []
-    assert removed == ['cid']
+    assert docker == [('kill', '--signal', 'TERM', 'cid'), ('wait', 'cid')]
 
   @pytest.mark.asyncio
   async def test_host_output_redirected_for_the_attached_span(self, tmp_path, monkeypatch):
@@ -349,13 +347,13 @@ class TestDockerChildWorkspaceCleanup:
 
   @pytest.mark.asyncio
   async def test_kill_keeps_and_records_the_throwaway_workspace(self, monkeypatch, tmp_path):
-    async def fake_stop(container_id):
-      pass
+    async def docker_status(*args):
+      return 0
 
-    monkeypatch.setattr(workspace_spawn, '_stop_container', fake_stop)
+    monkeypatch.setattr(workspace_spawn, '_docker_status', docker_status)
     removed: list = []
     child = await self._child(self._workspace(monkeypatch, tmp_path, removed))
-    await child.kill()
+    await child.stop(1)
     assert removed == []
     assert _exit_record(tmp_path) == 'killed'
     # the timeout path kills, then the attach exits — here with code 0: the kill's
@@ -399,20 +397,11 @@ class TestAttachedProcess:
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
   @pytest.mark.asyncio
-  async def test_kill_terminates_a_live_process(self):
-    process = await asyncio.create_subprocess_exec(
-      sys.executable, '-c', 'import time; time.sleep(30)'
-    )
-    handle = workspace_spawn._AttachedProcess(process)
-    await handle.kill()
-    assert await handle.wait() == -signal.SIGKILL
-
-  @pytest.mark.asyncio
   async def test_kill_after_exit_is_noop(self):
     process = await asyncio.create_subprocess_exec(sys.executable, '-c', 'pass')
     handle = workspace_spawn._AttachedProcess(process)
     assert await handle.wait() == 0
-    await handle.kill()  # process gone; must not raise
+    await handle.stop(1)  # process gone; must not raise
 
   @pytest.mark.asyncio
   async def test_output_tail_is_empty(self):
@@ -420,6 +409,101 @@ class TestAttachedProcess:
     handle = workspace_spawn._AttachedProcess(process)
     await handle.wait()
     assert handle.output_tail() == ''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interactive', [True, False])
+@pytest.mark.parametrize('cooperative', [True, False])
+async def test_unboxed_root_gets_sigterm_before_escalation(tmp_path, interactive, cooperative):
+  source = f"""
+import signal
+from pathlib import Path
+
+def stop(*_):
+  Path('term-received').touch()
+  if {cooperative!r}:
+    raise SystemExit(42)
+
+signal.signal(signal.SIGTERM, stop)
+Path('ready').touch()
+while True:
+  signal.pause()
+"""
+  launch = workspace_spawn.ProcessLaunchSpec(
+    command=[sys.executable, '-c', source], cwd=str(tmp_path), env={}, interactive=interactive
+  )
+  channel = workspace_spawn.Provisioned(channel='CH', host_endpoint=Endpoint(port=7321, token='tk'))
+  async with contextlib.AsyncExitStack() as cleanup:
+    child = await workspace_spawn.ProcessSpawner().spawn(launch, channel, 'root', frozenset())
+    cleanup.push_async_callback(child.stop, 0.5)
+    async with asyncio.timeout(5):
+      while not (tmp_path / 'ready').exists():
+        await asyncio.sleep(0.01)
+      await child.stop(0.5)
+      assert await child.wait() == (42 if cooperative else -signal.SIGKILL)
+  assert (tmp_path / 'term-received').is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interactive', [True, False])
+async def test_forced_root_stop_reaps_the_harness_and_preserves_watch_cleanup(
+  tmp_path, interactive
+):
+  with (
+    contextlib.closing(Liveness(tmp_path / 'harness-life')) as harness,
+    contextlib.closing(Liveness(tmp_path / 'watch-life')) as watch,
+  ):
+    command = shlex.join(
+      [
+        sys.executable,
+        '-c',
+        """
+import signal
+from pathlib import Path
+signal.signal(signal.SIGTERM, lambda *_: Path('harness-term').touch())
+Path('harness-ready').touch()
+while True:
+  signal.pause()
+""",
+      ]
+    )
+    source = f"""
+import contextlib
+from pathlib import Path
+from bro import watches
+from bro.workspace.session import record_harness_processes
+from ride import do_ride
+
+original = do_ride.stopped_on_sigterm
+@contextlib.contextmanager
+def runner_ready(stop):
+  with original(stop) as stopped:
+    Path('runner-ready').touch()
+    yield stopped
+
+do_ride.stopped_on_sigterm = runner_ready
+with record_harness_processes(), watches.Owner(watches.Store.at(Path('store').resolve())) as owner:
+  owner.store.start({watch.holding('exec /bin/sleep 60')!r})
+  raise SystemExit(do_ride.run_agent(['/bin/sh', '-c', {harness.holding('exec ' + command)!r}]))
+"""
+    launch = workspace_spawn.ProcessLaunchSpec(
+      command=[sys.executable, '-c', source], cwd=str(tmp_path), env={}, interactive=interactive
+    )
+    channel = workspace_spawn.Provisioned(
+      channel='CH', host_endpoint=Endpoint(port=7321, token='tk')
+    )
+    async with contextlib.AsyncExitStack() as cleanup:
+      child = await workspace_spawn.ProcessSpawner().spawn(launch, channel, 'root', frozenset())
+      cleanup.push_async_callback(child.stop, 1)
+      async with asyncio.timeout(10):
+        while not all((tmp_path / ready).exists() for ready in ('runner-ready', 'harness-ready')):
+          await asyncio.sleep(0.01)
+        await asyncio.to_thread(watch.wait_started)
+        await child.stop(1)
+        await child.wait()
+        await asyncio.to_thread(harness.assert_reaped)
+        await asyncio.to_thread(watch.assert_reaped)
+    assert (tmp_path / 'harness-term').is_file()
 
 
 class TestProcessSpawner:
@@ -526,7 +610,7 @@ class TestProcessChildWorkspaceCleanup:
       with workspace.hold_session_lock():
         pass
 
-    await handle.kill()
+    await handle.stop(1)
     assert not Workspace.open('broker-CH').is_active(set())
 
   @pytest.mark.asyncio
@@ -611,8 +695,7 @@ class TestProcessChildWorkspaceCleanup:
     assert not Path(launch.cleanup_directory).exists()
 
   @pytest.mark.asyncio
-  async def test_kill_graces_the_leader_then_forces_the_process_group(self, monkeypatch, tmp_path):
-    monkeypatch.setattr(workspace_spawn, 'PROCESS_TERM_GRACE', 0.1)
+  async def test_kill_graces_the_leader_then_forces_the_process_group(self, tmp_path):
     child_ready = tmp_path / 'child-ready'
     child_stopped = tmp_path / 'child-stopped'
     parent_ready = tmp_path / 'parent-ready'
@@ -630,7 +713,9 @@ signal.signal(signal.SIGTERM, stop)
 Path({str(child_ready)!r}).touch()
 time.sleep(30)
 """
-    parent_code = f"""
+    with contextlib.closing(Liveness(tmp_path / 'group-life')) as grandchild:
+      command = grandchild.holding('exec ' + shlex.join([sys.executable, '-c', child_code]))
+      parent_code = f"""
 import signal
 import subprocess
 import sys
@@ -642,32 +727,35 @@ def stop(*_args):
   raise SystemExit(0)
 
 signal.signal(signal.SIGTERM, stop)
-subprocess.Popen([sys.executable, '-c', {child_code!r}])
+subprocess.Popen(
+  ['/bin/sh', '-c', {command!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+)
 while not Path({str(child_ready)!r}).exists():
   time.sleep(0.01)
 Path({str(parent_ready)!r}).touch()
 time.sleep(30)
 """
-    launch = self._launch(tmp_path, parent_code)
-    handle = await self._spawn(launch)
-    assert isinstance(handle, workspace_spawn._ProcessChild)
-    async with asyncio.timeout(5):
-      while not parent_ready.exists():
-        await asyncio.sleep(0.01)
+      launch = self._launch(tmp_path, parent_code)
+      handle = await self._spawn(launch)
+      assert isinstance(handle, workspace_spawn._ProcessChild)
+      async with asyncio.timeout(5):
+        while not parent_ready.exists():
+          await asyncio.sleep(0.01)
 
-    await handle.kill()
+      await handle.stop(0.1)
+      await asyncio.to_thread(grandchild.assert_reaped)
 
-    assert parent_stopped.is_file()
-    assert not child_stopped.exists()
-    assert await handle.wait() == 0
-    assert _exit_record(tmp_path) == 'killed'
+      assert parent_stopped.is_file()
+      assert not child_stopped.exists()
+      assert await handle.wait() == 0
+      assert _exit_record(tmp_path) == 'killed'
 
   @pytest.mark.asyncio
   async def test_kill_keeps_workspace_and_removes_store(self, tmp_path):
     launch = self._launch(tmp_path, 'import time; time.sleep(30)')
     handle = await self._spawn(launch)
 
-    await handle.kill()
+    await handle.stop(1)
 
     assert await handle.wait() != 0
     assert Workspace.open('broker-CH').isolation is Isolation.UNBOXED
@@ -1050,7 +1138,7 @@ time.sleep(30)
       while not ready.exists():
         await asyncio.sleep(0.01)
 
-    await asyncio.gather(owner.kill(), owner.wait())
+    await asyncio.gather(owner.stop(1), owner.wait())
 
     assert await member.wait() == 0
     assert observed.is_file()
@@ -1142,7 +1230,7 @@ time.sleep(30)
   async def test_kill_keeps_member_records_and_removes_private_store(self, tmp_path):
     launch = self._launch(tmp_path, 'import time; time.sleep(30)')
     handle = await self._spawn(launch)
-    await handle.kill()
+    await handle.stop(1)
     assert launch.records_directory is not None
     assert Path(launch.records_directory).is_dir()
     assert launch.cleanup_directory is not None
@@ -1244,7 +1332,7 @@ class TestExecMember:
     assert record_path.is_file()
     assert child._process.returncode is None
 
-    await child.kill()
+    await child.stop(1)
 
     record = json.loads(record_path.read_text())
     ticks = record['start_time'].removeprefix('linux-ticks:')
@@ -1258,7 +1346,7 @@ class TestExecMember:
     self._fake_prepare(monkeypatch, 'pass')  # exits without leaving a record
     kills = self._fake_kill(monkeypatch)
     child = await self._spawn(self._launch(records), workspace_spawn.ExecSpawner())
-    await child.kill()
+    await child.stop(1)
     assert kills == []
 
   @pytest.mark.asyncio
@@ -1338,10 +1426,10 @@ class TestDockerSpawnerModes:
 
     monkeypatch.setattr(workspace_spawn.Workspace, 'ensure', fake_ensure)
 
-    async def fake_remove(container_id):
-      pass
+    async def ended(container_id):
+      return True
 
-    monkeypatch.setattr(workspace_spawn, '_force_remove', fake_remove)
+    monkeypatch.setattr(workspace_spawn, '_container_ended', ended)
     monkeypatch.setattr(workspace_spawn, 'container_running', lambda container_id: False)
     starts: list = []
     start_kwargs: list[dict] = []
@@ -1514,7 +1602,7 @@ async def test_private_store_cleanup_closes_admission_and_waits_for_publication(
       writer.write(b'X')
 
   async with contextlib.AsyncExitStack() as cleanup:
-    cleanup.push_async_callback(child.kill)
+    cleanup.push_async_callback(child.stop, 1)
     cleanup.callback(release.set)
     publication = asyncio.create_task(asyncio.to_thread(applier.apply, {}, tmp_path / 'receipt'))
     assert await asyncio.to_thread(writing.wait, 10), 'publication did not start'
@@ -1532,43 +1620,53 @@ async def test_private_store_cleanup_closes_admission_and_waits_for_publication(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('already_running', [False, True])
-async def test_boxed_child_stops_before_removal_and_cannot_be_started_late(
-  monkeypatch, already_running
-):
-  state = 'running' if already_running else 'created'
+@pytest.mark.parametrize('starts_before_remove', [False, True])
+async def test_container_term_handles_a_pending_start(monkeypatch, starts_before_remove):
   commands = []
 
-  class Process:
-    def __init__(self, command):
-      self.command = command
-
-    async def wait(self):
-      nonlocal state
-      if self.command == 'stop':
-        if state == 'running':
-          state = 'removed'  # auto-remove on exit
-        return 0  # Docker also succeeds without removing a created container
-      if self.command == 'rm':
-        state = 'removed'
-        return 0
-      if self.command == 'start':
-        if state == 'removed':
-          return 1
-        state = 'running'
-        return 0
-      raise AssertionError(self.command)
-
-  async def spawn(*argv, **kwargs):
+  async def docker_status(*argv):
     commands.append(argv)
-    return Process(argv[1])
+    if len(commands) == 1:
+      assert argv == ('kill', '--signal', 'TERM', 'child')
+      return 1
+    if len(commands) == 2:
+      assert argv == ('rm', 'child')
+      return int(starts_before_remove)
+    assert argv == commands[0]
+    return 0
 
-  monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
-  await workspace_spawn._stop_container('child')
-  pending_start = await asyncio.create_subprocess_exec('docker', 'start', '-a', 'child')
-  assert await pending_start.wait() != 0
+  monkeypatch.setattr(workspace_spawn, '_docker_status', docker_status)
+  root = workspace_spawn._HeadlessRoot('child', MagicMock())
+  await root._ask_to_end()
+  assert len(commands) == (3 if starts_before_remove else 2)
 
-  stop, remove, _ = commands
-  assert stop[:2] == ('docker', 'stop') and stop[-1] == 'child'
-  assert int(stop[stop.index('--time') + 1]) > 0
-  assert remove == ('docker', 'rm', '-f', 'child')
+
+@pytest.mark.asyncio
+async def test_failed_container_wait_does_not_count_as_exit(monkeypatch):
+  sentinel = asyncio.Event()
+  commands = []
+
+  async def status(*args):
+    commands.append(args)
+    if args[0] == 'wait':
+      return 1
+    if args[:2] == ('rm', '-f'):
+      sentinel.set()
+    return 0
+
+  async def ended(container_id):
+    return False
+
+  class AttachedClient:
+    async def wait(self):
+      await sentinel.wait()
+      return 137
+
+  monkeypatch.setattr(workspace_spawn, '_docker_status', status)
+  monkeypatch.setattr(workspace_spawn, '_container_ended', ended)
+  root = workspace_spawn._HeadlessRoot('cid', cast(asyncio.subprocess.Process, AttachedClient()))
+  async with asyncio.timeout(5):
+    await root.stop(0.1)
+    assert await root.wait() == 137
+  assert commands[0] == ('kill', '--signal', 'TERM', 'cid')
+  assert commands[-1] == ('rm', '-f', 'cid')

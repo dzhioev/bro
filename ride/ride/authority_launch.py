@@ -11,14 +11,14 @@ from bro.authority.rules import Mission, Request
 from bro.authority.syntax import parse_layer
 from bro.authority.values import Value
 from bro.base import credentials
-from bro.worker_types import WorkerType
+from bro.mission_types import MissionType
 from ride.authority_reading import Reading
 from ride.authority_scope import existence
 from ride.workspace.store import ScopedSecrets
 
 
 def request(
-  worker: type[WorkerType],
+  worker: type[MissionType],
   fields: Mapping[str, Any],
   reading: Reading,
   giver: Authority,

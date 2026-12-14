@@ -1,6 +1,8 @@
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -73,16 +75,47 @@ async def test_kill_takes_the_whole_process_group(tmp_path: Path):
     tmp_path,
   )
   with await asyncio.wait_for(off_loop(held.open, 'rb'), TIMEOUT) as reader:
-    await handle.kill()
+    await handle.stop(0.1)
     assert await asyncio.wait_for(handle.wait(), TIMEOUT) != 0
     assert await asyncio.wait_for(off_loop(reader.read), TIMEOUT) == b''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cooperative', [True, False])
+async def test_job_gets_sigterm_before_escalation(tmp_path: Path, cooperative: bool):
+  source = f"""
+import signal
+from pathlib import Path
+
+def stop(*_):
+  Path('term-received').touch()
+  if {cooperative!r}:
+    raise SystemExit(42)
+
+signal.signal(signal.SIGTERM, stop)
+Path('ready').touch()
+while True:
+  signal.pause()
+"""
+  async with contextlib.AsyncExitStack() as cleanup:
+    handle = await launch(_python(source), tmp_path)
+    cleanup.push_async_callback(handle.stop, 0.5)
+    async with asyncio.timeout(TIMEOUT):
+      while not (tmp_path / 'ready').exists():
+        await asyncio.sleep(0.01)
+      started = asyncio.get_running_loop().time()
+      await handle.stop(0.5)
+      if not cooperative:
+        assert asyncio.get_running_loop().time() - started >= 0.5
+      assert await handle.wait() == (42 if cooperative else -signal.SIGKILL)
+      assert (tmp_path / 'term-received').is_file()
 
 
 @pytest.mark.asyncio
 async def test_kill_after_exit_is_a_no_op(tmp_path: Path):
   handle = await launch(_python('pass'), tmp_path)
   assert await asyncio.wait_for(handle.wait(), TIMEOUT) == 0
-  await handle.kill()
+  await handle.stop(0.1)
 
 
 def test_record_status_names_how_the_run_ended(tmp_path: Path):

@@ -41,7 +41,7 @@ dependencies = [
 [project.entry-points."bro.attachment_types"]
 repo = "ride.repo_attachment:repo"
 
-[project.entry-points."bro.worker_types"]
+[project.entry-points."bro.mission_types"]
 bro = "ride.bro_worker:BroType"
 
 [tool.uv.sources]

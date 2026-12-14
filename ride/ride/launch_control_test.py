@@ -15,7 +15,7 @@ from bro.broker.job import CommandJob
 from bro.broker.spawn import Spawner
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
-from bro.worker_types import (
+from bro.mission_types import (
   ArtifactDenied,
   Container,
   Expect,
@@ -23,12 +23,11 @@ from bro.worker_types import (
   Job,
   LaunchDenied,
   LaunchRequest,
+  MissionType,
   OptionValues,
   PeerDescription,
-  Spawn,
   UnattributablePeer,
   WorkerContainer,
-  WorkerType,
   installed_types,
 )
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT
@@ -60,7 +59,7 @@ class Host:
     self.artifacts = Artifacts()
 
 
-class SampleType(WorkerType):
+class SampleType(MissionType):
   name = 'test'
 
   @classmethod
@@ -251,12 +250,26 @@ def _control(
     runtime_bundle=runtime,
     session_env={'ONE': '1'},
     reading=source,
+    session_spawner=cast(Spawner, object()),
     worker_container_spawner=cast(
       Spawner,
       object() if worker_container_spawner is None else worker_container_spawner,
     ),
   )
   return control, worker_type, peers, host
+
+
+def _container(extension=None):
+  return Container(
+    WorkerContainer(
+      files={'Dockerfile': b'ARG RUNTIME_IMAGE\nFROM ${RUNTIME_IMAGE}\n'},
+      command=('worker',),
+      env={},
+      published_ports={},
+    ),
+    grace_period=1,
+    extension=extension,
+  )
 
 
 def _message(**args) -> Message:
@@ -270,7 +283,7 @@ def _handle(control, message):
 
 
 def test_a_draining_owner_cannot_start_a_worker(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, _ = _control(tmp_path, owner, _container())
   context = Context()
   context.draining_missions.add(owner.mission)
   control.handle(cast(Any, context), ROOT, _message(value=1))
@@ -279,8 +292,8 @@ def test_a_draining_owner_cannot_start_a_worker(tmp_path, owner):
   assert worker_type == 'test' and 'shutting down' in error
 
 
-def test_spawn_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
-  run = Spawn(object(), object())
+def test_container_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
+  run = _container()
   control, worker_type, peers, _ = _control(tmp_path, owner, run)
   message = _message(value=1, talk=['owner.say'])
   context = _handle(control, message)
@@ -290,6 +303,7 @@ def test_spawn_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
     'type': 'test',
     'talk': frozenset({'worker.say', 'owner.say'}),
     'timeout': 12.0,
+    'grace_period': run.grace_period,
   }
   facts = peers.facts[message.request_id]
   assert facts.type == 'test'
@@ -297,32 +311,35 @@ def test_spawn_resolves_talk_before_launch_and_records_facts(tmp_path, owner):
   assert not facts.expected
 
 
-def test_mission_index_failure_refuses_a_prepared_launch(tmp_path, owner, monkeypatch):
-  control, _, _, _ = _control(tmp_path, owner, Expect({}))
+def test_mission_index_failure_refuses_a_prepared_launch(allowance_control, monkeypatch):
+  control, _ = allowance_control
   context = Context()
 
   def cannot_register(*args, **kwargs):
     raise MissionIndexUnavailable('index write denied')
 
   monkeypatch.setattr(context, 'expect', cannot_register)
-  control.handle(cast(Any, context), ROOT, _message(manual=True))
+  message = request(
+    'launch', {'type': 'bro', 'target': 'bro-dev', 'prompt': 'work', 'manual': True}
+  )
+  control.handle(cast(Any, context), ROOT, message)
 
   [(peer, error, worker_type)] = context.denied
   assert peer == ROOT
-  assert worker_type == 'test'
+  assert worker_type == 'bro'
   assert 'index write denied' in error
 
 
 def test_type_key_is_required_before_type_owned_checks(tmp_path, owner):
   owner = replace(owner, mission_record=replace(owner.mission_record, authority=Authority()))
-  control, worker_type, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, worker_type, _, _ = _control(tmp_path, owner, _container())
   context = _handle(control, _message(deny_talk=True))
   assert 'use rule: test:' in context.denied[0][1]
   assert worker_type.calls == []
 
 
 def test_request_timeout_overrides_the_type_default(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, _ = _control(tmp_path, owner, _container())
   context = _handle(control, _message(timeout=3))
   assert context.spawned[0][3]['timeout'] == 3.0
 
@@ -332,7 +349,7 @@ def test_pass_is_authorized_before_the_type_and_reaches_the_request(tmp_path, ow
   control, worker_type, _, _ = _control(
     tmp_path,
     owner,
-    Spawn(object(), object()),
+    _container(),
     type_class=PassType,
   )
 
@@ -357,7 +374,7 @@ def test_pass_beyond_the_owners_rights_is_denied_before_the_type(tmp_path, owner
   control, worker_type, _, _ = _control(
     tmp_path,
     owner,
-    Spawn(object(), object()),
+    _container(),
     type_class=PassType,
   )
 
@@ -384,7 +401,7 @@ def test_malformed_passes_are_denied(tmp_path, owner, passes, message):
   control, worker_type, _, _ = _control(
     tmp_path,
     owner,
-    Spawn(object(), object()),
+    _container(),
     type_class=PassType,
   )
 
@@ -396,7 +413,7 @@ def test_malformed_passes_are_denied(tmp_path, owner, passes, message):
 
 def test_a_type_without_a_pass_field_has_no_pass_rights(tmp_path, owner):
   owner = replace(owner, mission_record=mission(top=True))
-  control, worker_type, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, worker_type, _, _ = _control(tmp_path, owner, _container())
 
   context = _handle(control, _message(**{'pass': ['github+work']}))
 
@@ -419,6 +436,7 @@ def test_shipped_types_without_pass_fields_deny_passes(tmp_path, owner, worker_n
     runtime_bundle=SimpleNamespace(reference='/runtime'),
     session_env={},
     worker_container_spawner=cast(Spawner, object()),
+    session_spawner=cast(Spawner, object()),
     reading=reading(),
   )
 
@@ -435,20 +453,20 @@ def test_shipped_types_without_pass_fields_deny_passes(tmp_path, owner, worker_n
 
 @pytest.mark.parametrize('timeout', [0, -1, True, '3'])
 def test_invalid_timeout_is_denied(tmp_path, owner, timeout):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, _ = _control(tmp_path, owner, _container())
   context = _handle(control, _message(timeout=timeout))
   assert 'domain check' in context.denied[0][1] and 'timeout' in context.denied[0][1]
 
 
 def test_owner_is_attributed_before_type_lookup(tmp_path, owner):
-  control, _, peers, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, peers, _ = _control(tmp_path, owner, _container())
   peers.unattributable = True
   context = _handle(control, request('launch', {'type': 'missing'}))
   assert 'request check: missing: no owner' in context.denied[0][1]
 
 
 def test_unknown_type_lists_installed_types(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, _ = _control(tmp_path, owner, _container())
   context = _handle(control, request('launch', {'type': 'missing'}))
   assert "unknown worker type 'missing'; installed types: test" in context.denied[0][1]
 
@@ -464,19 +482,19 @@ def test_unknown_type_lists_installed_types(tmp_path, owner):
   ],
 )
 def test_malformed_common_arguments_are_denied(tmp_path, owner, args):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, _ = _control(tmp_path, owner, _container())
   assert _handle(control, _message(**args)).denied
 
 
 def test_fixed_talk_type_refuses_a_named_talk_field(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()), type_class=FixedTalkType)
+  control, _, _, _ = _control(tmp_path, owner, _container(), type_class=FixedTalkType)
   context = _handle(control, _message(talk=[]))
   assert 'does not accept talk widening' in context.denied[0][1]
 
 
 def test_share_is_resolved_for_spawn(tmp_path, owner):
   ref = 'sha256:' + 'a' * 64 + '/report.md'
-  control, _, _, host = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, host = _control(tmp_path, owner, _container())
   context = _handle(control, _message(share=[ref]))
   assert context.spawned
   assert host.artifacts.resolved == [(ref, owner)]
@@ -484,7 +502,7 @@ def test_share_is_resolved_for_spawn(tmp_path, owner):
 
 def test_unreachable_share_is_denied(tmp_path, owner):
   ref = 'sha256:' + 'a' * 64 + '/report.md'
-  control, _, _, host = _control(tmp_path, owner, Spawn(object(), object()))
+  control, _, _, host = _control(tmp_path, owner, _container())
   host.artifacts.denied = True
   context = _handle(control, _message(share=[ref]))
   assert 'owner cannot reach' in context.denied[0][1]
@@ -502,7 +520,7 @@ def test_container_run_hands_the_spec_and_share_to_the_host_spawner(tmp_path, ow
   control, _, peers, _ = _control(
     tmp_path,
     owner,
-    Container(spec, extension=SampleFacts('container')),
+    Container(spec, grace_period=1, extension=SampleFacts('container')),
     worker_container_spawner=spawner,
   )
   message = _message(share=[ref])
@@ -528,7 +546,7 @@ def test_pass_is_denied_for_a_job_run(tmp_path, owner):
   control, _, _, _ = _control(
     tmp_path,
     owner,
-    Job(CommandJob(('true',), {})),
+    Job(CommandJob(('true',), {}), grace_period=1),
     type_class=PassType,
   )
 
@@ -545,7 +563,8 @@ def test_container_run_carries_passes_to_the_host_spawner(tmp_path, owner):
       command=('worker',),
       env={},
       published_ports={},
-    )
+    ),
+    grace_period=1,
   )
   control, _, _, _ = _control(tmp_path, owner, run, type_class=PassType)
 
@@ -554,57 +573,39 @@ def test_container_run_carries_passes_to_the_host_spawner(tmp_path, owner):
   assert context.spawned[0][0].passes == ('github+work',)
 
 
-@pytest.mark.parametrize(
-  'run',
-  [Job(CommandJob(('true',), {})), Expect({})],
-)
-def test_share_is_denied_for_runs_without_a_host_workspace(tmp_path, owner, run):
+def test_share_is_denied_for_a_job(tmp_path, owner):
   ref = 'sha256:' + 'a' * 64 + '/report.md'
-  control, _, _, _ = _control(tmp_path, owner, run)
-  args: dict[str, Any] = {'share': [ref]}
-  if isinstance(run, Expect):
-    args['manual'] = True
-  context = _handle(control, _message(**args))
+  control, _, _, _ = _control(tmp_path, owner, Job(CommandJob(('true',), {}), grace_period=1))
+  context = _handle(control, _message(share=[ref]))
   assert 'share' in context.denied[0][1]
 
 
-def test_manual_launch_must_select_expect(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Spawn(object(), object()))
-  context = _handle(control, _message(manual=True))
-  assert 'does not support a manual launch' in context.denied[0][1]
+def test_manual_launch_does_not_accept_shares(allowance_control):
+  control, _ = allowance_control
+  ref = 'sha256:' + 'a' * 64 + '/report.md'
+  _, context = _summon(control, 'bro-dev', manual=True, share=[ref])
+  assert 'share' in context.denied[0][1]
 
 
-def test_expect_requires_manual_launch(tmp_path, owner):
-  control, _, _, _ = _control(tmp_path, owner, Expect({}))
-  context = _handle(control, _message())
-  assert 'requires a manual launch' in context.denied[0][1]
-
-
-def test_manual_launch_writes_and_discards_the_pending_record(tmp_path, monkeypatch, owner):
-  monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'state'))
-  control, _, peers, _ = _control(
-    tmp_path,
-    owner,
-    Expect({'value': 1}),
-  )
-  message = _message(manual=True)
-  _handle(control, message)
-
-  pending = pending_launch.peek(message.request_id)
-  assert pending.type == 'test'
-  assert pending.extension == {'value': 1}
-  assert pending.owner_tree == str(owner.tree)
+def test_manual_launch_writes_and_discards_the_pending_record(allowance_control):
+  control, peers = allowance_control
+  token, context = _summon(control, 'bro-dev', manual=True)
+  assert not context.denied
+  pending = pending_launch.peek(token)
+  assert pending.type == 'bro'
+  assert pending.extension['target'] == 'bro-dev'
+  assert pending.owner_tree == str(peers.owner.tree)
   assert pending.env == {'ONE': '1'}
-  assert peers.facts[message.request_id].expected
+  assert peers.facts[token].expected
 
-  event = SimpleNamespace(mission=message.request_id, transition='ended')
+  event = SimpleNamespace(mission=token, transition='ended')
   control.observe_journal(cast(Any, event), cast(Any, SimpleNamespace()))
   with pytest.raises(pending_launch.UnknownToken):
-    pending_launch.peek(message.request_id)
+    pending_launch.peek(token)
 
 
 def test_a_launch_whose_extension_view_is_not_json_is_denied(tmp_path, owner):
-  control, _, peers, _ = _control(tmp_path, owner, Spawn(object(), object(), SampleFacts(object())))
+  control, _, peers, _ = _control(tmp_path, owner, _container(SampleFacts(object())))
   message = _message()
   [(_, error, _)] = _handle(control, message).denied
   assert 'a worker extension view is not JSON-serializable' in error
@@ -617,7 +618,7 @@ def test_audit_reads_the_current_extension_view_and_the_passes_accepted(tmp_path
   control, _, peers, _ = _control(
     tmp_path,
     owner,
-    Spawn(object(), object(), SampleFacts('launched')),
+    _container(SampleFacts('launched')),
     type_class=PassType,
   )
   _handle(control, message)
@@ -651,13 +652,12 @@ def allowance_control(tmp_path, owner):
   )
   owner = replace(owner, mission_record=mission(target='lead', source=source, top=True))
   Workspace.ensure(owner.workspace, (), Isolation.BOXED)
-  control, _, peers, host = _control(tmp_path, owner, Spawn(object(), object()), source=source)
+  control, _, peers, host = _control(tmp_path, owner, _container(), source=source)
   host = SimpleNamespace(
     artifacts=host.artifacts,
     peers=peers,
     journal=object(),
     workspace=SimpleNamespace(name='ws', attachments=()),
-    summon_spawner=object(),
     session_env={},
   )
   control._types['bro'] = BroType(cast(Any, host))
@@ -715,9 +715,7 @@ def test_non_bro_mission_inherits_and_consumes_allowance(tmp_path, owner):
         base=lambda descriptor, reading: Authority.top(),
       )
 
-  control, _, peers, _ = _control(
-    tmp_path, owner, Spawn(object(), object()), type_class=DelegatingType
-  )
+  control, _, peers, _ = _control(tmp_path, owner, _container(), type_class=DelegatingType)
   first = _message()
   assert not _handle(control, first).denied
   child = peers.for_mission(first.request_id)
@@ -759,3 +757,12 @@ def test_manual_prepare_defers_exhausted_allowance_check_to_commit(allowance_con
   assert 'allowance 0' in reply['error']
   assert 'homes.test-home.bros.eyebro.summon-depth=0' in reply['error']
   assert peers.for_mission(token).allowance is None
+
+
+@pytest.mark.parametrize('run', [object(), Expect({})])
+def test_other_mission_types_can_only_declare_jobs_or_containers(tmp_path, owner, run):
+  control, _, _, _ = _control(tmp_path, owner, run)
+  context = _handle(control, _message())
+  [(_, error, _)] = context.denied
+  assert 'must declare a job or container' in error
+  assert not context.spawned and not context.jobs and not context.expected
