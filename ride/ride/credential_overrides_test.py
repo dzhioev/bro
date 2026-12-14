@@ -19,6 +19,7 @@ from ride.authority_launch import LaunchPreparation, mission_view
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, Placement
 from ride.credential_applier import CredentialApplier
+from ride.launch_reports import WorkerStarted
 from ride.peer_facts import PeerFacts, WorkerFacts
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
@@ -97,12 +98,15 @@ def running(tmp_path, monkeypatch):
     extension=BroFacts('bro'),
     credential_applier=CredentialApplier(environment),
   )
-  peers = PeerFacts(facts, root_tree=workspace.tree, root_path=workspace.path)
+  peers = PeerFacts(facts)
   journal = Journal()
   peers.bind_journal(journal)
   journal.subscribe(peers.observe_journal)
   record = journal.open('root-id', 'root', None, None, {}, type='bro')
   journal.bind(record, 'worker')
+  peers.started(
+    'root-id', WorkerStarted(workspace.name, workspace.isolation, workspace.tree, workspace.path)
+  )
   journal.started(record)
   workspace.resume_file.write_text(
     json.dumps({'authority_request': dump_request(original.request, original.descriptor)})

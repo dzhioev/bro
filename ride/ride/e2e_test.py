@@ -64,7 +64,8 @@ import ride.workspace.docker as workspace_docker
 import ride.workspace.host_docker_test_helper as host_docker
 from bro.authority.rules import Mission
 from bro.broker.brotocol import Message
-from bro.broker.dispatcher import Broker, Dispatcher, ping_handler, spawn_test_handler
+from bro.broker.dispatcher import Broker, Dispatcher, ping_handler
+from bro.broker.execution import spawned_execution
 from bro.broker.runtime import Peer
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint, TcpServerTransport, parse_address
@@ -635,7 +636,7 @@ from bro.workspace.git import rev_parse_commit
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
 from ride.repo_attachment import repository_attachment
-from ride.workspace.store import ScopedSecrets
+from contextlib import nullcontext
 from bro.summon import RUNTIME_ENV
 from bro.workspace.paths import BASE_SHA_ENV, BRANCH_ENV, ISOLATION_ENV, project_root, runtime_base
 
@@ -705,11 +706,10 @@ request, _ = authority_request(
 )
 mission = reading.rules.start(request, operator, reading)
 code = run_started_party(
-    launch,
+    lambda: nullcontext(launch),
     workspace,
     mission=mission,
     root_allowance=reading.root_allowance('bro-dev'),
-    credential_scope=ScopedSecrets(set(launch.secrets), set()),
     container_runtime=ContainerRuntimeResolver.fixed(
         ContainerRuntime(
             launch.image, runtime_hash
@@ -1118,7 +1118,13 @@ def _run_broker_scenario(
   facade.on('ping', recording_ping)
   facade.on(
     'spawn',
-    spawn_test_handler(child, spawner, timeout=mission_timeout, grace_period=SESSION_GRACE_PERIOD),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(child, spawner, SESSION_GRACE_PERIOD),
+      peer,
+      type='test',
+      talk=frozenset(),
+      timeout=mission_timeout,
+    ),
   )
 
   result: dict[str, int] = {}
@@ -1126,7 +1132,7 @@ def _run_broker_scenario(
     monkeypatch.setenv('HOME', str(env.home))
     thread = threading.Thread(
       target=lambda: result.update(
-        code=facade.run(root, spawner, type='bro', grace_period=SESSION_GRACE_PERIOD)
+        code=facade.run_worker(spawned_execution(root, spawner, SESSION_GRACE_PERIOD), type='bro')
       )
     )
     thread.start()
@@ -1809,14 +1815,12 @@ def _run_boxed_join_scenario(
       party_workspace=name,
       records_directory=str(records),
     )
-    context.spawn(
-      member,
-      exec_spawner,
+    context.start_worker(
+      spawned_execution(member, exec_spawner, SESSION_GRACE_PERIOD),
       peer,
       talk=frozenset(),
       type='bro',
       timeout=600,
-      grace_period=SESSION_GRACE_PERIOD,
     )
 
   party_members = PartyMembers()
@@ -1832,7 +1836,9 @@ def _run_boxed_join_scenario(
     monkeypatch.setenv('HOME', str(env.home))
     thread = threading.Thread(
       target=lambda: result.update(
-        code=facade.run(root, docker_spawner, type='bro', grace_period=SESSION_GRACE_PERIOD)
+        code=facade.run_worker(
+          spawned_execution(root, docker_spawner, SESSION_GRACE_PERIOD), type='bro'
+        )
       )
     )
     thread.start()
@@ -2199,14 +2205,16 @@ def _host_root_route(
     f'{sys.version_info.major}.{sys.version_info.minor}',
   )
   return _run_via_broker(
-    ProcessLaunch(
-      command=_broxy_probe(str(bundle.host_venv / 'bin' / 'python'), source),
-      cwd=str(workspace.start_directory),
-      env={
-        **bundle.host_session_env(workspace.start_directory, tty=False),
-        'RIDE_BRO': cast(str, mission.descriptor.values['target']),
-      },
-      interactive=False,
+    lambda: contextlib.nullcontext(
+      ProcessLaunch(
+        command=_broxy_probe(str(bundle.host_venv / 'bin' / 'python'), source),
+        cwd=str(workspace.start_directory),
+        env={
+          **bundle.host_session_env(workspace.start_directory, tty=False),
+          'RIDE_BRO': cast(str, mission.descriptor.values['target']),
+        },
+        interactive=False,
+      )
     ),
     workspace=workspace,
     **root_authority(mission),
@@ -2406,7 +2414,6 @@ def test_artifact_paths_from_the_clone_and_beside_it(isolated_env: IsolatedEnv, 
   from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
   from ride.workspace.metadata import Isolation
   from ride.workspace.model import Workspace
-  from ride.workspace.store import ScopedSecrets
 
   env = isolated_env
   repository = _permission_repository(env, f'artifact-paths-{isolation}')
@@ -2438,9 +2445,8 @@ def test_artifact_paths_from_the_clone_and_beside_it(isolated_env: IsolatedEnv, 
       f'{sys.version_info.major}.{sys.version_info.minor}',
     )
     code = run_started_party(
-      launch,
+      lambda: contextlib.nullcontext(launch),
       workspace,
-      credential_scope=ScopedSecrets(set(), set()),
       **root_authority(mission),
       runtime_bundle=bundle,
       container_runtime=ContainerRuntimeResolver.fixed(
@@ -2654,7 +2660,6 @@ def test_cross_isolation_summon_chain_uses_both_join_lowerings(
   from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
   from ride.workspace.metadata import Isolation
   from ride.workspace.model import Workspace
-  from ride.workspace.store import ScopedSecrets
 
   env = isolated_env
   host_store = env.home / '.bro'
@@ -2775,9 +2780,8 @@ time.sleep(2)
   )
 
   code = run_started_party(
-    launch,
+    lambda: contextlib.nullcontext(launch),
     workspace=workspace,
-    credential_scope=ScopedSecrets(set(), set()),
     **root_authority(
       _root_mission(
         targets=('bro',),
@@ -3617,7 +3621,6 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
   from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
   from ride.workspace.metadata import Isolation
   from ride.workspace.model import Workspace
-  from ride.workspace.store import ScopedSecrets
 
   env = isolated_env
   name = f'{_NAME_PREFIX}m-benchmark-type'
@@ -3691,10 +3694,9 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
   )
 
   code = run_started_party(
-    launch,
+    lambda: contextlib.nullcontext(launch),
     workspace,
     **root_authority(_root_mission(grants=('benchmark',), targets=('bro',))),
-    credential_scope=ScopedSecrets(set(), set()),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
   )

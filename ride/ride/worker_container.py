@@ -16,13 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from bro.base import credentials, log
-from bro.broker.brotocol import Talk
-from bro.broker.spawn import ChildHandle, LaunchSpec, Spawner
-from bro.broker.transport import Provisioned
+from bro.broker.execution import ChannelStart
+from bro.broker.spawn import ChildHandle
 from bro.mission_types import WorkerContainer
 from bro.workspace.paths import CONTAINER_TREE, workspace_tree
 from ride.artifacts import ArtifactStore, view_mount
-from ride.peer_facts import PeerFacts
+from ride.launch_reports import WorkerStarted
 from ride.runtime_bundle import resolve_runtime_bundle
 from ride.workspace.docker import (
   IMAGE_ENV,
@@ -48,7 +47,7 @@ def _worker_env(spec: WorkerContainer) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
-class WorkerContainerLaunch(LaunchSpec):
+class WorkerContainerLaunch:
   type: str
   spec: WorkerContainer
   owner_workspace: str
@@ -320,50 +319,39 @@ class _WorkerContainerChild(ChildHandle):
     return self._child.output_tail()
 
 
-class WorkerContainerSpawner(Spawner):
+class WorkerContainerLauncher:
   """Lower a core worker-container run off-loop and delegate it to Docker."""
 
   def __init__(
     self,
     docker: DockerSpawner,
     container_runtime: ContainerRuntimeResolver,
-    facts: PeerFacts,
     artifacts: ArtifactStore,
   ):
     self._docker = docker
     self._container_runtime = container_runtime
-    self._facts = facts
     self._artifacts = artifacts
 
-  async def spawn(
-    self,
-    launch: LaunchSpec,
-    channel: Provisioned,
-    mission: str,
-    talk: Talk,
-  ) -> ChildHandle:
-    assert isinstance(launch, WorkerContainerLaunch)
-    workspace_name = f'{launch.type}-{channel.channel}'
-    self._facts.note_workspace(
-      mission,
-      workspace_name,
+  async def start(
+    self, launch: WorkerContainerLaunch, request: ChannelStart
+  ) -> tuple[WorkerStarted, ChildHandle]:
+    workspace_name = f'{launch.type}-{request.channel.channel}'
+    lowered, started = await asyncio.to_thread(self._prepare, launch, workspace_name)
+    child = await self._docker.spawn(lowered, request.channel, request.mission, request.talk)
+    return started, _WorkerContainerChild(child, workspace_name, launch.spec.artifact_view)
+
+  def _prepare(
+    self, launch: WorkerContainerLaunch, workspace_name: str
+  ) -> tuple[DockerLaunchSpec, WorkerStarted]:
+    runtime = self._container_runtime.resolve()
+    image = ensure_worker_image(launch.type, runtime.image, launch.spec)
+    lowered = _lower_worker_container(launch, workspace_name, runtime, image, self._artifacts)
+    workspace = Workspace.open(workspace_name)
+    return lowered, WorkerStarted(
+      workspace.name,
+      workspace.isolation,
+      workspace.tree,
+      workspace.path,
       artifact_view=launch.spec.artifact_view,
+      published_ports=tuple(lowered.launch.published_ports),
     )
-    runtime = await asyncio.to_thread(self._container_runtime.resolve)
-    image = await asyncio.to_thread(
-      ensure_worker_image,
-      launch.type,
-      runtime.image,
-      launch.spec,
-    )
-    lowered = await asyncio.to_thread(
-      _lower_worker_container,
-      launch,
-      workspace_name,
-      runtime,
-      image,
-      self._artifacts,
-    )
-    self._facts.note_published_ports(mission, tuple(lowered.launch.published_ports))
-    child = await self._docker.spawn(lowered, channel, mission, talk)
-    return _WorkerContainerChild(child, workspace_name, launch.spec.artifact_view)

@@ -427,10 +427,9 @@ class TestContainerSession:
     captured: dict = {}
     monkeypatch.setattr(ride_session, 'find_container_id', lambda _tree: None)
 
-    def run(launch, run_workspace, **kwargs):
-      captured['launch'] = launch
-      captured['workspace'] = run_workspace
-      captured.update(kwargs)
+    def run(prepare, run_workspace, **kwargs):
+      with prepare() as launch:
+        captured.update(launch=launch, workspace=run_workspace, **kwargs)
       return 7
 
     monkeypatch.setattr(ride_session, 'run_started_party', run)
@@ -472,11 +471,13 @@ class TestContainerSession:
     workspace = Workspace.create('w', (repository_attachment(tmp_path, 'w'),), Isolation.BOXED)
     captured: dict = {}
     monkeypatch.setattr(ride_session, 'find_container_id', lambda _tree: None)
-    monkeypatch.setattr(
-      ride_session,
-      'run_started_party',
-      lambda launch, *_a, **_k: captured.update(launch=launch) or 0,
-    )
+
+    def run(prepare, *_args, **_options):
+      with prepare() as launch:
+        captured['launch'] = launch
+      return 0
+
+    monkeypatch.setattr(ride_session, 'run_started_party', run)
     spec = _spec(no_trails=True)
     assert (
       ride_session._launch_session(
@@ -516,7 +517,12 @@ class TestContainerSession:
     pointer = trail_pointer.session_pointer(workspace.path)
     trail_pointer.write(pointer, 'stale')
     monkeypatch.setattr(ride_session, 'find_container_id', lambda _tree: None)
-    monkeypatch.setattr(ride_session, 'run_started_party', lambda *_a, **_k: 0)
+
+    def run(prepare, *_args, **_options):
+      with prepare():
+        return 0
+
+    monkeypatch.setattr(ride_session, 'run_started_party', run)
     assert (
       ride_session._launch_session(
         _spec(),

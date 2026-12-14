@@ -43,7 +43,9 @@ from ride.configuration_snapshot import (
   Installation,
 )
 from ride.launch_control import LaunchControl
+from ride.launch_reports import WorkerStarted
 from ride.peer_facts import WorkerFacts
+from ride.workspace.metadata import Isolation
 
 
 class Root(BaseBro):
@@ -231,7 +233,11 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     ),
     'manual': WorkerFacts(type='bro', workspace=None, record=prepared, expected=True),
   }
-  peers = SimpleNamespace(for_mission=lambda identifier: facts[identifier])
+
+  def started(identifier, location):
+    facts[identifier].workspace = location.workspace
+
+  peers = SimpleNamespace(for_mission=facts.__getitem__, started=started)
   journal = SimpleNamespace(
     records={'manual': SimpleNamespace(parent='root', state='accepted')},
     ancestry=lambda identifier: ('root',),
@@ -251,10 +257,14 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     peers=peers,
     journal=cast(Any, journal),
     audit_file=tmp_path / 'audit',
-    runtime_bundle=object(),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=cast(Any, object()),
-    session_spawner=cast(Any, object()),
+    workers=cast(
+      Any,
+      SimpleNamespace(
+        manual_location=lambda name: WorkerStarted(name, Isolation.UNBOXED, tmp_path, tmp_path)
+      ),
+    ),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -362,10 +372,9 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     peers=peers,
     journal=cast(Any, journal),
     audit_file=tmp_path / 'audit',
-    runtime_bundle=object(),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=cast(Any, object()),
-    session_spawner=cast(Any, object()),
+    workers=cast(Any, object()),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -417,10 +426,9 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     peers=SimpleNamespace(for_mission=facts.__getitem__),
     journal=cast(Any, journal),
     audit_file=tmp_path / 'audit',
-    runtime_bundle=object(),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=cast(Any, object()),
-    session_spawner=cast(Any, object()),
+    workers=cast(Any, object()),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -535,10 +543,9 @@ def test_summon_checks_authority_before_revealing_missing_declarations(source, m
     ),
     journal=cast(Any, object()),
     audit_file=tmp_path / 'audit',
-    runtime_bundle=object(),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=cast(Any, object()),
-    session_spawner=cast(Any, object()),
+    workers=cast(Any, object()),
     installation=source.installation,
     launcher=launcher,
   )
@@ -549,3 +556,9 @@ def test_summon_checks_authority_before_revealing_missing_declarations(source, m
   owner = replace(owner, mission_record=replace(starter, authority=Authority.top()))
   with pytest.raises(LaunchDenied, match=f"{missing} 'absent' is not installed"):
     control._check_summon(opening, owner, worker, (), prepared)
+
+
+def test_missing_required_instance_is_named_only_when_hydrating_an_admitted_pick(source):
+  admitted = start(source, **cast(dict[str, Any], {'pass': ['github+absent']}))
+  with pytest.raises(ValueError, match=r'missing: github\+absent'):
+    credentials_for(admitted)

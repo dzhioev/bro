@@ -23,6 +23,7 @@ import sys
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast, override
 
 from bro.artifact import FETCH
@@ -33,7 +34,8 @@ from bro.benchmark.job import BUNDLE_MANIFEST
 from bro.broker.brotocol import Message, Talk, encode_talk
 from bro.broker.dispatcher import Broker, Dispatcher
 from bro.broker.environment import BROKER_TALK
-from bro.broker.job import OUTPUT_DIRECTORY
+from bro.broker.execution import spawned_execution
+from bro.broker.job import OUTPUT_DIRECTORY, job_execution
 from bro.broker.runtime import Peer
 from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner, StoppableChild
 from bro.broker.transport import Provisioned
@@ -44,7 +46,11 @@ from ride.authority_launch import LaunchPreparation, request as authority_reques
 from ride.bro_worker import BroType
 from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.launch_control import LaunchControl
+from ride.launcher import WorkerLauncher, read_parent
 from ride.peer_facts import PeerFacts, WorkerFacts
+from ride.session_worker import session_started
+from ride.workspace.metadata import Isolation
+from ride.workspace.model import Workspace
 
 pytestmark = LIVE_TRIAL
 
@@ -183,8 +189,10 @@ def _config_in_the_tree(tree: Path) -> Generator[str]:
     shutil.rmtree(directory, ignore_errors=True)
 
 
-def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
+def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path, monkeypatch):
+  monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'ride-state'))
   tree = workspace_root()
+  workspace = Workspace.ensure('benchmark-e2e', (), Isolation.UNBOXED, tree=tree)
   bundle = build(tree, default_root(tree))
   runs = _RunDirectories(tmp_path / 'runs')
   spawner = _SessionSpawner()
@@ -202,28 +210,29 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
   facts = PeerFacts(
     WorkerFacts(
       type='bro',
-      workspace='benchmark-e2e',
-      tree=tree,
+      workspace=None,
       record=mission,
       allowance=reading.root_allowance('bro'),
     ),
-    root_tree=tree,
-    root_path=tmp_path / 'root',
   )
   facts.bind_journal(broker.journal)
   host = _Host(facts, _NoArtifacts())
   control = LaunchControl(
-    ride='benchmark-e2e',
+    ride=workspace.name,
     types={BENCHMARK: BenchmarkType(host)},
     peers=facts,
     journal=broker.journal,
     audit_file=tmp_path / 'launch.jsonl',
-    runtime_bundle=object(),
+    runtime_reference=str(bundle.root),
     session_env={},
-    worker_container_spawner=cast(Spawner, object()),
-    session_spawner=spawner,
+    workers=cast(WorkerLauncher, SimpleNamespace(job=job_execution)),
     installation=reading.installation,
-    launcher=LaunchPreparation(reading, facts.launch_parent),
+    launcher=LaunchPreparation(
+      reading,
+      lambda mission_id: read_parent(
+        facts.describe(mission_id), facts.records_directory(mission_id), None, None
+      ),
+    ),
   )
   broker.on(FETCH, runs.fetch)
   broker.on(LAUNCH, control.handle)
@@ -232,13 +241,13 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
   broker.subscribe(control.observe_journal)
 
   with _config_in_the_tree(tree) as config:
-    exit_code = broker.run(
-      _SessionCommand(
-        (str(BENCHMARK_JOB), 'start', '-c', config, '--timeout', str(JOB_TIMEOUT_SEC))
-      ),
-      spawner,
-      grace_period=1,
+    command = _SessionCommand(
+      (str(BENCHMARK_JOB), 'start', '-c', config, '--timeout', str(JOB_TIMEOUT_SEC))
+    )
+    exit_code = broker.run_worker(
+      spawned_execution(command, spawner, grace_period=1),
       type='bro',
+      on_started=lambda mission_id, _: facts.started(mission_id, session_started(workspace)),
     )
 
   assert exit_code == 0, spawner.output()

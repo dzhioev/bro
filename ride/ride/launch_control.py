@@ -42,16 +42,13 @@ from ride.bro_worker import BroType, Session
 from ride.configuration_snapshot import Installation, SummonAllowance
 from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
-from ride.session_worker import SummonSession
-from ride.worker_container import WorkerContainerLaunch
-from ride.workspace.spawn import SESSION_GRACE_PERIOD
 
 if TYPE_CHECKING:
   from bro.broker.brotocol import Message
   from bro.broker.dispatcher import Dispatcher
   from bro.broker.journal import Event, Journal, Record
   from bro.broker.runtime import Peer
-  from bro.broker.spawn import Spawner
+  from ride.launcher import WorkerLauncher
 
 
 def _json_object(value: Any, subject: str) -> dict[str, Any]:
@@ -80,10 +77,9 @@ class LaunchControl:
     peers: Any,
     journal: Journal,
     audit_file: Path,
-    runtime_bundle: Any,
+    runtime_reference: str,
     session_env: Mapping[str, str],
-    worker_container_spawner: Spawner,
-    session_spawner: Spawner,
+    workers: WorkerLauncher,
     installation: Installation,
     launcher: LaunchPreparation,
   ):
@@ -96,10 +92,9 @@ class LaunchControl:
     self._peers = peers
     self._journal = journal
     self._audit_file = audit_file
-    self._runtime_bundle = runtime_bundle
+    self._runtime_reference = runtime_reference
     self._session_env = dict(session_env)
-    self._worker_container_spawner = worker_container_spawner
-    self._session_spawner = session_spawner
+    self._workers = workers
     self._prepared: dict[str, Prepared] = {}
     self._commits: dict[str, dict[str, Any]] = {}
     self._audit_passes: dict[str, tuple[str, ...]] = {}
@@ -192,7 +187,7 @@ class LaunchControl:
       if request.type == BRO and isinstance(worker_type, BroType):
         run = self._launcher.lower_session(worker_type, request, prepared)
       else:
-        run = worker_type.launch(request)
+        run = self._launcher.declare_run(worker_type, request)
         if not isinstance(run, (Job, Container)):
           raise LaunchDenied(f'mission type {request.type!r} must declare a job or container')
       if request.passes and isinstance(run, Job):
@@ -231,41 +226,27 @@ class LaunchControl:
     run: Run | Session | Expect,
     talk: Talk,
   ) -> None:
-    if isinstance(run, Session):
-      context.spawn(
-        SummonSession(run.launch),
-        self._session_spawner,
-        peer,
-        type=request.type,
-        talk=talk,
-        timeout=request.timeout,
-        grace_period=SESSION_GRACE_PERIOD,
-      )
-      return
     if isinstance(run, Job):
-      context.job(
-        run.command,
+      context.start_job(
+        self._workers.job(run.command, run.grace_period),
         peer,
         type=request.type,
         timeout=request.timeout,
-        grace_period=run.grace_period,
       )
       return
-    if isinstance(run, Container):
-      context.spawn(
-        WorkerContainerLaunch(
-          type=request.type,
-          spec=run.spec,
-          owner_workspace=request.owner.workspace,
-          passes=request.passes,
-          share=request.share,
-        ),
-        self._worker_container_spawner,
+    if isinstance(run, (Session, Container)):
+      execution = (
+        self._workers.session(run.launch)
+        if isinstance(run, Session)
+        else self._workers.container(request, run)
+      )
+      context.start_worker(
+        execution,
         peer,
         type=request.type,
         talk=talk,
         timeout=request.timeout,
-        grace_period=run.grace_period,
+        on_started=self._peers.started,
       )
       return
     context.expect(
@@ -502,8 +483,9 @@ class LaunchControl:
         raise ValueError(f'claim check: {token}: admitted mission record missing')
       claimed = pending_launch.claimed_workspace(token)
       if claimed is None:
+        location = self._workers.manual_location(workspace)
         pending_launch.claim(token, workspace=workspace)
-        self._peers.for_mission(token).workspace = workspace
+        self._peers.started(token, location)
       elif claimed != workspace:
         raise ValueError(f'claim check: {token}: already claimed by {claimed}')
       context.journal.records[token].talk = cast(Talk, facts.record.descriptor.values['talk'])
@@ -515,7 +497,7 @@ class LaunchControl:
     pending_launch.write(
       pending_launch.PendingLaunch(
         token=request.id,
-        runtime=self._runtime_bundle.reference,
+        runtime=self._runtime_reference,
         port=provisioned.host_endpoint.port,
         channel_token=provisioned.host_endpoint.token,
         type=request.type,
