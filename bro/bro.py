@@ -35,9 +35,9 @@ from bro.launch.hold import UNATTENDED
 from bro.llm.llm import Recipe
 from bro.llm.resolved import ResolvedRecipe
 from bro.llm.tracker import ToolStepSource
+from bro.mission_types import type_name as worker_type_name
 from bro.prompts import get_prompt, session_fragment
 from bro.run_lifecycle import MAX_ANSWER_BYTES, validate_answer
-from bro.worker_types import type_name as worker_type_name
 
 ProvisionStep = Callable[[Path], None]
 

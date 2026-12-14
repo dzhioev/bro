@@ -358,7 +358,7 @@ PYTEST_FILES = [
   'ride/ride/authority_launch_test.py',
   'ride/ride/trails_test.py',
   'ride/ride/trail_resume_test.py',
-  'bro/worker_types_test.py',
+  'bro/mission_types_test.py',
   'ride/ride/bro_worker_test.py',
   'ride/ride/bro_worker_lowering_test.py',
   'ride/ride/launch_control_test.py',

@@ -94,11 +94,11 @@ A subpackage with a map of its own is pointed at, not described here.
   quote-aware entry parsing, tree-sitter-bash validation, preflight and expanded-argv admission, the admitted shell language and builtins, word expansion, redirects classified by file reach, and status-126 refusals.
   It imports no other framework module, so each command-line start pays only for the interpreter.
 - `shell.py` (`bro-shell-dir`) — validates the packaged shell helpers and prints their installed directory for shell consumers
-- `worker_types.py` — the core contract for a worker type, its launch request, run shapes and their type-owned `Extension`, peer descriptions, host ports, registry, and the shared wire-path mapping and containment helper.
+- `mission_types.py` — the core contract for a mission type, its launch request, run shapes and their type-owned `Extension`, peer descriptions, host ports, registry, and the shared wire-path mapping and containment helper.
   `WorkerContainer` is the validated, host-neutral container declaration:
   packaged build-context bytes over the runtime image, a command and environment, and container ports mapped to requested-or-available loopback host ports.
   `authority_declaration` and `option_values` declare governed options and map wire fields to option values and ungoverned content.
-  Installed types register through `bro.worker_types`, with ride contributing `bro`, bench contributing `benchmark`, and webview contributing `webview`.
+  Installed types register through `bro.mission_types`, with ride contributing `bro`, bench contributing `benchmark`, and webview contributing `webview`.
 - `run_lifecycle.py` — `RunLifecycle`, the worker-process emitter over `bro.broker.client.Client`:
   it undertakes the broker mission named in `BROKER_MISSION`, carries the session's set-once `trail` mark and sends the closing result,
   or the `unanswered` failure of a summoned run that ended without calling `answer`.

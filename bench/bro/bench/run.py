@@ -25,11 +25,11 @@ import bro.base.args as base_args
 from bro.artifact import ArtifactError, fetch_artifact
 from bro.base import log, spawn
 from bro.base.lulid import lulid
-from bro.bench.job import JobError, run_job
+from bro.bench.job import TERM_GRACE, JobError, run_job
 from bro.bench.presets import PresetError, compose
 from bro.bench.trial import TRIAL_STORE_DIRECTORY
 from bro.broker.environment import BROKER_CHANNEL, BROKER_UPSTREAM
-from bro.broker.job import OUTPUT_DIRECTORY, TERM_GRACE
+from bro.broker.job import OUTPUT_DIRECTORY
 from bro.workspace.git import git_out
 
 __cli_name__ = 'benchmark-run'

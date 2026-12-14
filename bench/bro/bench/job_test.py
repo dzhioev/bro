@@ -16,8 +16,8 @@ from bro.broker.environment import BROKER_CHANNEL
 from bro.broker.job import OUTPUT_DIRECTORY
 from bro.broker.transport import ChannelID
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
+from bro.mission_types import Host, LaunchDenied, LaunchRequest, PeerDescription, installed_type
 from bro.quest import LAUNCH
-from bro.worker_types import Host, LaunchDenied, LaunchRequest, PeerDescription, installed_type
 
 TIMEOUT = 5.0
 CONFIG = 'var/benchmark/runs/job.json'

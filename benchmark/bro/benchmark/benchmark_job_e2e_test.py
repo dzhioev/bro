@@ -35,11 +35,11 @@ from bro.broker.dispatcher import Broker, Dispatcher
 from bro.broker.environment import BROKER_TALK
 from bro.broker.job import OUTPUT_DIRECTORY
 from bro.broker.runtime import Peer
-from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner
+from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner, StoppableChild
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
+from bro.mission_types import ArtifactResolver, PeerDescription
 from bro.quest import LAUNCH
-from bro.worker_types import ArtifactResolver, PeerDescription
 from ride.authority_launch import request as authority_request
 from ride.authority_reading import Reading
 from ride.bro_worker import BroType
@@ -60,7 +60,7 @@ class _SessionCommand(LaunchSpec):
   argv: tuple[str, ...]
 
 
-class _SessionHandle(ChildHandle):
+class _SessionHandle(StoppableChild):
   def __init__(self, process: asyncio.subprocess.Process):
     self._process = process
     self._output = RingBuffer(_RING_BYTES)
@@ -76,16 +76,23 @@ class _SessionHandle(ChildHandle):
 
   @override
   async def wait(self) -> int:
+    return await self._wait_for_exit()
+
+  @override
+  async def _wait_for_exit(self) -> int:
     code = await self._process.wait()
-    await self._drain  # output fully captured before the tail is read
+    await asyncio.shield(self._drain)
     return code
 
   @override
-  async def kill(self) -> None:
+  async def _ask_to_end(self) -> None:
+    if self._process.returncode is None:
+      self._process.terminate()
+
+  @override
+  async def _force_end(self) -> None:
     if self._process.returncode is None:
       self._process.kill()
-    await self._process.wait()
-    await self._drain
 
   @override
   def output_tail(self) -> str:
@@ -214,6 +221,7 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
     runtime_bundle=object(),
     session_env={},
     worker_container_spawner=cast(Spawner, object()),
+    session_spawner=spawner,
     reading=reading,
   )
   broker.on(FETCH, runs.fetch)
@@ -228,6 +236,7 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
         (str(BENCHMARK_JOB), 'start', '-c', config, '--timeout', str(JOB_TIMEOUT_SEC))
       ),
       spawner,
+      grace_period=1,
       type='bro',
     )
 

@@ -20,12 +20,12 @@ from bro.authority.rules import Declaration, Option
 from bro.authority.values import IntegerInterval, Integers
 from bro.base import log
 from bro.broker.environment import BROKER_CHANNEL
-from bro.worker_types import (
+from bro.mission_types import (
   Job,
   LaunchDenied,
   LaunchRequest,
+  MissionType,
   OptionValues,
-  WorkerType,
   resolve_wire_path,
 )
 
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 __cli_name__ = 'benchmark-job'
 
 BENCHMARK = 'benchmark'
+TERM_GRACE = 10.0
 # request-lifecycle bound when the request names no timeout — generous: a full
 # Terminal-Bench 2.1 job across two agents runs for hours
 DEFAULT_TIMEOUT = 12 * 3600
@@ -81,7 +82,7 @@ def compose_refusal(config: Mapping[str, Any]) -> Optional[str]:
 # --- the registered worker type ---------------------------------------------------
 
 
-class BenchmarkType(WorkerType):
+class BenchmarkType(MissionType):
   name = BENCHMARK
   default_timeout = DEFAULT_TIMEOUT
 
@@ -163,7 +164,7 @@ class BenchmarkType(WorkerType):
       env=environment,
     )
     log.info('benchmark: job accepted (request %s, config %s)', request.id, config)
-    return Job(command)
+    return Job(command, grace_period=TERM_GRACE)
 
 
 # --- the session side: the benchmark-job CLI ---------------------------------------

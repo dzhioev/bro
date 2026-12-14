@@ -28,7 +28,7 @@ import signal
 import subprocess
 import sys
 import sysconfig
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Optional
 
@@ -54,6 +54,21 @@ def terminate_group(process: subprocess.Popen | asyncio.subprocess.Process) -> N
   """SIGTERM the child's whole process group — the graceful sibling of `kill_group`,
   for callers that give the child a chance to clean up and escalate themselves."""
   _signal_group(process.pid, signal.SIGTERM, process.terminate)
+
+
+@contextlib.contextmanager
+def forward_sigterm(process: subprocess.Popen) -> Iterator[None]:
+  """Forward SIGTERM to the child while the main thread waits for it."""
+
+  def forward(_number, _frame) -> None:
+    if process.poll() is None:
+      process.terminate()
+
+  previous = signal.signal(signal.SIGTERM, forward)
+  try:
+    yield
+  finally:
+    signal.signal(signal.SIGTERM, previous)
 
 
 def _end_group(process: subprocess.Popen, grace: Optional[float]) -> None:

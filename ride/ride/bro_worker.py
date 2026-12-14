@@ -1,16 +1,15 @@
 """The registered bro worker type and its summon lowering.
 
-`SummonSpawner` lowers starts and joins off-loop, then delegates the resulting Docker, process, or exec launch to its workspace spawner.
+`SessionSpawner` lowers starts and joins off-loop, then delegates the resulting Docker, process, or exec launch to its workspace spawner.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, cast
 
@@ -18,6 +17,14 @@ from bro.authority.patterns import Descriptor
 from bro.authority.records import dump_request
 from bro.authority.rules import Mission, Prepared
 from bro.base import log
+from bro.mission_types import (
+  Expect,
+  Extension,
+  LaunchDenied,
+  LaunchRequest,
+  MissionType,
+  UnattributablePeer,
+)
 from bro.monitor import party_member_dir
 from bro.quest import BRO
 from bro.summon import (
@@ -26,20 +33,10 @@ from bro.summon import (
   PARTY_MEMBER_ENV,
   summoned_child_env,
 )
-from bro.worker_types import (
-  Expect,
-  Extension,
-  LaunchDenied,
-  LaunchRequest,
-  Spawn,
-  UnattributablePeer,
-  WorkerType,
-)
 from bro.workspace.paths import (
   CONTAINER_ARTIFACTS_ROOT,
   CONTAINER_MINT_DIR,
   MINT_DIR_ENV,
-  workspace_dir,
 )
 from ride.attachments import (
   Attachment,
@@ -53,21 +50,16 @@ from ride.workspace.metadata import Isolation
 if TYPE_CHECKING:
   from bro.broker.brotocol import Talk
   from bro.broker.journal import Event, Record
-  from bro.broker.spawn import ChildHandle
-  from bro.broker.transport import Provisioned
   from ride.artifacts import ArtifactStore
   from ride.authority_reading import Reading
-  from ride.peer_facts import PeerFacts, WorkerFacts
+  from ride.peer_facts import WorkerFacts
   from ride.runtime_bundle import RuntimeBundle
   from ride.session import ScopedLaunch, SessionSpec
   from ride.workspace.docker import ContainerRuntimeResolver
   from ride.workspace.spawn import (
     DockerLaunchSpec,
-    DockerSpawner,
     ExecLaunchSpec,
-    ExecSpawner,
     ProcessLaunchSpec,
-    ProcessSpawner,
   )
   from ride.workspace.store import ScopedSecrets
 
@@ -142,7 +134,6 @@ class BroHost(Protocol):
   workspace: Any
   journal: Any
   session_env: dict[str, str]
-  summon_spawner: Any
 
 
 @dataclass(frozen=True)
@@ -466,76 +457,6 @@ def _lower_join(
     return lowered
 
 
-class SummonSpawner:
-  """Lower a party start or join off-loop and dispatch its concrete launch."""
-
-  def __init__(
-    self,
-    docker: DockerSpawner,
-    process: ProcessSpawner,
-    exec_spawner: ExecSpawner,
-    runtime_bundle: RuntimeBundle,
-    container_runtime: ContainerRuntimeResolver,
-    facts: PeerFacts,
-    artifacts: ArtifactStore,
-  ):
-    self._docker = docker
-    self._process = process
-    self._exec = exec_spawner
-    self._runtime_bundle = runtime_bundle
-    self._container_runtime = container_runtime
-    self._facts = facts
-    self._artifacts = artifacts
-
-  async def spawn(self, launch: Any, channel: Provisioned, mission: str, talk: Talk) -> ChildHandle:
-    from ride.workspace.spawn import DockerLaunchSpec, ExecLaunchSpec
-
-    assert isinstance(launch, SummonLaunchSpec)
-    child_name = _workspace_name(channel.channel)
-    if launch.party == 'join':
-      isolation = workspace_isolation(launch.parent)
-      facts = self._facts.for_mission(mission)
-      facts.extension = replace(
-        bro_facts(facts), placement=Placement('join', isolation), member=child_name
-      )
-      self._facts.note_workspace(
-        mission,
-        launch.parent,
-        records=party_member_dir(workspace_dir(launch.parent), child_name),
-        artifact_view=(
-          PurePosixPath(CONTAINER_ARTIFACTS_ROOT) if isolation is Isolation.BOXED else None
-        ),
-      )
-      lowered = await asyncio.to_thread(
-        _lower_join,
-        launch,
-        child_name,
-        self._runtime_bundle,
-        self._artifacts,
-      )
-    else:
-      self._facts.note_workspace(
-        mission,
-        child_name,
-        artifact_view=(
-          PurePosixPath(CONTAINER_ARTIFACTS_ROOT) if launch.isolation is Isolation.BOXED else None
-        ),
-      )
-      lowered = await asyncio.to_thread(
-        _lower_summon,
-        launch,
-        child_name,
-        self._runtime_bundle,
-        self._container_runtime,
-        self._artifacts,
-      )
-    if isinstance(lowered, DockerLaunchSpec):
-      return await self._docker.spawn(lowered, channel, mission, talk)
-    if isinstance(lowered, ExecLaunchSpec):
-      return await self._exec.spawn(lowered, channel, mission, talk)
-    return await self._process.spawn(lowered, channel, mission, talk)
-
-
 @dataclass(frozen=True)
 class Placement:
   party: Literal['start', 'join']
@@ -555,13 +476,19 @@ class BroFacts(Extension):
     }
 
 
+@dataclass(frozen=True)
+class Session:
+  launch: SummonLaunchSpec
+  extension: BroFacts
+
+
 def bro_facts(facts: WorkerFacts) -> BroFacts:
   if not isinstance(facts.extension, BroFacts):
     raise TypeError('bro launch facts are missing')
   return facts.extension
 
 
-class BroType(WorkerType):
+class BroType(MissionType):
   host: BroHost
   name = BRO
   default_timeout = DEFAULT_TIMEOUT
@@ -586,7 +513,7 @@ class BroType(WorkerType):
   def talk(self, request: LaunchRequest) -> Talk:
     return cast('Talk', DEFAULT_TALK | request.requested_talk)
 
-  def launch(self, request: LaunchRequest) -> Spawn | Expect:
+  def prepare_session(self, request: LaunchRequest) -> Session | Expect:
     args = request.args
     record = request.record
     if record is None:
@@ -621,7 +548,7 @@ class BroType(WorkerType):
       if placement_value == 'join'
       else Placement('start', Isolation(cast(str, placement_value)))
     )
-    return Spawn(
+    return Session(
       SummonLaunchSpec(
         prompt=prompt,
         llm=args.get('llm'),
@@ -640,7 +567,6 @@ class BroType(WorkerType):
         share=request.share,
         env=dict(self.host.session_env),
       ),
-      self.host.summon_spawner,
       BroFacts(bro=target, placement=placement),
     )
 
