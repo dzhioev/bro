@@ -71,9 +71,10 @@ from bro.broker.transports.tcp import Endpoint, TcpServerTransport, parse_addres
 from bro.mission_types import MissionType
 from bro.workspace.installation import installation_home
 from ride.authority_launch import request as authority_request
-from ride.authority_reading import Reading
+from ride.authority_test_helper import root_authority
 from ride.bro_worker import BroType
 from ride.broker_root import broker_bind_hosts
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.do_ride import RESOLVED_RECIPE_ENV, encode_resolved_recipe
 from ride.harness import get_harness
 from ride.repo_attachment import repository_attachment
@@ -123,7 +124,7 @@ def _root_mission(
   target: str = 'bro-dev',
   placement: str = 'boxed',
 ) -> Mission:
-  reading = Reading.take()
+  reading = ConfigurationSnapshot.take()
   if depth is not None:
     reading = replace(
       reading,
@@ -691,10 +692,10 @@ if child_command is not None:
         command=json.loads(child_command),
     )
   ride_spawn.started_party_launch = started_party_launch
-from ride.authority_reading import Reading
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.authority_launch import request as authority_request
 from ride.bro_worker import BroType
-reading = Reading.take()
+reading = ConfigurationSnapshot.take()
 operator = reading.operator()
 request, _ = authority_request(
     BroType,
@@ -707,6 +708,7 @@ code = run_started_party(
     launch,
     workspace,
     mission=mission,
+    root_allowance=reading.root_allowance('bro-dev'),
     credential_scope=ScopedSecrets(set(launch.secrets), set()),
     container_runtime=ContainerRuntimeResolver.fixed(
         ContainerRuntime(
@@ -2111,10 +2113,12 @@ Path('/tree/.summon-credential-report').write_text(answer)
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(
-      targets=('bro',),
-      placements=('boxed', 'unboxed'),
-      passes=('github+passed',),
+    **root_authority(
+      _root_mission(
+        targets=('bro',),
+        placements=('boxed', 'unboxed'),
+        passes=('github+passed',),
+      )
     ),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
@@ -2205,7 +2209,7 @@ def _host_root_route(
       interactive=False,
     ),
     workspace=workspace,
-    mission=mission,
+    **root_authority(mission),
     session_env={},
     runtime_bundle=bundle,
     container_runtime=ContainerRuntimeResolver.fixed(
@@ -2437,7 +2441,7 @@ def test_artifact_paths_from_the_clone_and_beside_it(isolated_env: IsolatedEnv, 
       launch,
       workspace,
       credential_scope=ScopedSecrets(set(), set()),
-      mission=mission,
+      **root_authority(mission),
       runtime_bundle=bundle,
       container_runtime=ContainerRuntimeResolver.fixed(
         ContainerRuntime(env.image, env.runtime_bundle_hash)
@@ -2774,11 +2778,13 @@ time.sleep(2)
     launch,
     workspace=workspace,
     credential_scope=ScopedSecrets(set(), set()),
-    mission=_root_mission(
-      targets=('bro',),
-      placements=('boxed', 'unboxed', 'join'),
-      depth=5,
-      passes=('github+passed',),
+    **root_authority(
+      _root_mission(
+        targets=('bro',),
+        placements=('boxed', 'unboxed', 'join'),
+        depth=5,
+        passes=('github+passed',),
+      )
     ),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
@@ -3001,7 +3007,7 @@ def _run_watch_route(
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(targets=('bro',)),
+    **root_authority(_root_mission(targets=('bro',))),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
   )
@@ -3379,7 +3385,7 @@ def test_native_summoner_receives_a_child_question_and_end_through_its_session_w
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(targets=('bro',), depth=3),
+    **root_authority(_root_mission(targets=('bro',), depth=3)),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
   )
@@ -3487,7 +3493,7 @@ Path('/tree/.quest-chat-report').write_text(outcome.answer)
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(targets=('bro',)),
+    **root_authority(_root_mission(targets=('bro',))),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
   )
@@ -3583,7 +3589,7 @@ Path('/tree/.quest-cancel-report').write_text(json.dumps({
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(targets=('bro',)),
+    **root_authority(_root_mission(targets=('bro',))),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
   )
@@ -3687,7 +3693,7 @@ def test_benchmark_launch_runs_as_a_registered_type(isolated_env: IsolatedEnv, m
   code = run_started_party(
     launch,
     workspace,
-    mission=_root_mission(grants=('benchmark',), targets=('bro',)),
+    **root_authority(_root_mission(grants=('benchmark',), targets=('bro',))),
     credential_scope=ScopedSecrets(set(), set()),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
@@ -3785,7 +3791,9 @@ def test_worker_container_runs_through_the_live_broker(
     launch,
     workspace=workspace,
     bro='bro-dev',
-    mission=_root_mission(grants=(ContainerType.name,), types={ContainerType.name: ContainerType}),
+    **root_authority(
+      _root_mission(grants=(ContainerType.name,), types={ContainerType.name: ContainerType})
+    ),
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
     types={ContainerType.name: ContainerType},
@@ -3943,7 +3951,7 @@ def test_configuration_rules_refuse_cli_tool_and_wire_starts(
 
     settings = home_settings(installation_home())
     monkeypatch.setattr(
-      'ride.authority_reading.home_settings',
+      'ride.configuration_snapshot.home_settings',
       lambda home: replace(settings, limit=tuple(policy['limit'])),
     )
   repository = _permission_repository(env, layer)
@@ -4301,7 +4309,7 @@ with contextlib.closing(RunLifecycle.from_env()) as channel:
         launch,
         workspace=workspace,
         bro='bro',
-        mission=_root_mission(target='bro'),
+        **root_authority(_root_mission(target='bro')),
         runtime_bundle=runtime,
         container_runtime=container_runtime,
       )
@@ -4796,7 +4804,7 @@ with contextlib.closing(RunLifecycle.from_env()) as channel:
           ),
           workspace=workspace,
           bro='bro',
-          mission=root_mission,
+          **root_authority(root_mission),
           runtime_bundle=runtime,
           container_runtime=ContainerRuntimeResolver.fixed(
             ContainerRuntime(env.image, env.runtime_bundle_hash)

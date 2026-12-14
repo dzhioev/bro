@@ -14,7 +14,7 @@ from bro.workspace.paths import (
   MINT_DIR_ENV,
   workspace_dir,
 )
-from ride.authority_test_helper import mission
+from ride.authority_test_helper import mission, root_authority
 from ride.repo_attachment import repository_attachment
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
@@ -62,7 +62,7 @@ class TestDirectStartedParty:
     code = ride.root.run_started_party(
       _docker_launch(),
       workspace,
-      mission=mission(values={'timeout': None}),
+      **root_authority(mission(values={'timeout': None})),
       credential_scope=_scope(),
       container_runtime=MagicMock(),
       runtime_bundle=MagicMock(),
@@ -92,7 +92,7 @@ class TestDirectStartedParty:
       ride.root.run_started_party(
         launch,
         workspace,
-        mission=mission(values={'placement': 'unboxed', 'timeout': None}),
+        **root_authority(mission(values={'placement': 'unboxed', 'timeout': None})),
         credential_scope=_scope(),
         container_runtime=MagicMock(),
         runtime_bundle=MagicMock(),
@@ -185,7 +185,7 @@ class TestBrokerStartedParty:
       ride.root._run_via_broker(
         _docker_launch(),
         workspace,
-        mission=record,
+        **root_authority(record),
         session_env={'IS_SANDBOX': '1'},
         container_runtime=MagicMock(),
         runtime_bundle=MagicMock(),
@@ -222,7 +222,7 @@ class TestBrokerStartedParty:
       ride.root._run_via_broker(
         launch,
         workspace,
-        mission=mission(values={'timeout': None}),
+        **root_authority(mission(values={'timeout': None})),
         session_env={},
         container_runtime=MagicMock(),
         runtime_bundle=MagicMock(),
@@ -242,7 +242,7 @@ def test_a_disabled_broker_refuses_an_unenforceable_finite_deadline(monkeypatch,
   code = ride.root.run_started_party(
     _docker_launch(),
     workspace,
-    mission=mission(values={'timeout': 7}),
+    **root_authority(mission(values={'timeout': 7})),
     credential_scope=_scope(),
     container_runtime=MagicMock(),
     runtime_bundle=MagicMock(),
@@ -303,7 +303,7 @@ def test_launches_without_a_store_get_no_mint_environment_or_mount(
       launch,
       workspace,
       credential_scope=_scope(),
-      mission=mission(values={'timeout': None}),
+      **root_authority(mission(values={'timeout': None})),
       runtime_bundle=MagicMock(),
       container_runtime=MagicMock(),
     )

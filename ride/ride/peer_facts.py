@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -12,7 +12,8 @@ from bro.mission_types import Extension, PeerDescription, UnattributablePeer
 from bro.monitor.trail_pointer import read, session_pointer
 from bro.workspace.paths import CONTAINER_TREE, workspace_dir
 from ride import pending_launch
-from ride.authority_reading import SummonAllowance
+from ride.attachments import Attachment
+from ride.configuration_snapshot import SummonAllowance
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
 
@@ -22,6 +23,15 @@ if TYPE_CHECKING:
   from bro.broker.runtime import Peer
 
 _UNATTRIBUTABLE = 'cannot attribute the requesting peer'
+
+
+@dataclass(frozen=True)
+class ParentContext:
+  owner: PeerDescription
+  attribution: dict[str, Any]
+  attachments: tuple[Attachment, ...]
+  isolation: Isolation
+  member: str | None
 
 
 @dataclass
@@ -110,21 +120,48 @@ class PeerFacts:
       raise RuntimeError('peer facts have no journal')
     return self._description(mission_id, self._journal)
 
-  def resolve(self, context: Dispatcher, peer: Peer) -> PeerDescription:
+  def attributed_mission(self, context: Dispatcher, peer: Peer) -> str:
     mission = context.workers.get(peer)
     if mission is None:
       raise UnattributablePeer(f'{_UNATTRIBUTABLE} to an undertaken mission')
-    return self._description(mission, context.journal)
+    return mission
 
-  def _description(self, mission: str, journal: Journal) -> PeerDescription:
+  def resolve(self, context: Dispatcher, peer: Peer) -> PeerDescription:
+    return self._description(self.attributed_mission(context, peer), context.journal)
+
+  def launch_parent(self, mission: str) -> ParentContext:
+    from ride.bro_worker import BroFacts
+
+    if self._journal is None:
+      raise RuntimeError('peer facts have no journal')
+    facts = self.for_mission(mission)
+    workspace = Workspace.open(self._workspace(mission, facts))
+    owner = replace(self._description(mission, self._journal, workspace), mission_record=None)
+    return ParentContext(
+      owner,
+      self._attribution(self._journal, owner),
+      workspace.attachments,
+      workspace.isolation,
+      owner.extension.member if isinstance(owner.extension, BroFacts) else None,
+    )
+
+  def _description(
+    self,
+    mission: str,
+    journal: Journal,
+    location: Workspace | None = None,
+  ) -> PeerDescription:
     facts = self.for_mission(mission)
     workspace = self._workspace(mission, facts)
-    tree = self._tree(mission, workspace, facts)
+    location = Workspace.open(workspace) if location is None else location
+    tree = facts.tree
+    if tree is None:
+      tree = self._root_tree if mission == self._root_mission else location.tree
     return PeerDescription(
       mission=mission,
       workspace=workspace,
       tree=tree,
-      tree_view=CONTAINER_TREE if Workspace.open(workspace).isolation == Isolation.BOXED else tree,
+      tree_view=CONTAINER_TREE if location.isolation == Isolation.BOXED else tree,
       type=facts.type,
       expected=facts.expected,
       artifact_view=facts.artifact_view,
@@ -174,7 +211,10 @@ class PeerFacts:
     return self.attribution_for_mission(context.journal, self.resolve(context, peer).mission)
 
   def attribution_for_mission(self, journal: Journal, mission: str) -> dict[str, Any]:
-    description = self._description(mission, journal)
+    return self._attribution(journal, self._description(mission, journal))
+
+  def _attribution(self, journal: Journal, description: PeerDescription) -> dict[str, Any]:
+    mission = description.mission
     attribution: dict[str, Any] = {'workspace': description.workspace, 'type': description.type}
     if description.extension is not None:
       attribution['extension'] = dict(description.extension.view())
@@ -195,10 +235,3 @@ class PeerFacts:
         raise UnattributablePeer("the expected worker's launch has not claimed its token yet")
       raise UnattributablePeer(f'{_UNATTRIBUTABLE} to a workspace')
     return facts.workspace
-
-  def _tree(self, mission: str, workspace: str, facts: WorkerFacts) -> Path:
-    if facts.tree is not None:
-      return facts.tree
-    if mission == self._root_mission:
-      return self._root_tree
-    return Workspace.open(workspace).tree

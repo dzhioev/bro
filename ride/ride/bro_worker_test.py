@@ -14,6 +14,7 @@ from bro.bro import BaseBro
 from bro.broker.brotocol import request
 from bro.mission_types import Expect, LaunchDenied, PeerDescription
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT
+from ride.authority_launch import LaunchPreparation
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, BroType, Placement, Session, SummonLaunchSpec
 from ride.launch_control import LaunchControl
@@ -92,10 +93,23 @@ def _request(tmp_path, *, host=None, owner=None, **args):
     session_env={},
     worker_container_spawner=MagicMock(),
     session_spawner=MagicMock(),
-    reading=host.reading,
+    installation=host.reading.installation,
+    launcher=LaunchPreparation(host.reading),
   )
   message = request('launch', {'type': 'bro', 'target': 'dev', 'prompt': 'work', **args})
-  admitted, _ = control._request(message, owner or _owner(tmp_path, source=host.reading))
+  owner = owner or _owner(tmp_path, source=host.reading)
+  worker, share, manual = control._launch_fields(message)
+  try:
+    prepared = control._launcher.summon(
+      type(worker),
+      {key: value for key, value in message.args.items() if key != 'type'},
+      manual=manual,
+    )
+    admitted = control._check_summon(message, owner, worker, share, prepared)
+  except ValueError as error:
+    raise LaunchDenied(str(error)) from error
+  if isinstance(admitted.record, Mission):
+    return replace(admitted, record=replace(admitted.record, reading=host.reading))
   return admitted
 
 

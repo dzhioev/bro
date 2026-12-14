@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from .authority import Authority, Cap, Entry, LazyEntry, Pair, Permission, partition
-from .patterns import Pattern, PatternSet
+from .patterns import Pattern, PatternSet, configured_pick
 from .rules import Declaration, Rules
 from .values import (
   Finite,
@@ -148,6 +148,7 @@ class Condition:
 class ParsedPattern:
   type: str
   conditions: tuple[Condition, ...] = ()
+  configured: tuple[tuple[str, str, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,8 @@ class ParsedEntry:
 
 
 class _Parser:
-  def __init__(self, text: str):
+  def __init__(self, text: str, *, recorded: bool = False):
+    self.recorded = recorded
     self.tokens: list[str] = []
     position = 0
     for match in _TOKEN.finditer(text):
@@ -244,7 +246,7 @@ class _Parser:
 
   def option_values(self, option: str) -> tuple[str, ValueExpression]:
     if option == 'cred':
-      kind = _name(self.take())
+      kind = self.take()
       self.take('+')
       option = f'cred.{kind}'
       following = self.tokens[self.position + 1 : self.position + 3]
@@ -296,28 +298,43 @@ class _Parser:
     type = _name(self.take())
     self.take('{')
     conditions = []
+    configured = []
     while self.next != '}':
-      unset = self.next == '!'
-      if unset:
-        self.take('!')
-      option = self.take()
-      for segment in option.split('.'):
-        _name(segment)
-      mode = 'unset' if unset else 'set'
-      values = None
-      if not unset and self.next in ('=', '?='):
-        mode = self.take()
-        option, values = self.option_values(option)
-      if any(condition.option == option for condition in conditions):
-        raise ValueError(f'duplicate condition {option!r}')
-      conditions.append(Condition(option, mode, values))
+      if self.recorded and type == 'bro' and self.next in ('configured', 'not'):
+        negated = self.next == 'not'
+        if negated:
+          self.take('not')
+          self.take('(')
+        self.take('configured')
+        self.take('=')
+        kind = self.take()
+        self.take('+')
+        instance = '' if self.next in (',', '}', ')') else self.take()
+        if negated:
+          self.take(')')
+        configured.append((kind, instance, negated))
+      else:
+        unset = self.next == '!'
+        if unset:
+          self.take('!')
+        option = self.take()
+        for segment in option.split('.'):
+          _name(segment)
+        mode = 'unset' if unset else 'set'
+        values = None
+        if not unset and self.next in ('=', '?='):
+          mode = self.take()
+          option, values = self.option_values(option)
+        if any(condition.option == option for condition in conditions):
+          raise ValueError(f'duplicate condition {option!r}')
+        conditions.append(Condition(option, mode, values))
       if self.next != ',':
         break
       self.take(',')
       if self.next == '}':
         raise ValueError('expected a condition after comma')
     self.take('}')
-    return ParsedPattern(type, tuple(conditions))
+    return ParsedPattern(type, tuple(conditions), tuple(configured))
 
   def patterns(self) -> tuple[ParsedPattern, ...]:
     result = []
@@ -344,8 +361,8 @@ def parse_permission(text: str) -> ParsedPermission:
   return result
 
 
-def parse_pattern(text: str) -> ParsedPattern:
-  parser = _Parser(text)
+def parse_pattern(text: str, *, recorded: bool = False) -> ParsedPattern:
+  parser = _Parser(text, recorded=recorded)
   result = parser.pattern()
   parser.finish()
   return result
@@ -459,7 +476,19 @@ class Syntax:
     ):
       domain = self._domain('bro', 'placement')
       values['placement'] = domain.difference(domain.singleton('join'))
-    return Pattern(parsed.type, values, frozenset(required), frozenset(unset))
+    predicates, unholds = set(), set()
+    for kind, instance, negated in parsed.configured:
+      if parsed.type != 'bro' or not self._domain('bro', f'cred.{kind}').contains(instance):
+        raise ValueError(f'invalid configured pick {kind}+{instance}')
+      (unholds if negated else predicates).add(configured_pick(kind, instance))
+    return Pattern(
+      parsed.type,
+      values,
+      frozenset(required),
+      frozenset(unset),
+      frozenset(predicates),
+      frozenset(unholds),
+    )
 
   def _patterns(
     self, parsed: tuple[ParsedPattern, ...] | None, type: str, *, recipient: bool = False
@@ -509,9 +538,27 @@ class Syntax:
       )
     )
 
-  def layer(self, parsed: Layer) -> ResolvedLayer:
+  def separate_credentials(self, parsed: Layer) -> tuple[Layer, frozenset[str], frozenset[str]]:
     hold: set[str] = set()
     drop: set[str] = set()
+    remaining = {}
+    for action in ('grant', 'revoke', 'limit'):
+      entries = []
+      for entry in getattr(parsed, action):
+        permission = entry.permission
+        if permission.option is None and permission.type in self.credential_kinds:
+          if entry.qualified or action == 'limit':
+            raise ValueError('credential kinds take plain grant or revoke only')
+          (hold if action == 'grant' else drop).add(permission.type)
+        else:
+          entries.append(entry)
+      remaining[action] = tuple(entries)
+    if hold & drop:
+      raise ValueError('cannot grant and revoke the same permission or credential kind')
+    return Layer(**remaining), frozenset(hold), frozenset(drop)
+
+  def layer(self, parsed: Layer) -> ResolvedLayer:
+    parsed, hold, drop = self.separate_credentials(parsed)
     grants = []
     caps = []
     permissions = []
@@ -523,11 +570,6 @@ class Syntax:
     ):
       for entry in entries:
         permission = entry.permission
-        if permission.option is None and permission.type in self.credential_kinds:
-          if entry.qualified or action == 'limit':
-            raise ValueError('credential kinds take plain grant or revoke only')
-          (hold if action == 'grant' else drop).add(permission.type)
-          continue
         if (
           permission.option is None
           and not entry.qualified
@@ -543,13 +585,9 @@ class Syntax:
           revoked.append(resolved.permission)
         else:
           caps.append(resolved)
-    if hold & drop or any(
-      left.intersection(right) is not None for left in permissions for right in revoked
-    ):
+    if any(left.intersection(right) is not None for left in permissions for right in revoked):
       raise ValueError('cannot grant and revoke the same permission or credential kind')
-    return ResolvedLayer(
-      Authority(tuple(grants)), Cap(tuple(caps)), frozenset(hold), frozenset(drop)
-    )
+    return ResolvedLayer(Authority(tuple(grants)), Cap(tuple(caps)), hold, drop)
 
 
 def _scalar(value: Value) -> str:

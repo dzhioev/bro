@@ -34,9 +34,9 @@ from bro.workspace.launch_facts_test_helper import FACTS
 from bro.workspace.settings import HomeSettings
 from ride import cli
 from ride.authority_launch import credentials_for, hydrate, request
-from ride.authority_reading import Configuration, Installation, Reading
 from ride.authority_scope import checked_recipe
 from ride.bro_worker import BroType
+from ride.configuration_snapshot import Configuration, ConfigurationSnapshot, Installation
 from ride.do_ride import SessionRun
 
 
@@ -252,10 +252,10 @@ def test_scope_and_summon_lower_the_selected_recipe_without_material_reads(
     installation,
     bros={**installation.bros, 'child': Child()},
   )
-  reading = Reading(
+  reading = ConfigurationSnapshot(
     Configuration.parse({}), {}, installation, settings=HomeSettings(summon_harness='bro')
   )
-  monkeypatch.setattr(Reading, 'take', lambda: reading)
+  monkeypatch.setattr(ConfigurationSnapshot, 'take', lambda: reading)
   monkeypatch.setattr(credentials, 'STORE_DIR', str(tmp_path))
   if present:
     (tmp_path / 'creds').mkdir()
@@ -336,7 +336,7 @@ def summoned_stage(
   }.items():
     (host / 'creds' / f'{name}.cred').write_text(json.dumps(material))
   monkeypatch.setattr(credentials, 'STORE_DIR', str(host))
-  reading = Reading(
+  reading = ConfigurationSnapshot(
     Configuration.parse({}), {}, Installation.take(), settings=HomeSettings(summon_harness='bro')
   )
   fields = {

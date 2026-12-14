@@ -7,9 +7,9 @@ from bro.authority.records import dump_values
 from bro.authority.values import Strings
 from bro.base import credentials, log
 from ride.authority_launch import mission_view, request
-from ride.authority_reading import Reading
 from ride.authority_scope import existence
 from ride.bro_worker import BroType
+from ride.configuration_snapshot import ConfigurationSnapshot
 
 
 def report_scope(
@@ -18,7 +18,7 @@ def report_scope(
   llm: str | None = None,
 ) -> int:
   try:
-    reading = Reading.take()
+    reading = ConfigurationSnapshot.take()
     if bro is None:
       bro = reading.default_bro
     harness = reading.resolve_harness(harness, target=bro)
@@ -27,7 +27,7 @@ def report_scope(
       fields['llm'] = llm
     requested, _ = request(BroType, fields, reading, reading.operator(), forward=False)
     descriptor = reading.rules.normalize(requested, reading)
-    mission = reading.rules._mission(requested, descriptor, reading)
+    mission = reading.rules._mission(requested, descriptor, reading.rules.base(descriptor, reading))
     selection = {
       name.removeprefix('cred.'): cast(str, value)
       for name, value in descriptor.values.items()
@@ -51,7 +51,7 @@ def report_scope(
       + json.dumps(dump_values(descriptor.values), ensure_ascii=False, sort_keys=True)
     )
     print(f'llm: {resolved.display()}')
-    view = mission_view(mission)
+    view = mission_view(mission, reading.installation)
     for key in ('summon_entries', 'permits', 'may_give'):
       print(f'{key}: ' + (', '.join(view[key]) or '(none)'))
     print('credentials:')

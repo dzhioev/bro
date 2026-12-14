@@ -12,8 +12,8 @@ from bro.base import log
 from bro.base.args import Parser
 from bro.workspace.git import fetch_ref
 from bro.workspace.paths import fresh_workspace_name, project_root
-from ride.authority_reading import Reading
 from ride.cli import reports_runtime_errors
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.flags import add_forwarded_flags, extract_forwarded_argv
 from ride.harness import get_harness
 from ride.scope import (
@@ -90,7 +90,7 @@ def _task_system(
   LLM selection shape the same scope the session's store hydrates. every read
   carries the launch's error surface (`launch_scope_errors`), the deferred ones
   included: the backend re-reads the config per operation, past this call."""
-  reading = Reading.take()
+  reading = ConfigurationSnapshot.take()
   bro_name = bro if bro is not None else reading.default_bro
   driver = get_harness(harness)
 
@@ -133,7 +133,7 @@ def dive_in(
   task prefetch to the same scope (`_task_system`)."""
   repo = project_root() if repo is None else repo
   try:
-    reading = Reading.take()
+    reading = ConfigurationSnapshot.take()
     bro_name = bro if bro is not None else reading.default_bro
     harness = reading.resolve_harness(harness, target=bro_name)
     get_harness(harness)

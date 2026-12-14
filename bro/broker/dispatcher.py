@@ -97,6 +97,15 @@ class _RequestChannel:
     self.dispatcher.on_message(self.peer, message)
 
 
+@dataclass(frozen=True)
+class _Opening:
+  parent: str
+  owner: Peer
+  message: Message
+  type: str
+  task: asyncio.Task[None]
+
+
 class Dispatcher:
   """Route requests and worker messages over journal-owned mission records."""
 
@@ -122,7 +131,8 @@ class Dispatcher:
     self._root: Optional[Peer] = None
     self._root_supervisor: Optional[Supervisor] = None
     self._root_exit: Optional[asyncio.Future[int]] = None
-    self._read_tasks: set[asyncio.Task[None]] = set()
+    self._request_tasks: set[asyncio.Task[None]] = set()
+    self._preparing: dict[str, _Opening] = {}
     self._retirement_tasks: set[asyncio.Task[None]] = set()
 
   def bind(self, runtime: Runtime) -> None:
@@ -190,7 +200,65 @@ class Dispatcher:
         }
       self.deliver(peer, brotocol.Message(type=Tag.RESULT, payload=payload, request=request_id))
 
-    self._track_read(deliver())
+    self._track_request(deliver())
+
+  def continue_after[T](
+    self,
+    peer: Peer,
+    prepare: Callable[[], Awaitable[T]],
+    resume: Callable[[T], None],
+    *,
+    opening: str | None = None,
+  ) -> None:
+    message = self._active_message()
+    request_id = message.request_id
+
+    parent = self.workers[peer] if opening is not None else None
+
+    async def finish() -> None:
+      try:
+        result = await prepare()
+      except Exception as error:
+        if opening is None or request_id in self._preparing:
+          self._preparing.pop(request_id, None)
+          self._handler_failed(peer, message, error)
+        return
+      if opening is None or self._preparing.pop(request_id, None) is not None:
+        self._invoke(peer, message, lambda: resume(result))
+
+    task = self._track_request(finish())
+    if opening is not None and parent is not None:
+      self._preparing[request_id] = _Opening(parent, peer, message, opening, task)
+
+      def forget(finished: asyncio.Task[None]) -> None:
+        retained = self._preparing.get(request_id)
+        if retained is not None and retained.task is finished:
+          self._preparing.pop(request_id)
+
+      task.add_done_callback(forget)
+
+  def _end_opening(self, mission: str, reason: str) -> None:
+    opening = self._preparing.pop(mission)
+    result = brotocol.result(mission, 'failed', detail={'reason': reason})
+    self.journal.end_opening(
+      opening.message, opening.parent, opening.owner, opening.type, result.payload
+    )
+    opening.task.cancel()
+    if self.workers.get(opening.owner) == opening.parent:
+      self.deliver(opening.owner, result)
+
+  def _orphan_openings(self, parent: str) -> None:
+    for mission, opening in tuple(self._preparing.items()):
+      if opening.parent == parent:
+        self._end_opening(mission, 'orphaned')
+
+  def accepting(self, mission: str) -> bool:
+    supervisor = self._supervisor_for(mission)
+    return (
+      mission in self.live
+      and not self.draining(mission)
+      and (supervisor is not None and not supervisor.ending)
+    )
 
   def deny(self, peer: Peer, error: str, *, type: Optional[str] = None) -> None:
     """Refuse worker-backed work and record the denial through the journal."""
@@ -277,21 +345,27 @@ class Dispatcher:
       self._active = previous
 
   def invoke(self, peer: Peer, message: Message) -> None:
+    self._invoke(peer, message, lambda: self._handlers[message.kind](self, peer, message))
+
+  def _invoke(self, peer: Peer, message: Message, handler: Callable[[], None]) -> None:
     with self._as_active(message) as invocation:
       try:
-        self._handlers[message.kind](self, peer, message)
+        handler()
       except Exception as error:
-        log.exception(
-          'broker dispatcher: the %r handler failed on request %s',
-          message.kind,
-          message.request_id,
-        )
         if invocation.answer_owed:
-          self._wire_deny(
-            peer,
-            message.request_id,
-            f'internal error in the {message.kind!r} handler: {type(error).__name__}: {error}',
-          )
+          self._handler_failed(peer, message, error)
+        else:
+          log.exception('broker dispatcher: handler failed after answering %s', message.request_id)
+
+  def _handler_failed(self, peer: Peer, message: Message, error: Exception) -> None:
+    log.exception(
+      'broker dispatcher: the %r handler failed on request %s', message.kind, message.request_id
+    )
+    self._wire_deny(
+      peer,
+      message.request_id,
+      f'internal error in the {message.kind!r} handler: {type(error).__name__}: {error}',
+    )
 
   def on_message(self, peer: Peer, message: Message) -> None:
     if message.type == Tag.REQUEST:
@@ -427,7 +501,7 @@ class Dispatcher:
       self._root_exit.set_result(0)
 
   def _on_request(self, peer: Peer, message: Message) -> None:
-    if self.journal.knows(message.request_id):
+    if message.request_id in self._preparing or self.journal.knows(message.request_id):
       self._wire_deny(peer, message.request_id, f'request id {message.request_id} already exists')
       return
     handler = self._handlers.get(message.kind)
@@ -533,6 +607,7 @@ class Dispatcher:
     self._deliver_record(record, message)
     self.journal.end(record, message.payload)
     self.live.pop(record.mission_id, None)
+    self._orphan_openings(record.mission_id)
 
   def _deliver_record(self, record: Record, message: Message) -> None:
     if record.owner is not None and record.owner in self.workers:
@@ -635,7 +710,8 @@ class Dispatcher:
       payload = {'outcome': 'failed', 'detail': {'reason': outcome}}
       self.journal.end(record, payload, outcome=outcome, reason=outcome)
       self.live.pop(record.mission_id, None)
-    tasks = list(self._read_tasks)
+      self._orphan_openings(record.mission_id)
+    tasks = list(self._request_tasks)
     for task in tasks:
       task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -672,12 +748,13 @@ class Dispatcher:
       raise RuntimeError('handler primitive called outside a request handler')
     return self._active
 
-  def _track_read(self, coroutine) -> None:
+  def _track_request(self, coroutine) -> asyncio.Task[None]:
     self._active_invocation().answer_owed = False
     task = asyncio.create_task(coroutine)
-    self._read_tasks.add(task)
-    task.add_done_callback(self._read_tasks.discard)
+    self._request_tasks.add(task)
+    task.add_done_callback(self._request_tasks.discard)
     task.add_done_callback(self._report_task)
+    return task
 
   @staticmethod
   def _report_task(task: asyncio.Task) -> None:
@@ -716,7 +793,7 @@ class Dispatcher:
       else not record.terminal and (since is None or record.chat_seq <= since)
     )
     if wait > 0 and pending:
-      self._track_read(
+      self._track_request(
         self._wait_query(
           peer,
           message.request_id,
@@ -834,7 +911,7 @@ class Dispatcher:
       return
     wait = min(float(args.get('wait', 0)), MAX_WAIT_SECONDS)
     if len(events) == 0 and wait > 0:
-      self._track_read(self._wait_events(peer, message.request_id, after, wait))
+      self._track_request(self._wait_events(peer, message.request_id, after, wait))
       return
     self.deliver(peer, self._events_message(message.request_id, head, events))
 
@@ -881,6 +958,11 @@ class Dispatcher:
       self.reply(peer, {'outcome': 'denied', 'error': error})
       return
     mission_id = args['id']
+    preparing = self._preparing.get(mission_id)
+    if preparing is not None and preparing.owner == peer:
+      self._end_opening(mission_id, 'cancelled')
+      self.reply(peer, {'outcome': 'ok'})
+      return
     record = self.live.get(mission_id)
     if record is None or record.owner != peer:
       self.reply(

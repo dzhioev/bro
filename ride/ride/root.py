@@ -8,6 +8,7 @@ from types import MappingProxyType
 from bro.authority.rules import Mission
 from bro.base import log
 from bro.broker.environment import BROKER_CHANNEL, BROKER_UPSTREAM
+from ride.configuration_snapshot import SummonAllowance
 from ride.runtime_bundle import RuntimeBundle
 from ride.workspace.containers import attach_interactive, broker_enabled
 from ride.workspace.docker import (
@@ -34,6 +35,7 @@ def _run_via_broker(
   workspace: Workspace,
   *,
   mission: Mission,
+  root_allowance: SummonAllowance,
   session_env: Mapping[str, str],
   container_runtime: ContainerRuntimeResolver,
   runtime_bundle: RuntimeBundle,
@@ -76,6 +78,7 @@ def _run_via_broker(
     workspace=workspace,
     bro=launch.env['RIDE_BRO'],
     mission=mission,
+    root_allowance=root_allowance,
     session_env=session_env,
     container_runtime=container_runtime,
     runtime_bundle=runtime_bundle,
@@ -99,6 +102,7 @@ def run_started_party(
   workspace: Workspace,
   *,
   mission: Mission,
+  root_allowance: SummonAllowance,
   session_env: Mapping[str, str] = MappingProxyType({}),
   credential_scope: ScopedSecrets,
   container_runtime: ContainerRuntimeResolver,
@@ -120,6 +124,7 @@ def run_started_party(
       launch,
       workspace,
       mission=mission,
+      root_allowance=root_allowance,
       session_env=session_env,
       container_runtime=container_runtime,
       runtime_bundle=runtime_bundle,

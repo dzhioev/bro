@@ -54,10 +54,13 @@ def load_authority(value: Mapping[str, Any], syntax: Syntax) -> Authority:
       Entry(
         syntax.permission(parse_permission(entry['permission'])),
         Pair(
-          PatternSet(tuple(syntax.pattern(parse_pattern(pattern)) for pattern in entry['use'])),
+          PatternSet(
+            tuple(syntax.pattern(parse_pattern(pattern, recorded=True)) for pattern in entry['use'])
+          ),
           PatternSet(
             tuple(
-              syntax.pattern(parse_pattern(pattern), recipient=True) for pattern in entry['give']
+              syntax.pattern(parse_pattern(pattern, recorded=True), recipient=True)
+              for pattern in entry['give']
             )
           ),
         ),

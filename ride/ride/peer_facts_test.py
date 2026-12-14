@@ -17,6 +17,7 @@ from bro.workspace.paths import (
   workspace_tree,
 )
 from ride import pending_launch
+from ride.authority_launch import LaunchPreparation
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, Placement
 from ride.launch_control import LaunchControl
@@ -280,8 +281,10 @@ def test_first_listing_after_manual_worker_ends_retains_claimed_workspace(facts,
   mission = 'manual-mission'
   table.add(mission, WorkerFacts('bro', None, expected=True))
   record = context.journal.open(mission, 'launch', 'root-mission', ROOT, {}, type='bro')
+  snapshot = reading()
   control = LaunchControl(
-    reading=reading(),
+    installation=snapshot.installation,
+    launcher=LaunchPreparation(snapshot),
     ride=workspace.name,
     types={},
     peers=table,

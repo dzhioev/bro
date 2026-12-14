@@ -72,9 +72,16 @@ def _worker_type() -> job.BenchmarkType:
   return job.BenchmarkType(cast(Host, object()))
 
 
+def _launch(request: LaunchRequest):
+  worker = _worker_type()
+  return worker.launch(
+    replace(request, args=dict(worker.prepare_content(request.args, request.owner)))
+  )
+
+
 def _denial(tree: Path, args: dict, *, depth: int = 0) -> str:
   with pytest.raises(LaunchDenied) as raised:
-    _worker_type().launch(_request(tree, args, depth=depth))
+    _launch(_request(tree, args, depth=depth))
   return str(raised.value)
 
 
@@ -96,7 +103,7 @@ class TestBenchmarkType:
     monkeypatch.setenv('UV_PROJECT_ENVIRONMENT', '/wrong/shared-environment')
     monkeypatch.setenv('VIRTUAL_ENV', '/the/launcher/venv')
 
-    run = _worker_type().launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}))
+    run = _launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}))
 
     assert run.command.command == (
       'uv',
@@ -117,7 +124,7 @@ class TestBenchmarkType:
     assert 'VIRTUAL_ENV' not in run.command.env
 
   def test_job_builds_for_a_summoned_owner(self, tree):
-    run = _worker_type().launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}, depth=1))
+    run = _launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}, depth=1))
     assert run.command.command[0] == 'uv'
 
   def test_container_paths_map_to_the_clone(self, tree):
@@ -126,7 +133,7 @@ class TestBenchmarkType:
     )
     request = replace(request, owner=replace(request.owner, tree_view=Path('/tree')))
 
-    run = _worker_type().launch(request)
+    run = _launch(request)
 
     assert run.command.command[run.command.command.index('--project') + 1] == str(
       tree / 'clone/benchmark'
@@ -148,7 +155,7 @@ class TestBenchmarkType:
     request = _request(tree, {'config': str(tree / 'clone' / CONFIG)})
     del request.args['project']
     with pytest.raises(LaunchDenied, match="non-empty string 'project'"):
-      _worker_type().launch(request)
+      _launch(request)
 
   def test_unknown_field_is_denied(self, tree):
     assert 'unknown benchmark field' in _denial(
@@ -190,7 +197,7 @@ class TestBenchmarkType:
     monkeypatch.setattr(job, 'compose_missing', lambda: True)
     (tree / 'clone' / CONFIG).write_text('{"environment": {"type": "daytona"}}\n')
 
-    run = _worker_type().launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}))
+    run = _launch(_request(tree, {'config': str(tree / 'clone' / CONFIG)}))
 
     assert run.command.command[0] == 'uv'
 
