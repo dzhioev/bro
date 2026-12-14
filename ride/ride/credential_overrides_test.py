@@ -15,7 +15,7 @@ from bro.broker import brotocol
 from bro.broker.journal import Journal
 from bro.monitor import party_member_dir
 from ride import credential_overrides
-from ride.authority_launch import mission_view
+from ride.authority_launch import LaunchPreparation, mission_view
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, Placement
 from ride.credential_applier import CredentialApplier
@@ -28,6 +28,7 @@ class Context:
   def __init__(self):
     self.response = None
     self.answer = None
+    self.prepared = None
 
   def reply(self, peer, payload):
     self.response = payload
@@ -35,7 +36,18 @@ class Context:
   def defer(self, peer, answer):
     self.answer = asyncio.create_task(answer)
 
+  def accepting(self, mission):
+    return True
+
+  def continue_after(self, peer, ready, resume):
+    async def finish():
+      resume(await ready())
+
+    self.prepared = asyncio.create_task(finish())
+
   async def result(self):
+    if self.prepared is not None:
+      await self.prepared
     result = self.response if self.answer is None else await self.answer
     assert result is not None
     return result
@@ -95,7 +107,9 @@ def running(tmp_path, monkeypatch):
   workspace.resume_file.write_text(
     json.dumps({'authority_request': dump_request(original.request, original.descriptor)})
   )
-  manager = credential_overrides.CredentialOverrides(peers, journal, reading_value)
+  manager = credential_overrides.CredentialOverrides(
+    peers, journal, reading_value.installation, LaunchPreparation(reading_value)
+  )
   journal.subscribe(manager.observe)
   return SimpleNamespace(
     workspace=workspace,

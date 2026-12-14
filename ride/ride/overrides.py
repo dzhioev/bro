@@ -6,18 +6,25 @@ import os
 import re
 import tempfile
 from collections.abc import Generator, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from bro.authority.records import dump_authority
-from bro.authority.rules import Mission, Override
-from bro.authority.syntax import parse_layer
+from bro.authority.records import dump_authority, load_authority
+from bro.authority.rules import Mission, Override, Rules
+from bro.authority.syntax import Syntax, parse_layer
 from bro.base import credentials
 from bro.base.lulid import lulid
-from bro.broker.journal import Journal
-from ride.authority_launch import credential_values, mission_view, replace_operator_layer
-from ride.authority_reading import Reading
+from bro.broker.journal import Journal, Record
+from ride.authority_launch import (
+  PreparedOptions,
+  credential_values,
+  mission_view,
+  prepare_options,
+  replace_operator_layer,
+)
 from ride.bro_worker import bro_facts
+from ride.configuration_snapshot import ConfigurationSnapshot, Installation
 from ride.peer_facts import PeerFacts, WorkerFacts
 
 
@@ -51,15 +58,18 @@ def changes(value: Any) -> list[tuple[str, str]]:
   return result
 
 
-def candidate(mission: Mission, requested: list[tuple[str, str]], reading: Reading) -> Mission:
-  gift, cap = mission.operator_gift, mission.operator_cap
+@dataclass(frozen=True)
+class PreparedOverride:
+  changes: Override
+  options: PreparedOptions
+
+
+def prepare_override(
+  mission: Mission,
+  requested: list[tuple[str, str]],
+  snapshot: ConfigurationSnapshot,
+) -> PreparedOverride:
   values = dict(mission.request.values)
-  latest = {name: verb for verb, name in requested if name.startswith('@')}
-  for name, verb in latest.items():
-    layer = reading.syntax.layer(
-      parse_layer(grant=[name]) if verb == 'grant' else parse_layer(revoke=[name])
-    )
-    gift, cap = replace_operator_layer(gift, cap, layer.gift, layer.cap)
   for verb, name in requested:
     if name.startswith('@'):
       continue
@@ -82,11 +92,35 @@ def candidate(mission: Mission, requested: list[tuple[str, str]], reading: Readi
     )
   }
   cleared = frozenset(name for name in mission.request.values if name not in values)
-  result = reading.rules.override(
-    mission, Override(values=variable, clear=cleared, gift=gift, cap=cap), reading.operator()
+  override = Override(values=variable, clear=cleared)
+  return PreparedOverride(
+    override, prepare_options(snapshot, snapshot.rules.override_request(mission, override))
+  )
+
+
+def check_override(
+  mission: Mission,
+  requested: list[tuple[str, str]],
+  prepared: PreparedOverride,
+  installation: Installation,
+) -> Mission:
+  syntax = Syntax(installation.declarations, installation.credential_kinds)
+  gift, cap = mission.operator_gift, mission.operator_cap
+  latest = {name: verb for verb, name in requested if name.startswith('@')}
+  for name, verb in latest.items():
+    layer = syntax.layer(
+      parse_layer(grant=[name]) if verb == 'grant' else parse_layer(revoke=[name])
+    )
+    gift, cap = replace_operator_layer(gift, cap, layer.gift, layer.cap)
+  options = prepared.options
+  result = Rules(installation.declarations).check_override(
+    mission,
+    replace(prepared.changes, gift=gift, cap=cap),
+    options.descriptor,
+    load_authority(options.operator, syntax),
   )
   for name in latest:
-    if name[1:] not in reading.installation.bros:
+    if name[1:] not in installation.bros:
       raise ValueError(f'existence check: bro.target={name[1:]}: bro is not installed')
   return result
 
@@ -112,13 +146,11 @@ def pending(facts: WorkerFacts, operation: dict[str, Any]) -> Generator[None]:
     facts.pending_override = None
 
 
-def apply(
-  peers: PeerFacts, journal: Journal, reading: Reading, args: Mapping[str, Any]
-) -> dict[str, Any]:
-  if set(args) != {'id', 'changes'} or not isinstance(args['id'], str):
-    raise ValueError('override check: id and changes required')
-  requested = changes(args['changes'])
-  mission_id = args['id']
+def running_bro(
+  peers: PeerFacts,
+  journal: Journal,
+  mission_id: str,
+) -> tuple[WorkerFacts, Record, Mission]:
   record = journal.records.get(mission_id)
   if record is None or mission_id not in peers:
     raise ValueError(f'override check: {mission_id!r} is not a mission of this root')
@@ -130,9 +162,21 @@ def apply(
   mission = facts.record
   if not isinstance(mission, Mission):
     raise ValueError('override check: mission has no authority record')
+  return facts, record, mission
+
+
+def apply_authority(
+  peers: PeerFacts,
+  journal: Journal,
+  installation: Installation,
+  facts: WorkerFacts,
+  record: Record,
+  proposed: Mission,
+  requested: list[tuple[str, str]],
+) -> dict[str, Any]:
   if any(not name.startswith('@') for _, name in requested):
     raise ValueError('override check: credential changes require a session applier')
-  proposed = candidate(mission, requested, reading)
+  mission_id = record.mission_id
   latest = {name: verb for verb, name in requested}
   operation = {
     'id': lulid(),
@@ -145,7 +189,7 @@ def apply(
     'operation': operation['id'],
     'status': 'applied',
     'changes': operation['changes'],
-    'may_summon': mission_view(proposed)['may_summon'],
+    'may_summon': mission_view(proposed, installation)['may_summon'],
   }
   with pending(facts, operation):
     path = peers.records_directory(mission_id)

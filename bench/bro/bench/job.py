@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, override
 
 from bro.authority.rules import Declaration, Option
@@ -26,6 +27,7 @@ from bro.mission_types import (
   LaunchRequest,
   MissionType,
   OptionValues,
+  PeerDescription,
   resolve_wire_path,
 )
 
@@ -107,28 +109,33 @@ class BenchmarkType(MissionType):
     return frozenset()
 
   @override
+  def prepare_content(
+    self,
+    content: Mapping[str, Any],
+    owner: PeerDescription,
+  ) -> Mapping[str, Any]:
+    unknown = sorted(content.keys() - {'config', 'project'})
+    if unknown:
+      raise LaunchDenied(f'unknown benchmark field(s): {", ".join(unknown)}')
+    paths = {}
+    for field in ('config', 'project'):
+      path = content.get(field)
+      if not isinstance(path, str) or not path:
+        raise LaunchDenied(f'benchmark needs a non-empty string {field!r}')
+      try:
+        paths[field] = str(resolve_wire_path(owner, path))
+      except ValueError as error:
+        raise LaunchDenied(f'benchmark {field}: {error}') from error
+    return paths
+
+  @override
   def launch(self, request: LaunchRequest) -> Job:
     from bro.broker.job import OUTPUT_DIRECTORY, CommandJob
 
-    unknown = sorted(set(request.args) - {'config', 'project'})
-    if len(unknown) > 0:
-      raise LaunchDenied(f'unknown benchmark field(s): {", ".join(unknown)}')
-    config = request.args.get('config')
-    if not isinstance(config, str) or len(config) == 0:
-      raise LaunchDenied("benchmark needs a non-empty string 'config'")
-    try:
-      resolved = resolve_wire_path(request.owner, config)
-    except ValueError as error:
-      raise LaunchDenied(f'benchmark config: {error}') from error
+    config, project_path = request.args['config'], request.args['project']
+    resolved, project = Path(config), Path(project_path)
     if not resolved.is_file():
       raise LaunchDenied(f'no job config at {config!r} in the tree')
-    project_path = request.args.get('project')
-    if not isinstance(project_path, str) or len(project_path) == 0:
-      raise LaunchDenied("benchmark needs a non-empty string 'project'")
-    try:
-      project = resolve_wire_path(request.owner, project_path)
-    except ValueError as error:
-      raise LaunchDenied(f'benchmark project: {error}') from error
     if not (project / 'pyproject.toml').is_file():
       raise LaunchDenied(f'no pyproject.toml at benchmark project {project_path!r}')
     try:

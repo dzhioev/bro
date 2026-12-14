@@ -35,10 +35,10 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/errors.py` — the runtime-path and workspace-record error wrapper shared by the distribution's public scripts.
 - `ride/scope.py` — prospective credential scopes, the harness's `ScopeRecipe`, and credential-store views.
   `scope_report.py` accepts complete recipe text and reports its resolved recipe and source, or a refusal.
-- `ride/authority_reading.py` — immutable root readings of host and installation policy, store defaults, and installation registries.
+- `ride/configuration_snapshot.py` — snapshots of host and installation policy, store defaults, and installation registries.
   Broken personas and provider declarations are retained as unavailable with their fault; only launches selecting them are refused.
 - `ride/authority_scope.py` — bro option defaults, credential gate-outcome manifests, wire mapping, existence checks, and layered bases.
-- `ride/authority_launch.py` — request/gift/cap mapping, descriptor-based credential hydration, live authority views, and resume-layer replacement.
+- `ride/authority_launch.py` — launcher-side preparation, request entry binding, descriptor-based credential hydration, and authority views.
 - `ride/root.py` — supervision of either neutral started-party launch for roots and manually launched children, behind the broker availability gate.
 - `ride/broker_root.py` — broker-root composition over the installed `bro.mission_types` classes, the common launch control, and artifact kinds.
   The channel listener binds loopback plus the Docker bridge gateway when that is an address of this host.
@@ -47,7 +47,7 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
   Started parties go through the common isolation-parameterized launcher and carry a resume spec;
   joined members run in the summoner’s existing tree with member-scoped records and no resume.
 - `ride/session_worker.py` — starts roots and summons as session workers.
-- `ride/launch_control.py` — starter attribution, common admission under the root reading, mission records, authority reads, operator commits, run lowering, and launch audit.
+- `ride/launch_control.py` — starter attribution, common admission over prepared inputs, mission records, authority reads, operator commits, run lowering, and launch audit.
 - `ride/worker_container.py` — container execution for core `WorkerContainer` declarations:
   off-loop broker lowering with coordinated image builds and pruning, detached throwaway workspaces, passed-instance store hydration, artifact views, and requested-or-available loopback port allocation and facts;
   plus a no-workspace foreground run whose piped exchange belongs to a host command.
@@ -139,7 +139,7 @@ The public authority reference is `bro/reference/permissions.md`; scenario-first
   it mounts only the runtime volume, publishes declared ports on loopback, pipes stdin and stdout, and removes its container on exit.
 - Harness selection follows `bro/reference/ride.md`, "Harness selection"; it remains unset until a launch needs it.
 - A root takes its installation and host reading after runtime re-exec.
-  Every child and manual commit uses that reading; a resume takes a new one.
+  Every child and manual commit uses that snapshot; a resume takes a new one.
   Hydration uses the admitted descriptor's exact picks, while instance material and minting sources stay live.
 - Both isolations pass `BRO_STORE` and `BRO_INSTALL_KINDS` to `do-ride`, which installs the hooks through one applier into the named session environment directory,
   so a session's git and `gh` reach GitHub as the identity it was scoped with rather than through the operator's own configuration.
@@ -166,7 +166,7 @@ The public authority reference is `bro/reference/permissions.md`; scenario-first
   It has no resume record;
   clean exit removes its records, failure or kill keeps them, and an unboxed member's private credential root is always removed while a boxed member's store dies with the party's container.
   The party ends with its first session, so that session's teardown kills any members still running, whichever spawner runs them.
-- Launch control runs normalization, the use and gift rules, and admission checks before worker code checks existence or starts work.
+- The launcher normalizes options before launch control runs the use and gift rules and admission checks.
   Worker types declare options and runs, not permission checks.
   A manual token retains its prepared request until claim; the operator may retry a commit before the child starts.
   Resume records retain the resolved-recipe record, set values and principal attribution, gift/cap, and operator layers, not other resolved defaults.

@@ -69,6 +69,10 @@ def _empty_base(fixed: Descriptor, reading: object) -> Authority:
   return Authority()
 
 
+def _no_configured_picks(descriptor: Descriptor, source: object) -> Mapping[str, str] | None:
+  return None
+
+
 @dataclass(frozen=True)
 class Declaration:
   options: Mapping[str, Option]
@@ -77,6 +81,7 @@ class Declaration:
   validate: Callable[[Descriptor], None] = _valid
   base: Callable[[Descriptor, object], Authority] = _empty_base
   validate_joint: Callable[[Descriptor], None] = _valid
+  configured_picks: Callable[[Descriptor, object], Mapping[str, str] | None] = _no_configured_picks
 
   def __post_init__(self) -> None:
     object.__setattr__(self, 'options', MappingProxyType(dict(self.options)))
@@ -203,6 +208,12 @@ class Rules:
     self._pair(region, pair)
     return pair
 
+  def partial(self, request: Request, source: object) -> Descriptor:
+    descriptor = Descriptor(request.type, request.values)
+    self._values(descriptor)
+    picks = self._declaration(request.type).configured_picks(descriptor, source)
+    return replace(descriptor, configured=picks)
+
   def normalize(self, request: Request, reading: object) -> Descriptor:
     descriptor = Descriptor(request.type, request.values)
     self._values(descriptor)
@@ -237,7 +248,7 @@ class Rules:
       declaration.validate(result)
     except ValueError as error:
       raise Refusal('validity check', result.type, str(error)) from error
-    return result
+    return replace(result, configured=declaration.configured_picks(result, reading))
 
   def use(
     self,
@@ -292,45 +303,69 @@ class Rules:
 
   def _fixed(self, descriptor: Descriptor) -> Descriptor:
     declaration = self._declaration(descriptor.type)
-    return Descriptor(
-      descriptor.type,
-      {
+    return replace(
+      descriptor,
+      values={
         name: value
         for name, value in descriptor.values.items()
         if not declaration.options[name].overridable
       },
     )
 
+  def base(self, descriptor: Descriptor, source: object) -> Authority:
+    return self._declaration(descriptor.type).base(self._fixed(descriptor), source)
+
   def _mission(
     self,
     request: Request,
     descriptor: Descriptor,
-    reading: object,
+    base: Authority,
     operator_values: frozenset[str] = frozenset(),
   ) -> Mission:
-    declaration = self._declaration(request.type)
-    base = declaration.base(self._fixed(descriptor), reading)
     self.validate_authority(base)
     return Mission(
-      request, descriptor, reading, base, base.join(request.gift).meet(request.cap), operator_values
+      request, descriptor, None, base, base.join(request.gift).meet(request.cap), operator_values
     )
 
   def start(
     self, request: Request, starter: Authority, reading: object, checks: tuple[Admission, ...] = ()
   ) -> Mission:
     descriptor = self.normalize(request, reading)
+    mission = self.check_start(request, descriptor, self.base(descriptor, reading), starter, checks)
+    return replace(mission, reading=reading)
+
+  def check_start(
+    self,
+    request: Request,
+    descriptor: Descriptor,
+    base: Authority,
+    starter: Authority,
+    checks: tuple[Admission, ...] = (),
+  ) -> Mission:
+    self.validate_authority(request.cap)
     self.use(starter, descriptor)
     self.gift(starter, request.gift, descriptor)
     self._admit(descriptor, checks)
-    return self._mission(request, descriptor, reading)
+    return self._mission(request, descriptor, base)
 
   def prepare(self, request: Request, starter: Authority, reading: object) -> Prepared:
-    descriptor = Descriptor(request.type, request.values)
-    self._values(descriptor)
+    return replace(
+      self.check_partial(request, self.partial(request, reading), starter), reading=reading
+    )
+
+  def check_partial(self, request: Request, descriptor: Descriptor, starter: Authority) -> Prepared:
     self.validate_authority(request.cap)
     self.use(starter, descriptor, prepare=True)
     self.gift(starter, request.gift, descriptor, prepare=True)
-    return Prepared(request, reading)
+    return Prepared(request, None)
+
+  def joint_descriptor(self, request: Request, source: object) -> Descriptor:
+    descriptor = self.normalize(request, source)
+    self._admit(
+      descriptor,
+      (Admission('joint validity check', self._declaration(request.type).validate_joint),),
+    )
+    return descriptor
 
   def commit(
     self,
@@ -341,16 +376,43 @@ class Rules:
     checks: tuple[Admission, ...] = (),
   ) -> Mission:
     request = replace(prepared.request, values={**prepared.request.values, **values})
-    descriptor = self.normalize(request, prepared.reading)
-    self._admit(
+    descriptor = self.joint_descriptor(request, prepared.reading)
+    mission = self.check_commit(
+      request,
       descriptor,
-      (Admission('joint validity check', self._declaration(request.type).validate_joint),),
+      self.base(descriptor, prepared.reading),
+      frozenset(values),
+      starter,
+      operator,
+      checks,
     )
-    self.use(starter, descriptor, options=frozenset(descriptor.values) - values.keys())
-    self.use(operator, descriptor, options=frozenset(values), start=False)
+    return replace(mission, reading=prepared.reading)
+
+  def check_commit(
+    self,
+    request: Request,
+    descriptor: Descriptor,
+    base: Authority,
+    operator_values: frozenset[str],
+    starter: Authority,
+    operator: Authority,
+    checks: tuple[Admission, ...] = (),
+  ) -> Mission:
+    self.validate_authority(request.cap)
+    self.use(starter, descriptor, options=frozenset(descriptor.values) - operator_values)
+    self.use(operator, descriptor, options=operator_values, start=False)
     self.gift(starter, request.gift, descriptor)
     self._admit(descriptor, checks)
-    return self._mission(request, descriptor, prepared.reading, frozenset(values))
+    return self._mission(request, descriptor, base, operator_values)
+
+  def override_request(self, mission: Mission, override: Override) -> Request:
+    for name in override.values.keys() | override.clear:
+      if not self._option(mission.descriptor.type, name).overridable:
+        raise Refusal('override check', name, 'option is not overridable')
+    values = {
+      name: value for name, value in mission.request.values.items() if name not in override.clear
+    }
+    return replace(mission.request, values={**values, **override.values})
 
   def override(
     self,
@@ -359,14 +421,19 @@ class Rules:
     operator: Authority,
     checks: tuple[Admission, ...] = (),
   ) -> Mission:
-    for name in override.values.keys() | override.clear:
-      if not self._option(mission.descriptor.type, name).overridable:
-        raise Refusal('override check', name, 'option is not overridable')
-    values = {
-      name: value for name, value in mission.request.values.items() if name not in override.clear
-    }
-    request = replace(mission.request, values={**values, **override.values})
+    request = self.override_request(mission, override)
     descriptor = self.normalize(request, mission.reading)
+    return self.check_override(mission, override, descriptor, operator, checks)
+
+  def check_override(
+    self,
+    mission: Mission,
+    override: Override,
+    descriptor: Descriptor,
+    operator: Authority,
+    checks: tuple[Admission, ...] = (),
+  ) -> Mission:
+    request = self.override_request(mission, override)
     gift = mission.operator_gift if override.gift is None else override.gift
     cap = mission.operator_cap if override.cap is None else override.cap
     self.validate_authority(cap)

@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from bro.artifact import is_ref
-from bro.authority.records import dump_authority, dump_request, dump_values
-from bro.authority.rules import Admission, Mission, Prepared
+from bro.authority.records import dump_authority, dump_request, dump_values, load_authority
+from bro.authority.rules import Admission, Mission, Prepared, Request, Rules
+from bro.authority.syntax import Syntax
 from bro.base import credentials, log
 from bro.base.lulid import lulid
 from bro.broker.brotocol import TALK_RIGHTS, Talk
@@ -30,9 +31,15 @@ from bro.mission_types import (
 from bro.quest import BRO
 from bro.workspace.paths import is_workspace_name
 from ride import pending_launch
-from ride.authority_launch import mission_view, request as authority_request
-from ride.authority_reading import Reading, SummonAllowance
+from ride.authority_launch import (
+  LaunchPreparation,
+  PreparedStart,
+  PreparedSummon,
+  bind_request,
+  mission_view,
+)
 from ride.bro_worker import BroType, Session
+from ride.configuration_snapshot import Installation, SummonAllowance
 from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
 from ride.session_worker import SummonSession
@@ -77,9 +84,13 @@ class LaunchControl:
     session_env: Mapping[str, str],
     worker_container_spawner: Spawner,
     session_spawner: Spawner,
-    reading: Reading,
+    installation: Installation,
+    launcher: LaunchPreparation,
   ):
-    self.reading = reading
+    self._installation = installation
+    self._syntax = Syntax(installation.declarations, installation.credential_kinds)
+    self._rules = Rules(self._installation.declarations)
+    self._launcher = launcher
     self._ride = ride
     self._types = dict(types)
     self._peers = peers
@@ -96,7 +107,9 @@ class LaunchControl:
     self._owners: dict[str, dict[str, Any]] = {}
     from ride.credential_overrides import CredentialOverrides
 
-    self.credential_overrides = CredentialOverrides(peers, journal, reading)
+    self.credential_overrides = CredentialOverrides(
+      peers, journal, self._installation, self._launcher
+    )
 
   def handle(self, context: Dispatcher, peer: Peer, message: Message) -> None:
     requested_type = message.args.get('type')
@@ -104,14 +117,63 @@ class LaunchControl:
     if isinstance(raw_passes, list) and all(isinstance(value, str) for value in raw_passes):
       self._audit_passes[message.request_id] = tuple(raw_passes)
     try:
-      owner = self._peers.resolve(context, peer)
+      parent = self._peers.attributed_mission(context, peer)
     except UnattributablePeer as error:
       self._deny(context, peer, str(error), self._usable_type(requested_type), message.request_id)
       return
     try:
-      if context.draining(owner.mission):
+      if not context.accepting(parent):
         raise LaunchDenied('the owner is shutting down')
-      request, worker_type = self._request(message, owner)
+      worker_type, share, manual = self._launch_fields(message)
+    except (LaunchDenied, ValueError) as error:
+      self._deny(context, peer, str(error), self._usable_type(requested_type), message.request_id)
+      return
+
+    async def prepare() -> PreparedSummon | ValueError:
+      try:
+        return await self._launcher.prepare(
+          worker_type,
+          {key: value for key, value in message.args.items() if key != 'type'},
+          parent,
+          manual=manual,
+        )
+      except (ValueError, LaunchDenied, OSError, UnattributablePeer) as error:
+        return error if isinstance(error, ValueError) else ValueError(str(error))
+
+    context.continue_after(
+      peer,
+      prepare,
+      lambda prepared: self._admit(context, peer, message, parent, worker_type, share, prepared),
+      opening=worker_type.name,
+    )
+
+  def _admit(
+    self,
+    context: Dispatcher,
+    peer: Peer,
+    message: Message,
+    parent: str,
+    worker_type: MissionType,
+    share: tuple[str, ...],
+    prepared: PreparedSummon | ValueError,
+  ) -> None:
+    try:
+      if not context.accepting(parent):
+        raise LaunchDenied('the owner is shutting down')
+      if isinstance(prepared, ValueError):
+        raise prepared
+      if prepared.parent is None or prepared.parent.owner.mission != parent:
+        raise ValueError('starter check: prepared parent context does not match the request')
+      self._owners[message.request_id] = prepared.parent.attribution
+      description = prepared.parent.owner
+      for ref in share:
+        try:
+          worker_type.host.artifacts.resolve(ref, description)
+        except ArtifactDenied as error:
+          raise LaunchDenied(f'cannot share artifact(s) the owner cannot reach: {ref}') from error
+      current = self._peers.for_mission(parent).record
+      owner = replace(description, mission_record=current if isinstance(current, Mission) else None)
+      request = self._check_summon(message, owner, worker_type, share, prepared)
       talk = worker_type.talk(request)
       if isinstance(request.record, Prepared):
         self._prepared[request.id] = request.record
@@ -121,14 +183,14 @@ class LaunchControl:
         record=request.record,
         expected=request.manual,
         allowance=(
-          self.reading.child_allowance(self._allowance(owner.mission), request.record.descriptor)
-          if isinstance(request.record, Mission)
+          self._allowance(owner.mission).child(prepared.options.allowance_cap)
+          if isinstance(prepared.options, PreparedStart)
           else None
         ),
       )
       self._peers.add(request.id, facts)
       if request.type == BRO and isinstance(worker_type, BroType):
-        run = worker_type.prepare_session(request)
+        run = self._launcher.lower_session(worker_type, request, prepared)
       else:
         run = worker_type.launch(request)
         if not isinstance(run, (Job, Container)):
@@ -149,14 +211,13 @@ class LaunchControl:
         )
       if run.extension is not None:
         _json_object(run.extension.view(), 'a worker extension view')
-    except (LaunchDenied, ValueError) as error:
-      self._deny(context, peer, str(error), self._usable_type(requested_type), message.request_id)
+    except (LaunchDenied, ValueError, UnattributablePeer) as error:
+      self._deny(context, peer, str(error), worker_type.name, message.request_id)
       return
 
     facts.extension = run.extension
     facts.expected = isinstance(run, Expect)
     self._audit_passes[request.id] = request.passes
-    self._owners[request.id] = self._peers.attribution_for_mission(context.journal, owner.mission)
     try:
       self._start(context, peer, request, run, talk)
     except MissionIndexUnavailable as error:
@@ -214,7 +275,7 @@ class LaunchControl:
       ready=lambda provisioned: self._ready(request, run, talk, provisioned),
     )
 
-  def _request(self, message: Message, owner: PeerDescription) -> tuple[LaunchRequest, MissionType]:
+  def _launch_fields(self, message: Message) -> tuple[MissionType, tuple[str, ...], bool]:
     args = message.args
     unknown_type = args.get('type')
     if not isinstance(unknown_type, str):
@@ -230,12 +291,6 @@ class LaunchControl:
     share_value = args.get('share', [])
     if not isinstance(share_value, list) or not all(is_ref(value) for value in share_value):
       raise LaunchDenied("launch 'share' must be a list of artifact refs")
-    for ref in share_value:
-      try:
-        worker_type.host.artifacts.resolve(ref, owner)
-      except ArtifactDenied as error:
-        raise LaunchDenied(f'cannot share artifact(s) the owner cannot reach: {ref}') from error
-
     talk_value = args.get('talk', [])
     if (
       not isinstance(talk_value, list)
@@ -258,28 +313,37 @@ class LaunchControl:
           f'a manual launch cannot name {", ".join(sorted(refused))}; drop the field(s)'
         )
 
+    return worker_type, tuple(share_value), manual_value
+
+  def _check_summon(
+    self,
+    message: Message,
+    owner: PeerDescription,
+    worker_type: MissionType,
+    share: tuple[str, ...],
+    prepared: PreparedSummon,
+  ) -> LaunchRequest:
     if owner.mission_record is None:
       raise LaunchDenied('starter check: requesting mission has no authority record')
-    try:
-      requested, content = authority_request(
-        type(worker_type),
-        {key: value for key, value in args.items() if key != 'type'},
-        self.reading,
-        owner.mission_record.authority,
+    starter = owner.mission_record.authority
+    name = worker_type.name
+    requested = bind_request(Request(name, prepared.values), prepared.layer, self._syntax, starter)
+    options = prepared.options
+    manual = not isinstance(options, PreparedStart)
+    if isinstance(options, PreparedStart):
+      record = self._rules.check_start(
+        requested,
+        options.descriptor,
+        load_authority(options.base, self._syntax),
+        starter,
+        (Admission('summon allowance', self._allowance(owner.mission).check),),
       )
-      if manual_value:
-        record = self.reading.rules.prepare(requested, owner.mission_record.authority, self.reading)
-        values = requested.values
-      else:
-        record = self.reading.rules.start(
-          requested,
-          owner.mission_record.authority,
-          self.reading,
-          (Admission('summon allowance', self._allowance(owner.mission).check),),
-        )
-        values = record.descriptor.values
-    except ValueError as error:
-      raise LaunchDenied(str(error)) from error
+      if options.existence_fault is not None:
+        raise LaunchDenied(options.existence_fault)
+      values = record.descriptor.values
+    else:
+      record = self._rules.check_partial(requested, options, starter)
+      values = requested.values
     timeout_value = values.get('timeout', 'none')
     passes = (
       tuple(
@@ -291,20 +355,17 @@ class LaunchControl:
       if name != 'bro'
       else ()
     )
-    return (
-      LaunchRequest(
-        id=message.request_id,
-        type=name,
-        args=dict(content),
-        owner=owner,
-        requested_talk=cast(Talk, values.get('talk', frozenset())),
-        timeout=None if timeout_value == 'none' else cast(int, timeout_value),
-        passes=passes,
-        share=tuple(share_value),
-        manual=manual_value,
-        record=record,
-      ),
-      worker_type,
+    return LaunchRequest(
+      id=message.request_id,
+      type=name,
+      args=dict(prepared.content),
+      owner=owner,
+      requested_talk=cast(Talk, values.get('talk', frozenset())),
+      timeout=None if timeout_value == 'none' else cast(int, timeout_value),
+      passes=passes,
+      share=share,
+      manual=manual,
+      record=record,
     )
 
   def _allowance(self, mission: str) -> SummonAllowance:
@@ -318,98 +379,93 @@ class LaunchControl:
       owner = self._peers.resolve(context, peer)
       if message.args or owner.mission_record is None:
         raise ValueError('authority check: mission record required without arguments')
-      context.reply(peer, {'outcome': 'ok', 'value': mission_view(owner.mission_record)})
+      context.reply(
+        peer, {'outcome': 'ok', 'value': mission_view(owner.mission_record, self._installation)}
+      )
     except (ValueError, UnattributablePeer) as error:
       context.reply(peer, {'outcome': 'denied', 'error': str(error)})
 
   def override(self, context: Dispatcher, peer: Peer, message: Message) -> None:
     self.credential_overrides.handle(context, peer, message)
 
-  def commit(self, context: Dispatcher, peer: Peer, message: Message) -> None:
-    from ride.authority_launch import credentials_for
-    from ride.authority_scope import checked_recipe
+  def _pending_commit(self, context: Dispatcher, token: str) -> tuple[str, Prepared]:
+    facts = self._peers.for_mission(token)
+    prepared = self._prepared.get(token, facts.record)
+    if not isinstance(prepared, Prepared):
+      raise ValueError('commit check: token has no prepared request')
+    journal_record = context.journal.records[token]
+    if context.draining(token):
+      raise ValueError('commit check: the starter is shutting down')
+    if journal_record.state != 'accepted' or pending_launch.claimed_workspace(token) is not None:
+      raise ValueError('commit check: token is not pending')
+    if journal_record.parent is None:
+      raise ValueError('commit check: starter mission missing')
+    return journal_record.parent, prepared
 
+  def commit(self, context: Dispatcher, peer: Peer, message: Message) -> None:
     try:
       if set(message.args) != {'token', 'fields'}:
         raise ValueError('commit check: token and fields required')
       token = message.args['token']
-      facts = self._peers.for_mission(token)
-      prepared = self._prepared.get(token, facts.record)
-      if not isinstance(prepared, Prepared):
-        raise ValueError('commit check: token has no prepared request')
-      journal_record = context.journal.records[token]
-      if context.draining(token):
-        raise ValueError('commit check: the starter is shutting down')
-      if journal_record.state != 'accepted' or pending_launch.claimed_workspace(token) is not None:
-        raise ValueError('commit check: token is not pending')
-      if journal_record.parent is None:
-        raise ValueError('commit check: starter mission missing')
-      starter = self._peers.for_mission(journal_record.parent).record
+      if not isinstance(token, str) or not isinstance(message.args['fields'], Mapping):
+        raise ValueError('commit check: expected a token and a fields object')
+      _, prepared = self._pending_commit(context, token)
+      worker = type(self._types[prepared.request.type])
+    except (ValueError, KeyError, UnattributablePeer) as error:
+      context.reply(peer, {'outcome': 'denied', 'error': str(error)})
+      return
+
+    async def prepare() -> tuple[Request, frozenset[str], PreparedStart] | ValueError:
+      try:
+        return await self._launcher.commit(worker, prepared.request.values, message.args['fields'])
+      except (ValueError, LaunchDenied, OSError) as error:
+        return error if isinstance(error, ValueError) else ValueError(str(error))
+
+    context.continue_after(peer, prepare, lambda result: self._commit(context, peer, token, result))
+
+  def _commit(
+    self,
+    context: Dispatcher,
+    peer: Peer,
+    token: str,
+    result: tuple[Request, frozenset[str], PreparedStart] | ValueError,
+  ) -> None:
+    try:
+      parent, prepared = self._pending_commit(context, token)
+      if not context.accepting(parent) or not context.accepting(token):
+        raise ValueError('commit check: token or starter is ending')
+      starter = self._peers.for_mission(parent).record
       if not isinstance(starter, Mission):
         raise ValueError('commit check: starter record missing')
-      if not isinstance(message.args['fields'], Mapping):
-        raise ValueError('commit check: fields: expected an object')
-      fields = dict(message.args['fields'])
-      fields['target'] = prepared.request.values['target']
-      fields['harness'] = self.reading.resolve_harness(
-        fields.get('harness'), target=cast(str, prepared.request.values['target'])
-      )
-      mapped, _ = authority_request(
-        type(self._types[prepared.request.type]),
-        fields,
-        self.reading,
-        self.reading.operator(),
-        forward=False,
-      )
-      if mapped.gift.permissions() or mapped.cap.permissions():
-        raise ValueError('commit check: authority entries belong to the prepared request')
-
-      from ride.authority_launch import credential_values
-
-      combined = credential_values(prepared.request.values, mapped.values)
-      for name in ('add', 'drop'):
-        if name in fields:
-          combined[name] = mapped.values[name]
-      removed = prepared.request.values.keys() - combined.keys()
-      original = replace(
-        prepared.request,
-        values={
-          name: value for name, value in prepared.request.values.items() if name not in removed
-        },
-      )
-      operator_values = dict(mapped.values)
-      for name in ('add', 'drop'):
-        if name in combined and (
-          name in mapped.values or combined[name] != prepared.request.values.get(name)
-        ):
-          operator_values[name] = combined[name]
-      prepared = replace(prepared, request=original)
-      mission = self.reading.rules.commit(
-        prepared,
+      if isinstance(result, ValueError):
+        raise result
+      requested, operator_values, options = result
+      requested = replace(prepared.request, values=requested.values)
+      mission = self._rules.check_commit(
+        requested,
+        options.descriptor,
+        load_authority(options.base, self._syntax),
         operator_values,
         starter.authority,
-        self.reading.operator(),
-        (Admission('summon allowance', self._allowance(journal_record.parent).check),),
+        load_authority(options.operator, self._syntax),
+        (Admission('summon allowance', self._allowance(parent).check),),
       )
       if mission.descriptor.values['timeout'] != 'none':
         raise ValueError(
           'execution check: bro.timeout: finite manual deadlines require a supervised start'
         )
-      resolved = checked_recipe(
-        mission.descriptor,
-        self.reading,
-        None if fields.get('llm') is None else (fields['llm'], '--llm'),
-      )
-      scoped = credentials_for(mission)
+      if options.existence_fault is not None:
+        raise ValueError(options.existence_fault)
+      if options.recipe is None:
+        raise ValueError('commit check: bro recipe missing')
+      scoped = self._launcher.credentials(mission)
       value = {
-        **mission_view(mission),
+        **mission_view(mission, self._installation),
         'request': dump_request(mission.request, mission.descriptor),
         'required': sorted(scoped.required),
         'optional': sorted(scoped.optional),
-        'resolved_recipe': resolved.dump(),
-        'attachable': self.reading.installation.bro(
-          cast(str, mission.descriptor.values['target'])
-        ).attachable,
+        'resolved_recipe': options.recipe.dump(),
+        'attachable': options.attachable,
       }
       previous = self._commits.get(token)
       value['commit'] = (
@@ -419,10 +475,9 @@ class LaunchControl:
         else lulid()
       )
       self._commits[token] = value
+      facts = self._peers.for_mission(token)
       facts.record = mission
-      facts.allowance = self.reading.child_allowance(
-        self._allowance(journal_record.parent), mission.descriptor
-      )
+      facts.allowance = self._allowance(parent).child(options.allowance_cap)
       context.reply(peer, {'outcome': 'ok', 'value': value})
     except (ValueError, KeyError, UnattributablePeer, credentials.SecretNotFound) as error:
       context.reply(peer, {'outcome': 'denied', 'error': str(error)})
@@ -486,7 +541,13 @@ class LaunchControl:
     if record.parent is not None:
       owner = self._owners.get(event.mission)
       if owner is None:
-        owner = self._peers.attribution_for_mission(self._journal, record.parent)
+        parent = self._peers.for_mission(record.parent)
+        owner = {'workspace': parent.workspace, 'type': parent.type}
+        if parent.extension is not None:
+          owner['extension'] = dict(parent.extension.view())
+        parent_record = self._journal.records.get(record.parent)
+        if parent_record is not None and parent_record.trail_id is not None:
+          owner['trail_id'] = parent_record.trail_id
       entry['owner'] = owner
     entry['type'] = record.type
     entry['pass'] = list(self._audit_passes.get(event.mission, ()))

@@ -97,7 +97,8 @@ A subpackage with a map of its own is pointed at, not described here.
 - `mission_types.py` — the core contract for a mission type, its launch request, run shapes and their type-owned `Extension`, peer descriptions, host ports, registry, and the shared wire-path mapping and containment helper.
   `WorkerContainer` is the validated, host-neutral container declaration:
   packaged build-context bytes over the runtime image, a command and environment, and container ports mapped to requested-or-available loopback host ports.
-  `authority_declaration` and `option_values` declare governed options and map wire fields to option values and ungoverned content.
+  `authority_declaration` and `option_values` declare governed options and map wire fields to option values and ungoverned content;
+  `prepare_content` translates content from the peer namespace before admission.
   Installed types register through `bro.mission_types`, with ride contributing `bro`, bench contributing `benchmark`, and webview contributing `webview`.
 - `run_lifecycle.py` — `RunLifecycle`, the worker-process emitter over `bro.broker.client.Client`:
   it undertakes the broker mission named in `BROKER_MISSION`, carries the session's set-once `trail` mark and sends the closing result,

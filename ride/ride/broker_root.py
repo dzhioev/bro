@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import socket
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 from types import MappingProxyType
@@ -22,8 +22,9 @@ from bro.mission_types import MissionType, installed_types
 from bro.quest import BRO, LAUNCH
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, launch_dir
 from ride.artifacts import ArtifactControl, ArtifactStore, JobArtifacts
-from ride.authority_reading import Reading
+from ride.authority_launch import LaunchPreparation
 from ride.bro_worker import BroFacts, Placement
+from ride.configuration_snapshot import ConfigurationSnapshot, SummonAllowance
 from ride.launch_control import LaunchControl
 from ride.operator import (
   ARTIFACT_FETCH,
@@ -57,7 +58,6 @@ class RideHost:
   journal: Any
   session_env: dict[str, str]
   runtime_bundle: RuntimeBundle
-  reading: Reading
 
 
 def broker_bind_hosts() -> list[str]:
@@ -84,9 +84,10 @@ def run_root_via_broker(
   container_runtime: ContainerRuntimeResolver,
   runtime_bundle: RuntimeBundle,
   types: Mapping[str, type[MissionType]] | None = None,
+  root_allowance: SummonAllowance,
 ) -> int:
   """Run a root peer and serve launch through the installed worker types."""
-  reading = cast(Reading, mission.reading)
+  reading = cast(ConfigurationSnapshot, mission.reading)
   party_members = PartyMembers()
 
   def register_applier(mission_id, applier):
@@ -108,8 +109,8 @@ def run_root_via_broker(
       type=BRO,
       workspace=workspace.name,
       tree=workspace.tree,
-      record=mission,
-      allowance=reading.root_allowance(bro),
+      record=replace(mission, reading=None),
+      allowance=root_allowance,
       artifact_view=(
         PurePosixPath(CONTAINER_ARTIFACTS_ROOT) if isinstance(launch, DockerLaunchSpec) else None
       ),
@@ -151,7 +152,6 @@ def run_root_via_broker(
     peers=facts,
     artifacts=artifact_control,
     journal=facade.journal,
-    reading=reading,
     session_env=dict(session_env),
     runtime_bundle=runtime_bundle,
   )
@@ -170,7 +170,8 @@ def run_root_via_broker(
     session_env=session_env,
     worker_container_spawner=worker_container_spawner,
     session_spawner=session_spawner,
-    reading=reading,
+    installation=reading.installation,
+    launcher=LaunchPreparation(reading, facts.launch_parent),
   )
   facade.on(PING, ping_handler)
   facade.on(LAUNCH, control.handle)

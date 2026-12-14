@@ -57,7 +57,6 @@ run those with `--help` for flags.
   `ConfigLayer` is the shared schema for home settings, defaults, homes and bro entries, and `Section` is `defaults` or a home entry with the bro entries it holds.
   `parse` reads `defaults` with the shared entries of the bros it names, and the installation's own home, leaving other homes unread.
   `tool_selection(command)` merges `user` and the canonical `user.tools` command entry for ambient credentials.
-  Session stack composition and binding live in `ride/authority_reading.py`.
   The schema is `bro/setup/AGENTS.md`, "Host config".
 - `git_url.py` — git remote URL grammar:
   `is_git_url`, `is_network_git_url`, `normalize_git_url` (the canonical spelling two spellings of one remote compare on), `sanitize_git_url` (the credential-free recorded spelling), and `git_url_path`,

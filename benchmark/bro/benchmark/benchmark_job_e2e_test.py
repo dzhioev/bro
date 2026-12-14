@@ -40,9 +40,9 @@ from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
 from bro.mission_types import ArtifactResolver, PeerDescription
 from bro.quest import LAUNCH
-from ride.authority_launch import request as authority_request
-from ride.authority_reading import Reading
+from ride.authority_launch import LaunchPreparation, request as authority_request
 from ride.bro_worker import BroType
+from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.launch_control import LaunchControl
 from ride.peer_facts import PeerFacts, WorkerFacts
 
@@ -189,7 +189,7 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
   runs = _RunDirectories(tmp_path / 'runs')
   spawner = _SessionSpawner()
   broker = Broker(TcpServerTransport([LOCAL_HOST]), job_output=runs)
-  reading = Reading.take()
+  reading = ConfigurationSnapshot.take()
   operator = reading.operator()
   requested, _ = authority_request(
     BroType,
@@ -222,7 +222,8 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path):
     session_env={},
     worker_container_spawner=cast(Spawner, object()),
     session_spawner=spawner,
-    reading=reading,
+    installation=reading.installation,
+    launcher=LaunchPreparation(reading, facts.launch_parent),
   )
   broker.on(FETCH, runs.fetch)
   broker.on(LAUNCH, control.handle)

@@ -53,7 +53,7 @@ from bro.workspace.paths import (
   CONTAINER_TRAILS_ROOT,
   TRAILS_ROOT_ENV,
 )
-from ride.authority_test_helper import mission
+from ride.authority_test_helper import mission, root_authority
 from ride.do_ride import SessionRun, encode_resolved_recipe
 from ride.repo_attachment import repository_attachment
 from ride.runtime_bundle import RuntimeBundle
@@ -126,7 +126,7 @@ def _container_runtime() -> ContainerRuntimeResolver:
 def _scope(**overrides) -> ScopedLaunch:
   values = {
     'scoped': ScopedSecrets({'openai'}, {'trails'}),
-    'mission': mission(target='dev', values={'harness': 'bro', 'timeout': None}),
+    **root_authority(mission(target='dev', values={'harness': 'bro', 'timeout': None})),
     'store': {'creds.json': b'{}'},
   }
   values.update(overrides)

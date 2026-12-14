@@ -259,6 +259,31 @@ class Journal:
     self._retain()
     return record
 
+  def end_opening(
+    self,
+    message: Message,
+    parent: str,
+    owner: Peer,
+    type: str,
+    result: dict[str, Any],
+  ) -> None:
+    mission_id = message.request_id
+    if self.knows(mission_id):
+      raise ValueError(f'mission id {mission_id!r} already exists')
+    record = Record(
+      mission_id=mission_id,
+      kind=message.kind,
+      type=type,
+      parent=parent,
+      owner=owner,
+      args=bounded_args(message.args),
+      talk=EMPTY_TALK,
+    )
+    self.records[mission_id] = record
+    self.lineage[mission_id] = Lineage(parent, message.kind)
+    self.end(record, result)
+    self.settle(record)
+
   def bind(self, record: Record, worker: Peer) -> None:
     self._require_current(record)
     if record.worker is not None:

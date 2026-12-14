@@ -299,6 +299,14 @@ class MissionType(ABC):
       raise ValueError(f'unknown {cls.name} fields: {sorted(fields)}')
     return OptionValues({})
 
+  def prepare_content(
+    self,
+    content: Mapping[str, Any],
+    owner: PeerDescription,
+  ) -> Mapping[str, Any]:
+    """Translate content from the owner's namespace to the host's."""
+    return content
+
   def __init__(self, host: Host):
     self.host = host
 
