@@ -53,7 +53,8 @@ The module imports only the standard library, so launch paths may import it befo
 - `transports/tcp.py` serves every host-minted channel on one listener.
   The secret attach token authenticates and attributes a channel;
   a new accepted attach supersedes its predecessor.
-- `spawn.py` defines the `Spawner` / `ChildHandle` launch port, the shared worker stop sequence, and the bounded output-tail buffer.
+- `execution.py` defines the worker lifecycle port and the in-process adapter over a child handle.
+- `spawn.py` defines the low-level `Spawner` / `ChildHandle` interfaces, the shared worker stop sequence, and the bounded output-tail buffer.
   Every spawner publishes `BROKER_MISSION` and `BROKER_TALK` beside the channel.
 - `job.py` launches mute host jobs in their own process group and owns the run-directory layout.
 - `runtime.py` owns shape-free transport serving, channel demultiplexing, send, and provision/close.
@@ -72,11 +73,11 @@ The module imports only the standard library, so launch paths may import it befo
   A worker's `drain {prepare: true}` bars new starts in its subtree so it can list its children before stopping them.
   Its `drain {}` stops and reaps the subtree deepest-first, detaches expected workers, and replies once none remain.
   Its scoped request channels carry no worker binding, and its run lifetime can provision caller-owned resources before the root starts.
-  Its handler vocabulary is `reply`, `deny`, `spawn`, `job`, and `expect`.
+  Its handler vocabulary is `reply`, `deny`, `start_worker`, `start_job`, and `expect`.
   `continue_after` suspends a request before a handler primitive runs,
   with a cancellable opening for worker-backed requests.
-  `spawn`, `job`, and `expect` require the worker type they record;
-  `spawn` also takes the spawner for its launch, while `spawn` and `job` require the caller-owned timeout (`None` is unbounded);
+  `start_worker`, `start_job`, and `expect` require the worker type they record;
+  `start_worker` and `start_job` take a worker execution and the caller-owned timeout (`None` is unbounded);
   `deny` accepts an optional type for requests that named one.
 - `client.py` is the synchronous peer handle for requests, lifecycle answers, chat messages, listeners, and request- and reply-correlated waits.
   It reads the launched peer's mission and talk from `BROKER_MISSION` and `BROKER_TALK`, refusing a disallowed worker move before sending.

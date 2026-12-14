@@ -46,10 +46,12 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
   admitted descriptors, placement, the manual expectation, and lifecycle projection.
   Started parties go through the common isolation-parameterized launcher and carry a resume spec;
   joined members run in the summoner’s existing tree with member-scoped records and no resume.
-- `ride/session_worker.py` — starts roots and summons as session workers.
+- `ride/launcher.py` — the in-process worker launcher and its machine-local parent context.
+- `ride/launch_reports.py` — the worker location and parent context the launcher supplies.
+- `ride/session_worker.py` — lowers and starts session workers.
 - `ride/launch_control.py` — starter attribution, common admission over prepared inputs, mission records, authority reads, operator commits, run lowering, and launch audit.
 - `ride/worker_container.py` — container execution for core `WorkerContainer` declarations:
-  off-loop broker lowering with coordinated image builds and pruning, detached throwaway workspaces, passed-instance store hydration, artifact views, and requested-or-available loopback port allocation and facts;
+  off-loop lowering with coordinated image builds and pruning, detached throwaway workspaces, passed-instance store hydration, artifact views, and requested-or-available loopback port allocation and facts;
   plus a no-workspace foreground run whose piped exchange belongs to a host command.
 - `ride/overrides.py` — ordered operator changes, checked candidates, and atomic authority-only operation records.
 - `ride/credential_overrides.py` — pending credential operations, receipt settlement, and the manual applier's operator-channel protocol.
@@ -57,7 +59,7 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/manual_credentials.py` — the manual launcher's retained applier connection.
 - `ride/operator.py` — root-lifetime operator channels, private control records and their cleanup, guarded operator request registration, and the mission-listing, joint-start commit/claim, and artifact share/fetch/list clients.
 - `ride/peer_facts.py` — the mission-keyed generic worker facts and peer directory for one broker root:
-  peer resolution through the journal worker binding, workspace/records/type attribution, type-owned extensions, ancestry, the operator's mission rows, and per-session current-trail attribution shared by launch, artifacts, and audit.
+  peer resolution through the journal worker binding, reported worker locations, type-owned extensions, ancestry, and the operator's mission rows.
 - `ride/artifacts.py` — the ride's artifact store, the `artifact.mint`, `artifact.fetch`, `artifact.locate`, `artifact.list`, owner-authorized `artifact.share`, and `bro.export`-gated `artifact.export` kinds,
   the operator's `operator.artifact.share`, `operator.artifact.fetch`, and `operator.artifact.list`, and the broker's `JobOutput`:
   no-follow descriptor ingest of trees and mint entries into content-addressed objects, per-reader reach, sharing rules and uniform denials, the byte cap, and the JSONL audit;

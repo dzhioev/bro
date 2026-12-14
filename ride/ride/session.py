@@ -7,6 +7,7 @@ import sys
 import tempfile
 from collections.abc import Collection, Generator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Optional, cast
 
@@ -98,7 +99,7 @@ from ride.workspace.model import (
   Workspace,
   WorkspaceChanged,
 )
-from ride.workspace.store import ScopedSecrets, materialize_scoped_store
+from ride.workspace.store import ScopedSecrets, log_scoped_secrets, materialize_scoped_store
 
 _SESSION_INPUT_FIELDS = frozenset(
   {
@@ -299,6 +300,12 @@ class ScopedLaunch:
   hydrated_kinds: frozenset[str] = frozenset()
   mission: Mission | None = None
   root_allowance: SummonAllowance | None = None
+
+
+@dataclass(frozen=True)
+class RootScope:
+  mission: Mission
+  root_allowance: SummonAllowance
 
 
 def record_resume_spec(workspace: Workspace, spec: SessionSpec) -> None:
@@ -616,7 +623,7 @@ def _launch_session(
   spec: SessionSpec,
   workspace: Workspace,
   base_ref: Optional[str],
-  launch_scope: ScopedLaunch,
+  launch_scope: RootScope | ScopedLaunch,
   *,
   runtime_bundle: RuntimeBundle,
   container_runtime: ContainerRuntimeResolver,
@@ -630,37 +637,55 @@ def _launch_session(
       spec.name,
     )
     return 1
-  if not spec.continues_record:
-    trail_pointer.clear(trail_pointer.session_pointer(workspace.path))
-  elif not harness.session_exists(workspace):
+  if spec.continues_record and not harness.session_exists(workspace):
     log.error('%s', harness.missing_session_error(workspace))
     return 1
   summoned_env: Mapping[str, str] = {}
   if summoned is not None:
     host = CONTAINER_BROKER_HOST if workspace.isolation is Isolation.BOXED else None
     summoned_env = _summoned_env(summoned, spec, summoned.address(host))
-  with _session_secret_directories(workspace) as (credential_directory, install_directory):
-    try:
-      launch = started_party_launch(
-        spec,
-        workspace,
-        base_ref,
-        launch_scope,
-        runtime_bundle=runtime_bundle,
-        container_runtime=container_runtime,
-        env=summoned_env,
-        credential_directory=credential_directory,
-        install_directory=install_directory,
-      )
-    except (RuntimeError, ValueError) as error:
-      log.error('%s', error)
-      return 1
-    if summoned is not None:
-      if commit_id is None:
-        raise ValueError('claim check: a manual launch has no commit id')
-      from ride.operator import claim_launch
 
+  @contextlib.contextmanager
+  def prepare() -> Generator[Launch | ProcessLaunch]:
+    with contextlib.ExitStack() as resources:
       try:
+        scope = launch_scope
+        if isinstance(scope, RootScope):
+          scoped = credentials_for(scope.mission, recording=not spec.no_trails)
+          files, kinds = hydrate(scoped)
+          _preflight_auth(spec, scoped)
+          scope = ScopedLaunch(scoped, files, kinds, scope.mission, scope.root_allowance)
+        if summoned is None:
+          log_scoped_secrets(workspace.name, scope.scoped.required, scope.scoped.optional)
+        credential_directory, install_directory = resources.enter_context(
+          _session_secret_directories(workspace)
+        )
+        launch = started_party_launch(
+          spec,
+          workspace,
+          base_ref,
+          scope,
+          runtime_bundle=runtime_bundle,
+          container_runtime=container_runtime,
+          env=summoned_env,
+          credential_directory=credential_directory,
+          install_directory=install_directory,
+        )
+        if isinstance(launch_scope, RootScope) and spec.from_trail is None:
+          record_resume_spec(workspace, spec)
+        if not spec.continues_record:
+          trail_pointer.clear(trail_pointer.session_pointer(workspace.path))
+      except (LaunchScopeError, credentials.SecretNotFound, ValueError, RuntimeError) as error:
+        raise PartyPreparationFailed(str(error)) from error
+      yield launch
+
+  if summoned is not None:
+    if not isinstance(launch_scope, ScopedLaunch) or commit_id is None:
+      raise ValueError('claim check: a manual launch needs a committed scope')
+    from ride.operator import claim_launch
+
+    try:
+      with prepare() as launch:
         return run_manual_started_party(
           launch,
           workspace,
@@ -669,21 +694,48 @@ def _launch_session(
           applier_root=summoned.root,
           applier_mission=summoned.token,
         )
-      except (pending_launch.UnknownToken, ValueError, RuntimeError) as error:
-        log.error('%s', error)
-        return 1
-    if launch_scope.mission is None or launch_scope.root_allowance is None:
-      raise ValueError('launch scope has no prepared root authority')
+    except (pending_launch.UnknownToken, ValueError, RuntimeError) as error:
+      log.error('%s', error)
+      return 1
+
+  if launch_scope.mission is None or launch_scope.root_allowance is None:
+    raise ValueError('launch scope has no prepared root authority')
+  try:
     return run_started_party(
-      launch,
+      prepare,
       workspace,
       mission=launch_scope.mission,
       root_allowance=launch_scope.root_allowance,
       session_env=spec.env,
-      credential_scope=launch_scope.scoped,
       container_runtime=container_runtime,
       runtime_bundle=runtime_bundle,
+      continuable=partial(_can_continue, spec, workspace),
     )
+  except PartyPreparationFailed as error:
+    log.error('%s', error)
+    return 1
+
+
+class PartyPreparationFailed(ValueError):
+  pass
+
+
+def _preflight_auth(spec: SessionSpec, scoped: ScopedSecrets) -> None:
+  with launch_scope_errors():
+    error = get_harness(spec.resolved_harness).preflight_auth(spec, scoped)
+  if error is not None:
+    raise ValueError(error)
+
+
+def _can_continue(spec: SessionSpec, workspace: Workspace, code: int) -> bool:
+  if spec.solo or (spec.drop and code == 0):
+    return False
+  try:
+    recorded = load_resume_spec(workspace)
+    return recorded is not None and get_harness(spec.resolved_harness).session_exists(workspace)
+  except (OSError, ValueError) as error:
+    log.warning('cannot continue session in %s: %s', workspace.name, error)
+    return False
 
 
 def _finish_session(spec: SessionSpec, workspace: Workspace, code: int) -> int:
@@ -729,7 +781,7 @@ class PreparedSession:
   spec: SessionSpec
   workspace: Workspace
   base_ref: str | None
-  scope: ScopedLaunch
+  scope: RootScope | ScopedLaunch
   container_runtime: ContainerRuntimeResolver
   commit_id: str | None = None
   summoned: PendingBro | None = None
@@ -775,15 +827,15 @@ def _recorded_session(
   summoned: PendingBro | None,
   session_lock: contextlib.ExitStack,
 ) -> PreparedSession | int:
-  """Prepare the launch and record its session spec with the workspace's session
-  lock held on `session_lock`; a trail resume restores its history first."""
+  """Hold the workspace lock through launch and restore any trail history."""
   result = _prepare_session(spec, runtime_bundle, summoned, session_lock)
   if isinstance(result, int):
     return result
   prepared, history = result
   if history is None:
     session_lock.enter_context(prepared.workspace.hold_session_lock())
-    record_resume_spec(prepared.workspace, prepared.spec)
+    if isinstance(prepared.scope, ScopedLaunch):
+      record_resume_spec(prepared.workspace, prepared.spec)
   elif not _restore_history(prepared, history):
     return 1
   return prepared
@@ -930,8 +982,8 @@ def _prepare_session(
         if not prepared.attachable:
           raise ValueError(f'{spec.bro} is not attachable; drop --repo')
         attachment = AttachmentRequest('repo', {'repo': spec.repo, 'into': spec.into})
-      scoped = credentials_for(mission, recording=not spec.no_trails)
       if trail is not None:
+        scoped = credentials_for(mission, recording=not spec.no_trails, check_presence=False)
         history = trail.checked_history(
           get_harness(spec.resolved_harness),
           resolved.recipe,
@@ -940,7 +992,9 @@ def _prepare_session(
           isolation=spec.isolation,
         )
         trail_resume.check_new_workspace(spec.name)
-      files, kinds = hydrate(scoped)
+      if root_allowance is None:
+        raise ValueError('launch scope has no prepared root allowance')
+      launch_scope = RootScope(mission, root_allowance)
       spec = replace(
         spec,
         mission=mission,
@@ -968,7 +1022,7 @@ def _prepare_session(
       }
       scoped = ScopedSecrets(set(committed['required']), set(committed['optional']), selection)
       files, kinds = hydrate(scoped)
-      mission = None
+      launch_scope = ScopedLaunch(scoped, files, kinds)
       spec = replace(
         spec,
         bro=cast(str, values['target']),
@@ -988,11 +1042,7 @@ def _prepare_session(
         Path(summoned.owner_tree),
         summoned.into,
       )
-    harness = get_harness(spec.resolved_harness)
-    with launch_scope_errors():
-      auth_error = harness.preflight_auth(spec, scoped)
-    if auth_error is not None:
-      raise ValueError(auth_error)
+      _preflight_auth(spec, scoped)
   except (LaunchScopeError, ValueError, credentials.SecretNotFound, RuntimeError) as error:
     log.error('%s', error)
     return 1
@@ -1018,15 +1068,10 @@ def _prepare_session(
   except (AttachmentMismatch, IsolationMismatch, RuntimeError, ValueError) as error:
     log.error('%s', error)
     return 1
-  launch = ScopedLaunch(
-    scoped=scoped,
-    store=files,
-    hydrated_kinds=kinds,
-    mission=mission,
-    root_allowance=root_allowance,
-  )
   return (
-    PreparedSession(spec, workspace, base_ref, launch, container_runtime, commit_id, summoned),
+    PreparedSession(
+      spec, workspace, base_ref, launch_scope, container_runtime, commit_id, summoned
+    ),
     history,
   )
 

@@ -14,15 +14,15 @@ from bro.authority.syntax import Layer, Syntax, parse_layer
 from bro.authority.values import Value
 from bro.base import credentials
 from bro.llm.resolved import ResolvedRecipe
-from bro.mission_types import Expect, LaunchRequest, MissionType, OptionValues
+from bro.mission_types import Expect, LaunchRequest, MissionType, OptionValues, Run
 from ride.authority_scope import checked_recipe, existence
 from ride.configuration_snapshot import ConfigurationSnapshot, Installation, SummonAllowance
 from ride.workspace.store import ScopedSecrets
 
 if TYPE_CHECKING:
   from ride.bro_worker import BroType, Session
+  from ride.launch_reports import ParentContext
   from ride.overrides import PreparedOverride
-  from ride.peer_facts import ParentContext
 
 
 def map_request(
@@ -235,18 +235,23 @@ class LaunchPreparation:
   def credentials(self, mission: Mission) -> ScopedSecrets:
     return credentials_for(replace(mission, reading=self._snapshot))
 
+  def declare_run(self, worker: MissionType, request: LaunchRequest) -> Run:
+    return worker.launch(request)
+
   def lower_session(
     self,
     worker: BroType,
     request: LaunchRequest,
     prepared: PreparedSummon,
   ) -> Session | Expect:
-    if isinstance(request.record, Mission):
-      request = replace(request, record=replace(request.record, reading=self._snapshot))
+    if prepared.parent is None:
+      raise ValueError('session launch needs a prepared parent context')
     return worker.prepare_session(request, prepared=prepared.options, parent=prepared.parent)
 
 
-def credentials_for(mission: Mission, *, recording: bool = True) -> ScopedSecrets:
+def credentials_for(
+  mission: Mission, *, recording: bool = True, check_presence: bool = True
+) -> ScopedSecrets:
   reading = cast(ConfigurationSnapshot, mission.reading)
   values = mission.descriptor.values
   selection = {
@@ -264,8 +269,20 @@ def credentials_for(mission: Mission, *, recording: bool = True) -> ScopedSecret
   explicit = frozenset(
     name.removeprefix('cred.') for name in mission.request.values if name.startswith('cred.')
   )
-  manifest = existence(mission.descriptor, reading, present, explicit=explicit, recording=recording)
-  return ScopedSecrets(set(manifest.required), set(manifest.optional), selection)
+  manifest = existence(
+    mission.descriptor,
+    reading,
+    present,
+    explicit=explicit,
+    recording=recording,
+    check_presence=False,
+  )
+  if check_presence and (missing := manifest.required - present):
+    instances = ', '.join(
+      credentials.storage_name(kind, selection[kind]) for kind in sorted(missing)
+    )
+    raise ValueError(f'required credential instances are missing: {instances}')
+  return ScopedSecrets(set(manifest.required), set(manifest.optional & present), selection)
 
 
 def hydrate(scoped: ScopedSecrets) -> tuple[dict[str, bytes], frozenset[str]]:

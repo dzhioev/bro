@@ -157,7 +157,7 @@ async def test_operator_guard_applies_to_every_registered_operator_request(tmp_p
   handlers = {}
   broker = MagicMock(spec=Broker)
   broker.on.side_effect = lambda kind, handler: handlers.__setitem__(kind, handler)
-  peers = PeerFacts(WorkerFacts('bro', 'root'), root_tree=tmp_path, root_path=tmp_path)
+  peers = PeerFacts(WorkerFacts('bro', 'root'))
   control = operator.OperatorControl(broker, root='root', runtime=_record().runtime, peers=peers)
   reached = []
 
@@ -305,7 +305,7 @@ async def test_mission_index_reports_duplicates_and_unindexed_roots(tmp_path, mo
   runtime.close = AsyncMock()
   dispatcher = Dispatcher()
   dispatcher.bind(runtime)
-  peers = PeerFacts(WorkerFacts('bro', 'root'), root_tree=tmp_path, root_path=tmp_path)
+  peers = PeerFacts(WorkerFacts('bro', 'root'))
   mission_id = '../mission/with\na newline'
 
   def unexpected_connect(address):
