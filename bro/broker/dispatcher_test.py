@@ -355,6 +355,12 @@ async def test_job_output_open_failure_closes_the_journal_record():
     def open(self):
       raise OSError('cannot open')
 
+    async def record_status(self, directory, status):
+      raise AssertionError('record_status called after open failed')
+
+    async def remove(self, directory):
+      raise AssertionError('remove called after open failed')
+
     async def collect(self, directory, context, requester):
       raise AssertionError('collect called after open failed')
 

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from bro.artifact import is_ref
 from bro.authority.records import dump_authority, dump_request, dump_values, load_authority
@@ -66,6 +66,10 @@ def _json_object(value: Any, subject: str) -> dict[str, Any]:
   return rendered
 
 
+class ShareArtifacts(Protocol):
+  def __call__(self, refs: Sequence[str], *, to: str, by: str) -> None: ...
+
+
 class LaunchControl:
   """Validate common launch arguments and lower a type's selected run."""
 
@@ -80,6 +84,7 @@ class LaunchControl:
     runtime_reference: str,
     session_env: Mapping[str, str],
     workers: WorkerLauncher,
+    share_artifacts: ShareArtifacts,
     installation: Installation,
     launcher: LaunchPreparation,
   ):
@@ -95,6 +100,7 @@ class LaunchControl:
     self._runtime_reference = runtime_reference
     self._session_env = dict(session_env)
     self._workers = workers
+    self._share_artifacts = share_artifacts
     self._prepared: dict[str, Prepared] = {}
     self._commits: dict[str, dict[str, Any]] = {}
     self._audit_passes: dict[str, tuple[str, ...]] = {}
@@ -235,10 +241,14 @@ class LaunchControl:
       )
       return
     if isinstance(run, (Session, Container)):
+
+      def share(workspace: str) -> None:
+        self._share_artifacts(request.share, to=workspace, by=request.owner.workspace)
+
       execution = (
-        self._workers.session(run.launch)
+        self._workers.session(run.launch, share)
         if isinstance(run, Session)
-        else self._workers.container(request, run)
+        else self._workers.container(request, run, share)
       )
       context.start_worker(
         execution,

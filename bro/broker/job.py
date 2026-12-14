@@ -17,11 +17,13 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import signal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from bro.base import log
 from bro.broker.execution import LocalExecution, WorkerExecution
 from bro.broker.spawn import ChildHandle, StoppableChild
 
@@ -109,6 +111,13 @@ def record_status(directory: Path, status: dict[str, Any]) -> None:
   The exit code cannot: a job killed at its deadline dies on a signal like any
   other crash."""
   (directory / STATUS_FILE).write_text(json.dumps(status, sort_keys=True) + '\n')
+
+
+def remove_run(directory: Path) -> None:
+  try:
+    shutil.rmtree(directory)
+  except OSError as error:
+    log.warning('could not remove the job run directory %s: %s', directory, error)
 
 
 def job_execution(job: CommandJob, grace_period: float) -> WorkerExecution[Path, None]:

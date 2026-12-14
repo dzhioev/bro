@@ -60,13 +60,10 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/operator.py` — root-lifetime operator channels, private control records and their cleanup, guarded operator request registration, and the mission-listing, joint-start commit/claim, and artifact share/fetch/list clients.
 - `ride/peer_facts.py` — the mission-keyed generic worker facts and peer directory for one broker root:
   peer resolution through the journal worker binding, reported worker locations, type-owned extensions, ancestry, and the operator's mission rows.
-- `ride/artifacts.py` — the ride's artifact store, the `artifact.mint`, `artifact.fetch`, `artifact.locate`, `artifact.list`, owner-authorized `artifact.share`, and `bro.export`-gated `artifact.export` kinds,
-  the operator's `operator.artifact.share`, `operator.artifact.fetch`, and `operator.artifact.list`, and the broker's `JobOutput`:
-  no-follow descriptor ingest of trees and mint entries into content-addressed objects, per-reader reach, sharing rules and uniform denials, the byte cap, and the JSONL audit;
-  a fetch materializes by placement, into a per-peer view directory behind the read-only mount at the peer's declared artifact-view path or into an unboxed workspace's private copies.
-  Launch-built workspaces get writable mint directories in the store, with mount specs and provisioning reads for joins;
-  store removal restores directory permissions without following links before clearing peer-written leftovers.
-  A broker job's run directory is staged in the store and collected through the same ingest, reaching the peer that requested the job and its summoners.
+- `ride/artifacts.py` — broker artifact request handlers, per-reader reach, byte accounting, and the audit.
+  Job collection admits and publishes the run through the same path as a mint.
+- `ride/artifact_bytes.py` — launcher-side no-follow ingest into staging, content-addressed publication, and mint directory and view provisioning.
+  Fetches place a ref under the party's view or private-copy lock; locating a ref places nothing.
   The peer wire and CLI are the framework's `bro/artifact.py`.
 - `ride/pending_launch.py` — pending manual worker launches:
   the runtime-carrying generic record a launch token resolves to, including the type, talk, owner tree, environment, and type-owned JSON extension.

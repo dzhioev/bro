@@ -17,7 +17,7 @@ from bro.broker.job import CommandJob, job_execution
 from bro.broker.transports.tcp import LOCAL_HOST
 from bro.mission_types import Container, LaunchRequest, PeerDescription
 from bro.monitor import trail_pointer
-from ride.artifacts import ArtifactStore
+from ride.artifact_bytes import ArtifactBytes, artifact_store
 from ride.bro_worker import SummonLaunchSpec
 from ride.launch_reports import ParentContext, WorkerStarted
 from ride.session_worker import SessionLauncher, session_started
@@ -43,10 +43,12 @@ if TYPE_CHECKING:
 
 
 class WorkerLauncher(Protocol):
-  def session(self, launch: SummonLaunchSpec) -> WorkerExecution[ChannelStart, WorkerStarted]: ...
+  def session(
+    self, launch: SummonLaunchSpec, before_spawn: Callable[[str], None]
+  ) -> WorkerExecution[ChannelStart, WorkerStarted]: ...
 
   def container(
-    self, request: LaunchRequest, run: Container
+    self, request: LaunchRequest, run: Container, before_spawn: Callable[[str], None]
   ) -> WorkerExecution[ChannelStart, WorkerStarted]: ...
 
   def job(self, command: CommandJob, grace_period: float) -> WorkerExecution[Path, None]: ...
@@ -60,7 +62,7 @@ class InProcessLauncher:
     workspace: Workspace,
     runtime: RuntimeBundle,
     container_runtime: ContainerRuntimeResolver,
-    artifacts: ArtifactStore,
+    artifacts: ArtifactBytes,
     snapshot: ConfigurationSnapshot,
     register_applier: Callable[[str, CredentialApplier], None],
   ):
@@ -97,21 +99,25 @@ class InProcessLauncher:
 
     return LocalExecution(start, SESSION_GRACE_PERIOD, continuable=check_continuation)
 
-  def session(self, launch: SummonLaunchSpec) -> WorkerExecution[ChannelStart, WorkerStarted]:
+  def session(
+    self, launch: SummonLaunchSpec, before_spawn: Callable[[str], None]
+  ) -> WorkerExecution[ChannelStart, WorkerStarted]:
     launch = replace(launch, record=replace(launch.record, reading=self._snapshot))
-    return LocalExecution(partial(self._sessions.start, launch), SESSION_GRACE_PERIOD)
+    return LocalExecution(
+      partial(self._sessions.start, launch, before_spawn=before_spawn), SESSION_GRACE_PERIOD
+    )
 
   def container(
-    self, request: LaunchRequest, run: Container
+    self, request: LaunchRequest, run: Container, before_spawn: Callable[[str], None]
   ) -> WorkerExecution[ChannelStart, WorkerStarted]:
     launch = WorkerContainerLaunch(
       type=request.type,
       spec=run.spec,
-      owner_workspace=request.owner.workspace,
       passes=request.passes,
-      share=request.share,
     )
-    return LocalExecution(partial(self._containers.start, launch), run.grace_period)
+    return LocalExecution(
+      partial(self._containers.start, launch, before_spawn=before_spawn), run.grace_period
+    )
 
   def job(self, command: CommandJob, grace_period: float) -> WorkerExecution[Path, None]:
     return job_execution(command, grace_period)
@@ -128,9 +134,10 @@ def open_launcher(
   snapshot: ConfigurationSnapshot,
   register_applier: Callable[[str, CredentialApplier], None],
 ) -> Iterator[InProcessLauncher]:
-  with contextlib.closing(
-    ArtifactStore(workspace, root_boxed=workspace.isolation == 'boxed')
-  ) as store:
+  with artifact_store(workspace.name) as store:
+    store.provision_mint(workspace.name)
+    if workspace.isolation == 'boxed':
+      store.view(workspace.name)
     yield InProcessLauncher(
       workspace, runtime, container_runtime, store, snapshot, register_applier
     )
