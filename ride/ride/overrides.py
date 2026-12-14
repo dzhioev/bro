@@ -1,13 +1,9 @@
 """Operator authority transitions and their durable operation records."""
 
 import contextlib
-import json
-import os
 import re
-import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any, cast
 
 from bro.authority.records import dump_authority, load_authority
@@ -23,8 +19,8 @@ from ride.authority_launch import (
   prepare_options,
   replace_operator_layer,
 )
-from ride.bro_worker import bro_facts
 from ride.configuration_snapshot import ConfigurationSnapshot, Installation
+from ride.override_files import OverrideFiles
 from ride.peer_facts import PeerFacts, WorkerFacts
 
 
@@ -125,18 +121,6 @@ def check_override(
   return result
 
 
-def atomic_record(path: Path, data: Mapping[str, Any]) -> None:
-  descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.override-')
-  temporary = Path(name)
-  with contextlib.ExitStack() as stack:
-    stack.callback(temporary.unlink, missing_ok=True)
-    with os.fdopen(descriptor, 'w') as stream:
-      json.dump(data, stream, indent=2)
-      stream.flush()
-      os.fsync(stream.fileno())
-    os.replace(temporary, path)
-
-
 @contextlib.contextmanager
 def pending(facts: WorkerFacts, operation: dict[str, Any]) -> Generator[None]:
   facts.pending_override = operation
@@ -166,7 +150,7 @@ def running_bro(
 
 
 def apply_authority(
-  peers: PeerFacts,
+  files: OverrideFiles,
   journal: Journal,
   installation: Installation,
   facts: WorkerFacts,
@@ -192,19 +176,7 @@ def apply_authority(
     'may_summon': mission_view(proposed, installation)['may_summon'],
   }
   with pending(facts, operation):
-    path = peers.records_directory(mission_id)
-    if bro_facts(facts).member is not None:
-      atomic_record(path / 'override.json', operation)
-    else:
-      resume = path / 'resume.json'
-      if resume.exists():
-        data = json.loads(resume.read_text())
-        data.update(
-          operator_gift=operation['operator_gift'],
-          operator_cap=operation['operator_cap'],
-          override_operation=operation,
-        )
-        atomic_record(resume, data)
+    files.authority(mission_id, operation)
     facts.record = proposed
     journal.override(record, value)
   return value

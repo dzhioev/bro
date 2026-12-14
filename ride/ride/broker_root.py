@@ -22,6 +22,7 @@ from ride.artifacts import ArtifactAccess, ArtifactControl, JobArtifacts
 from ride.authority_launch import LaunchPreparation
 from ride.bro_worker import BroFacts, Placement
 from ride.configuration_snapshot import ConfigurationSnapshot, SummonAllowance
+from ride.credential_overrides import CredentialOverrides
 from ride.launch_control import LaunchControl
 from ride.launcher import InProcessLauncher, broker_bind_hosts, open_launcher, read_parent
 from ride.operator import (
@@ -78,12 +79,7 @@ def run_root_via_broker(
     )
   )
 
-  def register_applier(mission_id, applier):
-    facts.for_mission(mission_id).credential_applier = applier
-
-  with open_launcher(
-    workspace, runtime_bundle, container_runtime, reading, register_applier
-  ) as launcher:
+  with open_launcher(workspace, runtime_bundle, container_runtime, reading) as launcher:
     return _run_broker(
       launcher.root(launch, continuable), launcher, facts, reading, mission, session_env, types
     )
@@ -129,6 +125,10 @@ def _run_broker(
       record.trail_id,
     )
 
+  preparation = LaunchPreparation(reading, parent_context)
+  overrides = CredentialOverrides(
+    facts, facade.journal, reading.installation, preparation, launcher.overrides
+  )
   control = LaunchControl(
     ride=ride,
     types=mission_types,
@@ -140,20 +140,20 @@ def _run_broker(
     workers=launcher,
     share_artifacts=artifacts.share,
     installation=reading.installation,
-    launcher=LaunchPreparation(reading, parent_context),
+    launcher=preparation,
   )
   facade.on(PING, ping_handler)
   facade.on(LAUNCH, control.handle)
   facade.on('authority', control.authority)
   operator.on('operator.commit', control.commit)
   operator.on('operator.claim', control.claim)
-  operator.on('operator.override', control.override)
-  operator.on('operator.applier', control.credential_overrides.register)
-  facade.on('credentials.attach', control.credential_overrides.attach)
-  facade.on('credentials.work', control.credential_overrides.work)
-  facade.on('credentials.acknowledge', control.credential_overrides.acknowledge)
-  facade.on('credentials.close', control.credential_overrides.close)
-  facade.subscribe(control.credential_overrides.observe)
+  operator.on('operator.override', overrides.handle)
+  operator.on('operator.applier', overrides.register)
+  facade.on('credentials.attach', overrides.attach)
+  facade.on('credentials.work', overrides.work)
+  facade.on('credentials.acknowledge', overrides.acknowledge)
+  facade.on('credentials.close', overrides.close)
+  facade.subscribe(overrides.observe)
   facade.on(MINT, artifact_control.mint)
   facade.on(FETCH, artifact_control.fetch)
   facade.on(LOCATE, artifact_control.locate)
@@ -172,7 +172,7 @@ def _run_broker(
 
   @contextlib.asynccontextmanager
   async def lifetime(context):
-    async with operator.lifetime(context), control.credential_overrides.lifetime():
+    async with operator.lifetime(context), overrides.lifetime():
       yield
 
   return facade.run_worker(

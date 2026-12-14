@@ -11,8 +11,9 @@ from bro.base import log
 from bro.broker.client import Client
 from bro.broker.transport import connect
 from ride.credential_applier import CredentialApplier
-from ride.credential_overrides import LIFETIME_READY, receipt_path
+from ride.credential_overrides import LIFETIME_READY
 from ride.operator import register_applier
+from ride.override_files import receipt_path
 
 
 @contextlib.contextmanager

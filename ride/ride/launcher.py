@@ -20,6 +20,7 @@ from bro.monitor import trail_pointer
 from ride.artifact_bytes import ArtifactBytes, artifact_store
 from ride.bro_worker import SummonLaunchSpec
 from ride.launch_reports import ParentContext, WorkerStarted
+from ride.override_files import LocalOverrideFiles
 from ride.session_worker import SessionLauncher, session_started
 from ride.worker_container import WorkerContainerLaunch, WorkerContainerLauncher
 from ride.workspace.docker import bridge_gateway
@@ -37,7 +38,6 @@ from ride.workspace.spawn import (
 if TYPE_CHECKING:
   from bro.broker.spawn import LaunchSpec
   from ride.configuration_snapshot import ConfigurationSnapshot
-  from ride.credential_applier import CredentialApplier
   from ride.runtime_bundle import RuntimeBundle
   from ride.workspace.docker import ContainerRuntimeResolver
 
@@ -53,7 +53,7 @@ class WorkerLauncher(Protocol):
 
   def job(self, command: CommandJob, grace_period: float) -> WorkerExecution[Path, None]: ...
 
-  def manual_location(self, workspace: str) -> WorkerStarted: ...
+  def manual_location(self, mission: str, workspace: str) -> WorkerStarted: ...
 
 
 class InProcessLauncher:
@@ -64,8 +64,9 @@ class InProcessLauncher:
     container_runtime: ContainerRuntimeResolver,
     artifacts: ArtifactBytes,
     snapshot: ConfigurationSnapshot,
-    register_applier: Callable[[str, CredentialApplier], None],
   ):
+    self.overrides = LocalOverrideFiles()
+    register_applier = self.overrides.register_applier
     party = PartyMembers()
     docker = DockerSpawner(workspace.host_log, party, credentials=register_applier)
     process = ProcessSpawner(workspace.host_log, party, credentials=register_applier)
@@ -92,7 +93,9 @@ class InProcessLauncher:
       report = session_started(self._workspace)
       if isinstance(launch, DockerLaunchSpec):
         report = replace(report, published_ports=tuple(launch.launch.published_ports))
-      return report, await self._sessions.start_root(launch, request)
+      child = await self._sessions.start_root(launch, request)
+      self.overrides.started(request.mission, report)
+      return report, child
 
     async def check_continuation(code: int) -> bool:
       return continuable is not None and await asyncio.to_thread(continuable, code)
@@ -103,9 +106,13 @@ class InProcessLauncher:
     self, launch: SummonLaunchSpec, before_spawn: Callable[[str], None]
   ) -> WorkerExecution[ChannelStart, WorkerStarted]:
     launch = replace(launch, record=replace(launch.record, reading=self._snapshot))
-    return LocalExecution(
-      partial(self._sessions.start, launch, before_spawn=before_spawn), SESSION_GRACE_PERIOD
-    )
+
+    async def start(request: ChannelStart):
+      report, child = await self._sessions.start(launch, request, before_spawn)
+      self.overrides.started(request.mission, report)
+      return report, child
+
+    return LocalExecution(start, SESSION_GRACE_PERIOD)
 
   def container(
     self, request: LaunchRequest, run: Container, before_spawn: Callable[[str], None]
@@ -122,8 +129,10 @@ class InProcessLauncher:
   def job(self, command: CommandJob, grace_period: float) -> WorkerExecution[Path, None]:
     return job_execution(command, grace_period)
 
-  def manual_location(self, workspace: str) -> WorkerStarted:
-    return replace(session_started(Workspace.open(workspace)), artifact_view=None)
+  def manual_location(self, mission: str, workspace: str) -> WorkerStarted:
+    report = replace(session_started(Workspace.open(workspace)), artifact_view=None)
+    self.overrides.started(mission, report)
+    return report
 
 
 @contextlib.contextmanager
@@ -132,15 +141,12 @@ def open_launcher(
   runtime: RuntimeBundle,
   container_runtime: ContainerRuntimeResolver,
   snapshot: ConfigurationSnapshot,
-  register_applier: Callable[[str, CredentialApplier], None],
 ) -> Iterator[InProcessLauncher]:
   with artifact_store(workspace.name) as store:
     store.provision_mint(workspace.name)
     if workspace.isolation == 'boxed':
       store.view(workspace.name)
-    yield InProcessLauncher(
-      workspace, runtime, container_runtime, store, snapshot, register_applier
-    )
+    yield InProcessLauncher(workspace, runtime, container_runtime, store, snapshot)
 
 
 def read_parent(

@@ -53,7 +53,8 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/worker_container.py` — container execution for core `WorkerContainer` declarations:
   off-loop lowering with coordinated image builds and pruning, detached throwaway workspaces, passed-instance store hydration, artifact views, and requested-or-available loopback port allocation and facts;
   plus a no-workspace foreground run whose piped exchange belongs to a host command.
-- `ride/overrides.py` — ordered operator changes, checked candidates, and atomic authority-only operation records.
+- `ride/overrides.py` — ordered operator changes and checked authority candidates.
+- `ride/override_files.py` — launcher-side credential hydration, override records, and receipts.
 - `ride/credential_overrides.py` — pending credential operations, receipt settlement, and the manual applier's operator-channel protocol.
 - `ride/credential_applier.py` — supervisor-owned publication into a process's private root or its container.
 - `ride/manual_credentials.py` — the manual launcher's retained applier connection.

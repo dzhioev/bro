@@ -1130,7 +1130,7 @@ def resume_session(
   except ValueError as error:
     log.error('%s', error)
     return 1
-  from ride.credential_overrides import settle_resume
+  from ride.override_files import settle_resume
 
   try:
     with workspace.hold_session_lock():
