@@ -8,7 +8,8 @@ from typing import cast
 import pytest
 
 from bro.broker import brotocol
-from bro.broker.job import CommandJob
+from bro.broker.execution import spawned_execution
+from bro.broker.job import CommandJob, job_execution
 from bro.broker.runtime import Runtime
 from bro.broker.spawn import LaunchSpec, Spawner
 from bro.broker.supervisor import ExpectedSupervisor, JobSupervisor, SpawnedSupervisor, Supervisor
@@ -131,10 +132,8 @@ async def test_spawned_supervisor_binds_before_launch_and_marks_started(tmp_path
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -161,10 +160,8 @@ async def test_a_supervisor_whose_deadline_cannot_be_armed_begins_nothing(tmp_pa
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
     schedule=refuse,
   )
@@ -188,10 +185,8 @@ async def test_spawned_supervisor_folds_started_before_messages_sent_during_laun
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -214,10 +209,8 @@ async def test_spawned_supervisor_drains_the_channel_before_reporting_exit(tmp_p
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -241,10 +234,8 @@ async def test_spawned_supervisor_warns_when_channel_drain_expires(tmp_path, mon
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -268,10 +259,8 @@ async def test_started_replaces_the_launch_bound_with_the_mission_timeout(tmp_pa
     cast(Runtime, runtime),
     Listener(),
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
     launch_timeout=30,
     schedule=schedule,
@@ -297,10 +286,8 @@ async def test_launch_timeout_kills_a_handle_returned_after_cancellation(tmp_pat
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
     schedule=schedule,
   )
@@ -326,10 +313,8 @@ async def test_spawned_supervisor_timeout_kills_the_process_and_reports_on_reap(
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
     schedule=schedule,
   )
@@ -439,11 +424,10 @@ async def test_job_output_open_failure_is_terminal(tmp_path):
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('true',), {}),
+    job_execution(CommandJob(('true',), {}), 0.2),
     RaisingOutput(),
     None,
     'requester',
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -455,18 +439,17 @@ async def test_job_output_open_failure_is_terminal(tmp_path):
 @pytest.mark.asyncio
 async def test_job_supervisor_collects_clean_exit_as_success(tmp_path, monkeypatch):
   runtime = FakeRuntime(tmp_path)
-  monkeypatch.setattr('bro.broker.supervisor.launch_job', runtime.launch_job)
+  monkeypatch.setattr('bro.broker.job.launch', runtime.launch_job)
   listener = Listener()
   output = FakeOutput(tmp_path / 'run')
   supervisor = JobSupervisor(
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('true',), {}),
+    job_execution(CommandJob(('true',), {}), 0.2),
     output,
     'context',
     'requester',
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -486,18 +469,17 @@ async def test_job_collection_failure_emits_failed_output_and_keeps_the_run(tmp_
       raise OSError('collect broke')
 
   runtime = FakeRuntime(tmp_path)
-  monkeypatch.setattr('bro.broker.supervisor.launch_job', runtime.launch_job)
+  monkeypatch.setattr('bro.broker.job.launch', runtime.launch_job)
   listener = Listener()
   output = RaisingOutput(tmp_path / 'run')
   supervisor = JobSupervisor(
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('true',), {}),
+    job_execution(CommandJob(('true',), {}), 0.2),
     output,
     None,
     'requester',
-    grace_period=0.2,
     timeout=1,
   )
   supervisor.begin()
@@ -513,18 +495,17 @@ async def test_job_collection_failure_emits_failed_output_and_keeps_the_run(tmp_
 @pytest.mark.asyncio
 async def test_job_supervisor_carries_collected_output_on_failure(tmp_path, monkeypatch):
   runtime = FakeRuntime(tmp_path)
-  monkeypatch.setattr('bro.broker.supervisor.launch_job', runtime.launch_job)
+  monkeypatch.setattr('bro.broker.job.launch', runtime.launch_job)
   listener = Listener()
   output = FakeOutput(tmp_path / 'run')
   supervisor = JobSupervisor(
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('false',), {}),
+    job_execution(CommandJob(('false',), {}), 0.2),
     output,
     None,
     'requester',
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -546,10 +527,8 @@ async def test_spawned_supervisor_end_kills_the_process_and_reports_the_reason_o
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -573,10 +552,8 @@ async def test_end_before_start_reports_only_once_the_late_handle_is_reaped(tmp_
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -608,10 +585,8 @@ async def test_end_before_start_outranks_the_failure_of_the_interrupted_launch(t
     cast(Runtime, runtime),
     listener,
     'mission',
-    LaunchSpec(),
-    cast(Spawner, runtime),
+    spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
     talk=frozenset(),
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -687,18 +662,17 @@ async def test_job_supervisor_end_reports_the_reason_with_its_collected_output(
   tmp_path, monkeypatch
 ):
   runtime = FakeRuntime(tmp_path)
-  monkeypatch.setattr('bro.broker.supervisor.launch_job', runtime.launch_job)
+  monkeypatch.setattr('bro.broker.job.launch', runtime.launch_job)
   listener = Listener()
   output = FakeOutput(tmp_path / 'run')
   supervisor = JobSupervisor(
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('sleep', '60'), {}),
+    job_execution(CommandJob(('sleep', '60'), {}), 0.2),
     output,
     None,
     'requester',
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()
@@ -719,18 +693,17 @@ async def test_job_supervisor_end_during_collection_reports_the_reason_and_keeps
   tmp_path, monkeypatch
 ):
   runtime = FakeRuntime(tmp_path)
-  monkeypatch.setattr('bro.broker.supervisor.launch_job', runtime.launch_job)
+  monkeypatch.setattr('bro.broker.job.launch', runtime.launch_job)
   listener = Listener()
   output = StalledOutput(tmp_path / 'run')
   supervisor = JobSupervisor(
     cast(Runtime, runtime),
     listener,
     'mission',
-    CommandJob(('true',), {}),
+    job_execution(CommandJob(('true',), {}), 0.2),
     output,
     None,
     'requester',
-    grace_period=0.2,
     timeout=10,
   )
   supervisor.begin()

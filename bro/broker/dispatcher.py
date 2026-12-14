@@ -8,6 +8,7 @@ import json
 import signal
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional, cast
 
 from bro.base import log
@@ -23,7 +24,7 @@ from bro.broker.brotocol import (
   Talk,
   encoded_text_bytes,
 )
-from bro.broker.job import CommandJob
+from bro.broker.execution import ChannelStart, WorkerExecution
 from bro.broker.journal import (
   MAX_WAIT_SECONDS,
   Journal,
@@ -33,7 +34,6 @@ from bro.broker.journal import (
   oversized_message,
 )
 from bro.broker.runtime import Peer, Runtime
-from bro.broker.spawn import LaunchSpec, Spawner
 from bro.broker.supervisor import (
   DeathReport,
   ExpectedSupervisor,
@@ -270,51 +270,42 @@ class Dispatcher:
     log.warning('broker dispatcher: denied request %s: %s', message.request_id, error)
     self.deliver(peer, brotocol.result(message.request_id, 'denied', error=error))
 
-  def spawn(
+  def start_worker[Started](
     self,
-    launch: LaunchSpec,
-    spawner: Spawner,
+    execution: WorkerExecution[ChannelStart, Started],
     owner: Peer,
     *,
     type: str,
     talk: Talk,
-    timeout: Optional[float],
-    grace_period: float,
+    timeout: float | None,
+    on_started: Callable[[str, Started], None] | None = None,
   ) -> None:
     supervisor = SpawnedSupervisor(
       self.runtime,
       self._supervisor_events,
       self._request_id(),
-      launch,
-      spawner,
+      execution,
       talk=talk,
       timeout=timeout,
-      grace_period=grace_period,
+      on_started=on_started,
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=talk)
     if record is not None:
       self._deliver_record(record, brotocol.mark(record.mission_id, 'accepted'))
 
-  def job(
-    self,
-    command: CommandJob,
-    owner: Peer,
-    *,
-    type: str,
-    timeout: Optional[float],
-    grace_period: float,
+  def start_job(
+    self, execution: WorkerExecution[Path, None], owner: Peer, *, type: str, timeout: float | None
   ) -> None:
     supervisor = JobSupervisor(
       self.runtime,
       self._supervisor_events,
       self._request_id(),
-      command,
+      execution,
       self.job_output,
       self,
       owner,
       timeout=timeout,
-      grace_period=grace_period,
       schedule=self._schedule,
     )
     record = self._supervise(supervisor, owner, type=type, talk=EMPTY_TALK)
@@ -441,18 +432,17 @@ class Dispatcher:
     ):
       self._root_exit.set_result(report.exit_code if report.exit_code is not None else 1)
 
-  async def run(
+  async def run_worker[Started](
     self,
-    root: LaunchSpec,
-    spawner: Spawner,
+    execution: WorkerExecution[ChannelStart, Started],
     *,
     type: str,
-    grace_period: float,
     end_on_sigterm: bool = False,
     lifetime: Lifetime | None = None,
     timeout: float | None = None,
+    on_started: Callable[[str, Started], None] | None = None,
   ) -> int:
-    """supervise `root` until it exits and answer its exit code.
+    """Supervise the root worker until it exits and answer its exit code.
 
     `end_on_sigterm` is for the caller that owns the process: the run then holds
     SIGTERM until its teardown is over, ending on the signal the way it ends on
@@ -473,11 +463,10 @@ class Dispatcher:
         self.runtime,
         self._supervisor_events,
         mission_id,
-        root,
-        spawner,
+        execution,
         talk=EMPTY_TALK,
         timeout=timeout,
-        grace_period=grace_period,
+        on_started=on_started,
         launch_timeout=None,
         schedule=self._schedule,
       )
@@ -1012,26 +1001,24 @@ class Broker:
   def on(self, kind: str, handler: RequestHandler) -> None:
     self._dispatcher.on(kind, handler)
 
-  def run(
+  def run_worker[Started](
     self,
-    root: LaunchSpec,
-    spawner: Spawner,
+    execution: WorkerExecution[ChannelStart, Started],
     *,
     type: str,
-    grace_period: float,
     end_on_sigterm: bool = False,
     lifetime: Lifetime | None = None,
     timeout: float | None = None,
+    on_started: Callable[[str, Started], None] | None = None,
   ) -> int:
     return asyncio.run(
-      self._dispatcher.run(
-        root,
-        spawner,
+      self._dispatcher.run_worker(
+        execution,
         type=type,
-        grace_period=grace_period,
         end_on_sigterm=end_on_sigterm,
         lifetime=lifetime,
         timeout=timeout,
+        on_started=on_started,
       )
     )
 
@@ -1114,23 +1101,6 @@ def _carried_chat(args: dict[str, Any]) -> Message:
     id=args.get('id'),
     reply_to=args.get('reply_to'),
   )
-
-
-def spawn_test_handler(
-  launch: LaunchSpec, spawner: Spawner, *, timeout: Optional[float], grace_period: float
-) -> RequestHandler:
-  def handler(context: Dispatcher, peer: Peer, _message: Message) -> None:
-    context.spawn(
-      launch,
-      spawner,
-      peer,
-      type='test',
-      talk=EMPTY_TALK,
-      timeout=timeout,
-      grace_period=grace_period,
-    )
-
-  return handler
 
 
 def _encode_query_cursor(record: Record) -> str:

@@ -10,6 +10,7 @@ from bro.broker import brotocol
 from bro.broker.brotocol import Message, Talk
 from bro.broker.dispatcher import Broker, Dispatcher
 from bro.broker.environment import BROKER_CHANNEL, BROKER_MISSION
+from bro.broker.execution import spawned_execution
 from bro.broker.spawn import ChildHandle, LaunchSpec, Spawner
 from bro.broker.transport import ChannelID, Provisioned
 from bro.broker.transports.tcp import LOCAL_HOST, TcpServerTransport
@@ -91,11 +92,13 @@ async def running_live_broker():
 
   def spawn_summon(context: Dispatcher, peer, message: Message) -> None:
     talk: Talk = frozenset(message.args.get('talk', []))
-    context.spawn(LaunchSpec(), spawner, peer, type='bro', talk=talk, timeout=None, grace_period=0)
+    context.start_worker(
+      spawned_execution(LaunchSpec(), spawner, 0), peer, type='bro', talk=talk, timeout=None
+    )
 
   broker.on(LAUNCH, spawn_summon)
   broker_task = asyncio.create_task(
-    asyncio.to_thread(broker.run, LaunchSpec(), spawner, type='bro', grace_period=0)
+    asyncio.to_thread(broker.run_worker, spawned_execution(LaunchSpec(), spawner, 0), type='bro')
   )
   root = await asyncio.to_thread(spawner.spawned.get, True, TIMEOUT)
   try:

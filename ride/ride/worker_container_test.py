@@ -13,6 +13,7 @@ import pytest
 import ride.worker_container as worker_container
 from bro.base import credentials, log
 from bro.broker.brotocol import Talk
+from bro.broker.execution import ChannelStart
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
 from bro.mission_types import WorkerContainer
@@ -52,18 +53,6 @@ class _Artifacts:
 
   def share(self, refs, *, to, by):
     self.shares.append((refs, to, by))
-
-
-class _Facts:
-  def __init__(self):
-    self.workspaces = []
-    self.ports = []
-
-  def note_workspace(self, mission, workspace, *, artifact_view=None):
-    self.workspaces.append((mission, workspace, artifact_view))
-
-  def note_published_ports(self, mission, ports):
-    self.ports.append((mission, ports))
 
 
 def test_worker_image_build_streams_the_shipped_files_and_prunes(monkeypatch):
@@ -469,7 +458,7 @@ def test_artifact_view_mount_cleanup_preserves_content(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_spawner_records_lowered_facts_and_delegates(monkeypatch):
+async def test_launcher_reports_started_workspace_and_ports(monkeypatch):
   lowered = DockerLaunchSpec(
     Launch(
       name='webview-CH',
@@ -500,11 +489,10 @@ async def test_spawner_records_lowered_facts_and_delegates(monkeypatch):
       return MagicMock()
 
   docker = _Docker()
-  facts = _Facts()
-  spawner = worker_container.WorkerContainerSpawner(
+  workspace = Workspace.ensure('webview-CH', (), Isolation.BOXED)
+  launcher = worker_container.WorkerContainerLauncher(
     cast(Any, docker),
     ContainerRuntimeResolver.fixed(ContainerRuntime('runtime', 'bundle')),
-    cast(Any, facts),
     cast(Any, _Artifacts()),
   )
   launch = worker_container.WorkerContainerLaunch(
@@ -517,9 +505,11 @@ async def test_spawner_records_lowered_facts_and_delegates(monkeypatch):
   channel = Provisioned('CH', Endpoint(7321, 'token'))
   talk = cast(Talk, frozenset({'worker.say'}))
 
-  child = await spawner.spawn(launch, channel, 'mission', talk)
+  started, child = await launcher.start(launch, ChannelStart(channel, 'mission', talk))
 
   assert isinstance(child, worker_container._WorkerContainerChild)
-  assert facts.workspaces == [('mission', 'webview-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT))]
-  assert facts.ports == [('mission', ((49152, 8080),))]
+  assert started.workspace == workspace.name
+  assert started.isolation is workspace.isolation
+  assert started.artifact_view == launch.spec.artifact_view
+  assert started.published_ports == lowered.launch.published_ports
   assert docker.calls == [(lowered, channel, 'mission', talk)]

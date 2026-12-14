@@ -1,6 +1,5 @@
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 
@@ -18,6 +17,7 @@ from ride.authority_launch import LaunchPreparation
 from ride.authority_test_helper import mission, reading
 from ride.bro_worker import BroFacts, BroType, Placement, Session, SummonLaunchSpec
 from ride.launch_control import LaunchControl
+from ride.launcher import read_parent
 from ride.peer_facts import WorkerFacts
 from ride.repo_attachment import repo, repository_attachment
 from ride.workspace.metadata import Isolation
@@ -55,14 +55,19 @@ class Peers:
 class Host:
   def __init__(self, source=None):
     self.reading = source or reading(config={'defaults': {'summon-depth': 2}})
-    self.workspace = SimpleNamespace(
-      name='ws',
-      attachments=(),
-    )
+    self.ride = 'ws'
     self.peers = Peers(self.reading.root_allowance('bro-dev'))
     self.journal = MagicMock()
     self.session_env = {'ONE': '1'}
     self.artifacts = MagicMock()
+
+
+def _prepare(worker, request):
+  workspace = Workspace.open(request.owner.workspace)
+  parent = read_parent(request.owner, workspace.path, None, 'trail')
+  record = request.record
+  options = Descriptor('bro', {}) if not isinstance(record, Mission) else record.descriptor
+  return worker.prepare_session(request, prepared=options, parent=parent)
 
 
 def _owner(tmp_path: Path, *, type='bro', grant=('@dev',), revoke=(), source=None, workspace='ws'):
@@ -89,10 +94,9 @@ def _request(tmp_path, *, host=None, owner=None, **args):
     peers=host.peers,
     journal=host.journal,
     audit_file=tmp_path / 'audit.jsonl',
-    runtime_bundle=MagicMock(),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=MagicMock(),
-    session_spawner=MagicMock(),
+    workers=MagicMock(),
     installation=host.reading.installation,
     launcher=LaunchPreparation(host.reading),
   )
@@ -135,7 +139,7 @@ def test_spawn_launch_carries_the_authorized_child(tmp_path):
     owner=_owner(tmp_path, grant=('@dev', 'bro.cred=github+work'), source=host.reading),
     share=['sha256:' + 'a' * 64 + '/report.md'],
   )
-  run = BroType(host).prepare_session(admitted)
+  run = _prepare(BroType(host), admitted)
   assert isinstance(run, Session)
   assert run.extension == BroFacts(bro='dev', placement=Placement('start', Isolation.BOXED))
   launch = cast(SummonLaunchSpec, run.launch)
@@ -162,7 +166,7 @@ def test_manual_launch_returns_the_type_owned_pending_extension(tmp_path):
   admitted = _request(
     tmp_path, host=host, manual=True, into='feature', **{'pass': ['github+work']}, owner=owner
   )
-  run = BroType(host).prepare_session(admitted)
+  run = _prepare(BroType(host), admitted)
   assert isinstance(run, Expect)
   assert isinstance(admitted.record, Prepared)
   assert run.pending == {
@@ -179,12 +183,11 @@ def test_manual_launch_returns_the_type_owned_pending_extension(tmp_path):
 
 def test_a_child_inherits_its_summoners_attachment_rather_than_the_roots(tmp_path):
   host = Host()
-  host.workspace.attachments = (repository_attachment(tmp_path / 'project', 'ws'),)
-  run = BroType(host).prepare_session(_request(tmp_path, host=host))
+  run = _prepare(BroType(host), _request(tmp_path, host=host))
   assert isinstance(run, Session)
   assert cast(SummonLaunchSpec, run.launch).attachment is None
   with pytest.raises(ValueError, match='into requires an attachment'):
-    BroType(host).prepare_session(_request(tmp_path, host=host, into='feature'))
+    _prepare(BroType(host), _request(tmp_path, host=host, into='feature'))
 
 
 def test_a_started_child_of_an_unattachable_bro_starts_detached(tmp_path, monkeypatch):
@@ -192,11 +195,11 @@ def test_a_started_child_of_an_unattachable_bro_starts_detached(tmp_path, monkey
   owner = _attached_owner(tmp_path, host, grant=('@reader', '@dev'))
   inherit = MagicMock(wraps=repo.inherit)
   monkeypatch.setattr(repo, 'inherit', inherit)
-  run = BroType(host).prepare_session(_request(tmp_path, host=host, target='reader', owner=owner))
+  run = _prepare(BroType(host), _request(tmp_path, host=host, target='reader', owner=owner))
   assert isinstance(run, Session)
   assert cast(SummonLaunchSpec, run.launch).attachment is None
   inherit.assert_not_called()
-  run = BroType(host).prepare_session(_request(tmp_path, host=host, owner=owner))
+  run = _prepare(BroType(host), _request(tmp_path, host=host, owner=owner))
   assert isinstance(run, Session)
   assert cast(SummonLaunchSpec, run.launch).attachment is not None
 
@@ -206,7 +209,7 @@ def test_into_is_refused_for_a_started_child_of_an_unattachable_bro(tmp_path):
   owner = _attached_owner(tmp_path, host, grant=('@reader',))
   admitted = _request(tmp_path, host=host, target='reader', into='feature', owner=owner)
   with pytest.raises(ValueError, match='bro.into: reader is not attachable'):
-    BroType(host).prepare_session(admitted)
+    _prepare(BroType(host), admitted)
 
 
 def test_a_manual_prepare_leaves_the_attachable_decision_to_its_commit(tmp_path):
@@ -215,7 +218,7 @@ def test_a_manual_prepare_leaves_the_attachable_decision_to_its_commit(tmp_path)
   admitted = _request(
     tmp_path, host=host, target='reader', manual=True, into='feature', owner=owner
   )
-  run = BroType(host).prepare_session(admitted)
+  run = _prepare(BroType(host), admitted)
   assert isinstance(run, Expect)
   assert run.pending['attachments'] != []
   assert run.pending['into'] == 'feature'
@@ -239,11 +242,11 @@ def test_a_manual_prepare_leaves_the_attachable_decision_to_its_commit(tmp_path)
 )
 def test_malformed_bro_arguments_are_denied(tmp_path, args, message):
   with pytest.raises(LaunchDenied, match=message):
-    BroType(Host()).prepare_session(_request(tmp_path, **args))
+    _prepare(BroType(Host()), _request(tmp_path, **args))
 
 
 def test_owner_of_another_type_may_summon_with_authority(tmp_path):
-  run = BroType(Host()).prepare_session(_request(tmp_path, owner=_owner(tmp_path, type='test')))
+  run = _prepare(BroType(Host()), _request(tmp_path, owner=_owner(tmp_path, type='test')))
   assert isinstance(run, Session)
 
 
@@ -274,7 +277,7 @@ def test_join_needs_use_authority_and_inherits_isolation(tmp_path):
   admitted = _request(
     tmp_path, placement='join', owner=_owner(tmp_path, grant=('@dev', 'bro.placement=join'))
   )
-  run = BroType(Host()).prepare_session(admitted)
+  run = _prepare(BroType(Host()), admitted)
   assert cast(BroFacts, run.extension).placement == Placement('join', None)
   assert cast(SummonLaunchSpec, cast(Session, run).launch).isolation is None
 
@@ -290,8 +293,9 @@ def test_gifts_require_give_authority(tmp_path):
 
 
 def test_redundant_covered_grant_is_accepted(tmp_path):
-  run = BroType(Host()).prepare_session(
-    _request(tmp_path, grant=['@reviewer'], owner=_owner(tmp_path, grant=('@dev', '@reviewer')))
+  run = _prepare(
+    BroType(Host()),
+    _request(tmp_path, grant=['@reviewer'], owner=_owner(tmp_path, grant=('@dev', '@reviewer'))),
   )
   assert isinstance(run, Session)
 
@@ -299,7 +303,7 @@ def test_redundant_covered_grant_is_accepted(tmp_path):
 def test_admitted_record_controls_lowering_not_the_starters_authority(tmp_path):
   admitted = _request(tmp_path)
   admitted = replace(admitted, owner=_owner(tmp_path, grant=(), revoke=('bro',)))
-  assert isinstance(BroType(Host()).prepare_session(admitted), Session)
+  assert isinstance(_prepare(BroType(Host()), admitted), Session)
 
 
 def test_pass_option_is_checked_before_credential_presence(tmp_path):
@@ -324,12 +328,12 @@ def test_a_gift_of_an_absent_instance_is_admitted_without_reading_its_material(t
     grant=['bro.cred=github+absent'],
     owner=_owner(tmp_path, grant=('@dev', 'bro.cred=github+absent')),
   )
-  assert isinstance(BroType(Host()).prepare_session(admitted), Session)
+  assert isinstance(_prepare(BroType(Host()), admitted), Session)
 
 
 def test_harness_and_llm_choices_do_not_answer_to_the_summoners_credentials(tmp_path):
   admitted = _request(tmp_path, harness='claude', llm='anthropic:claude-opus-5')
-  launch = cast(SummonLaunchSpec, cast(Session, BroType(Host()).prepare_session(admitted)).launch)
+  launch = cast(SummonLaunchSpec, cast(Session, _prepare(BroType(Host()), admitted)).launch)
   assert launch.harness == 'claude'
   assert launch.record.descriptor.values['provider'] == 'anthropic'
 
@@ -352,18 +356,16 @@ def test_a_spawned_summon_refuses_a_configured_provider_its_harness_cannot_run(t
 
 def test_a_spawned_summon_runs_its_configured_recipe(tmp_path):
   host = _host_recipes('openai:gpt-5.6-terra')
-  assert isinstance(BroType(host).prepare_session(_request(tmp_path, host=host)), Session)
+  assert isinstance(_prepare(BroType(host), _request(tmp_path, host=host)), Session)
 
 
 def test_a_manual_summon_leaves_the_recipe_to_the_operators_launch(tmp_path):
   host = _host_recipes('anthropic:claude-opus-5-5,effort=high,fast_mode=true')
-  assert isinstance(
-    BroType(host).prepare_session(_request(tmp_path, host=host, manual=True)), Expect
-  )
+  assert isinstance(_prepare(BroType(host), _request(tmp_path, host=host, manual=True)), Expect)
 
 
 def test_bro_facts_view_is_the_isolation_and_member_the_options_do_not_carry(tmp_path):
-  run = BroType(Host()).prepare_session(_request(tmp_path))
+  run = _prepare(BroType(Host()), _request(tmp_path))
   assert run.extension is not None
   assert run.extension.view() == {'isolation': 'boxed', 'member': None}
   joined = BroFacts('dev', Placement('join', Isolation.UNBOXED), member='broker-CH')
@@ -373,7 +375,7 @@ def test_bro_facts_view_is_the_isolation_and_member_the_options_do_not_carry(tmp
 def test_a_bro_launch_requires_an_admitted_record(tmp_path):
   admitted = replace(_request(tmp_path), record=None)
   with pytest.raises(ValueError, match='requires an admitted record'):
-    BroType(Host()).prepare_session(admitted)
+    _prepare(BroType(Host()), admitted)
 
 
 def test_spawn_records_are_missions(tmp_path):
@@ -397,7 +399,7 @@ def test_summon_admission_and_join_command_forward_passthrough(tmp_path, passthr
     return
   host = Host()
   admitted = _request(tmp_path, host=host, llm=text)
-  launch = cast(SummonLaunchSpec, cast(Session, BroType(host).prepare_session(admitted)).launch)
+  launch = cast(SummonLaunchSpec, cast(Session, _prepare(BroType(host), admitted)).launch)
   spec = bro_worker._child_session_spec(launch, 'child', None)
   assert spec.recipe.passthrough
   assert spec.recipe.model == 'gpt-7'

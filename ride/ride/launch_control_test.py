@@ -12,7 +12,6 @@ from bro.authority.rules import Declaration, Option
 from bro.authority.values import IntegerInterval, Integers, Strings, Subsets
 from bro.broker.brotocol import TALK_RIGHTS, Message, Talk, request
 from bro.broker.job import CommandJob
-from bro.broker.spawn import Spawner
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import Endpoint
 from bro.mission_types import (
@@ -35,8 +34,9 @@ from ride import pending_launch
 from ride.authority_launch import LaunchPreparation
 from ride.authority_test_helper import continue_immediately, mission, reading
 from ride.launch_control import LaunchControl
+from ride.launch_reports import ParentContext
 from ride.operator import MissionIndexUnavailable
-from ride.peer_facts import ParentContext, WorkerFacts
+from ride.peer_facts import WorkerFacts
 from ride.workspace.metadata import Isolation, WorkspaceNotFound
 from ride.workspace.model import Workspace
 
@@ -182,6 +182,9 @@ class Peers:
       return ParentContext(owner, attribution, (), Isolation.UNBOXED, None)
     return ParentContext(owner, attribution, workspace.attachments, workspace.isolation, None)
 
+  def started(self, mission, report):
+    raise AssertionError('this fixture does not start workers')
+
   def add(self, mission, facts):
     self.facts[mission] = facts
 
@@ -217,10 +220,10 @@ class Context:
   def deny(self, peer, error, *, type=None):
     self.denied.append((peer, error, type))
 
-  def spawn(self, launch, spawner, peer, **kwargs):
-    self.spawned.append((launch, spawner, peer, kwargs))
+  def start_worker(self, launch, peer, **kwargs):
+    self.spawned.append((launch, peer, kwargs))
 
-  def job(self, command, peer, **kwargs):
+  def start_job(self, command, peer, **kwargs):
     self.jobs.append((command, peer, kwargs))
 
   def expect(self, peer, *, type, talk, ready):
@@ -244,9 +247,7 @@ def owner(tmp_path):
   )
 
 
-def _control(
-  tmp_path, owner, run, *, type_class=SampleType, worker_container_spawner=None, source=None
-):
+def _control(tmp_path, owner, run, *, type_class=SampleType, source=None):
   source = source or reading(
     declarations={'test': type_class.authority_declaration(frozenset({'github'}))}
   )
@@ -265,14 +266,17 @@ def _control(
     peers=peers,
     journal=cast(Any, object()),
     audit_file=tmp_path / 'audit.jsonl',
-    runtime_bundle=runtime,
+    runtime_reference=runtime.reference,
     session_env={'ONE': '1'},
     installation=source.installation,
     launcher=LaunchPreparation(source, peers.launch_parent),
-    session_spawner=cast(Spawner, object()),
-    worker_container_spawner=cast(
-      Spawner,
-      object() if worker_container_spawner is None else worker_container_spawner,
+    workers=cast(
+      Any,
+      SimpleNamespace(
+        session=lambda launch: launch,
+        container=lambda request, run: (request, run),
+        job=lambda command, grace_period: (command, grace_period),
+      ),
     ),
   )
   return control, worker_type, peers, host
@@ -318,11 +322,11 @@ def test_container_resolves_talk_before_launch_and_records_facts(tmp_path, owner
   context = _handle(control, message)
 
   assert worker_type.calls == ['talk', 'launch']
-  assert context.spawned[0][3] == {
+  assert context.spawned[0][2] == {
     'type': 'test',
     'talk': frozenset({'worker.say', 'owner.say'}),
     'timeout': 12.0,
-    'grace_period': run.grace_period,
+    'on_started': peers.started,
   }
   facts = peers.facts[message.request_id]
   assert facts.type == 'test'
@@ -360,7 +364,7 @@ def test_type_key_is_required_before_type_owned_checks(tmp_path, owner):
 def test_request_timeout_overrides_the_type_default(tmp_path, owner):
   control, _, _, _ = _control(tmp_path, owner, _container())
   context = _handle(control, _message(timeout=3))
-  assert context.spawned[0][3]['timeout'] == 3.0
+  assert context.spawned[0][2]['timeout'] == 3.0
 
 
 def test_pass_is_authorized_before_the_type_and_reaches_the_request(tmp_path, owner):
@@ -454,10 +458,9 @@ def test_shipped_types_without_pass_fields_deny_passes(tmp_path, owner, worker_n
     peers=peers,
     journal=cast(Any, object()),
     audit_file=tmp_path / 'audit.jsonl',
-    runtime_bundle=SimpleNamespace(reference='/runtime'),
+    runtime_reference='/runtime',
     session_env={},
-    worker_container_spawner=cast(Spawner, object()),
-    session_spawner=cast(Spawner, object()),
+    workers=cast(Any, object()),
     installation=snapshot.installation,
     launcher=LaunchPreparation(snapshot, peers.launch_parent),
   )
@@ -530,7 +533,7 @@ def test_unreachable_share_is_denied(tmp_path, owner):
   assert 'owner cannot reach' in context.denied[0][1]
 
 
-def test_container_run_hands_the_spec_and_share_to_the_host_spawner(tmp_path, owner):
+def test_container_run_hands_the_spec_and_share_to_the_launcher(tmp_path, owner):
   ref = 'sha256:' + 'a' * 64 + '/report.md'
   spec = WorkerContainer(
     files={'Dockerfile': b'ARG RUNTIME_IMAGE\nFROM ${RUNTIME_IMAGE}\n'},
@@ -538,23 +541,20 @@ def test_container_run_hands_the_spec_and_share_to_the_host_spawner(tmp_path, ow
     env={},
     published_ports={8080: None},
   )
-  spawner = object()
   control, _, peers, _ = _control(
     tmp_path,
     owner,
     Container(spec, grace_period=1, extension=SampleFacts('container')),
-    worker_container_spawner=spawner,
   )
   message = _message(share=[ref])
   context = _handle(control, message)
 
-  [(launch, selected_spawner, peer, options)] = context.spawned
-  assert launch.type == 'test'
-  assert launch.spec is spec
-  assert launch.owner_workspace == owner.workspace
-  assert launch.passes == ()
-  assert launch.share == (ref,)
-  assert selected_spawner is spawner
+  [((request, run), peer, options)] = context.spawned
+  assert request.type == 'test'
+  assert run.spec is spec
+  assert request.owner.workspace == owner.workspace
+  assert request.passes == ()
+  assert request.share == (ref,)
   assert peer == ROOT
   assert options['type'] == 'test'
   facts = peers.facts[message.request_id]
@@ -577,7 +577,7 @@ def test_pass_is_denied_for_a_job_run(tmp_path, owner):
   assert "cannot honor 'pass'" in context.denied[0][1]
 
 
-def test_container_run_carries_passes_to_the_host_spawner(tmp_path, owner):
+def test_container_run_carries_passes_to_the_launcher(tmp_path, owner):
   owner = replace(owner, mission_record=mission(top=True))
   run = Container(
     WorkerContainer(
@@ -592,7 +592,7 @@ def test_container_run_carries_passes_to_the_host_spawner(tmp_path, owner):
 
   context = _handle(control, _message(**{'pass': ['github+work']}))
 
-  assert context.spawned[0][0].passes == ('github+work',)
+  assert context.spawned[0][0][0].passes == ('github+work',)
 
 
 def test_share_is_denied_for_a_job(tmp_path, owner):
@@ -679,7 +679,7 @@ def allowance_control(tmp_path, owner):
     artifacts=host.artifacts,
     peers=peers,
     journal=object(),
-    workspace=SimpleNamespace(name='ws', attachments=()),
+    ride='ws',
     session_env={},
   )
   control._types['bro'] = BroType(cast(Any, host))

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from unittest.mock import MagicMock
 
@@ -60,10 +61,9 @@ class TestDirectStartedParty:
     workspace = _workspace(tmp_path)
 
     code = ride.root.run_started_party(
-      _docker_launch(),
+      lambda: nullcontext(_docker_launch()),
       workspace,
       **root_authority(mission(values={'timeout': None})),
-      credential_scope=_scope(),
       container_runtime=MagicMock(),
       runtime_bundle=MagicMock(),
     )
@@ -90,10 +90,9 @@ class TestDirectStartedParty:
 
     assert (
       ride.root.run_started_party(
-        launch,
+        lambda: nullcontext(launch),
         workspace,
         **root_authority(mission(values={'placement': 'unboxed', 'timeout': None})),
-        credential_scope=_scope(),
         container_runtime=MagicMock(),
         runtime_bundle=MagicMock(),
       )
@@ -173,7 +172,7 @@ class TestBrokerStartedParty:
     captured: dict = {}
 
     def fake_run_root(launch, **kwargs):
-      captured['launch'] = launch
+      captured['launch'] = launch()
       captured.update(kwargs)
       return 3
 
@@ -183,7 +182,7 @@ class TestBrokerStartedParty:
 
     assert (
       ride.root._run_via_broker(
-        _docker_launch(),
+        lambda: nullcontext(_docker_launch()),
         workspace,
         **root_authority(record),
         session_env={'IS_SANDBOX': '1'},
@@ -208,7 +207,7 @@ class TestBrokerStartedParty:
     monkeypatch.setattr(
       ride.broker_root,
       'run_root_via_broker',
-      lambda launch, **kwargs: captured.update(launch=launch, **kwargs) or 0,
+      lambda launch, **kwargs: captured.update(launch=launch(), **kwargs) or 0,
     )
     workspace = _workspace(tmp_path, Isolation.UNBOXED)
     launch = ride.root.ProcessLaunch(
@@ -220,7 +219,7 @@ class TestBrokerStartedParty:
 
     assert (
       ride.root._run_via_broker(
-        launch,
+        lambda: nullcontext(launch),
         workspace,
         **root_authority(mission(values={'timeout': None})),
         session_env={},
@@ -240,10 +239,9 @@ def test_a_disabled_broker_refuses_an_unenforceable_finite_deadline(monkeypatch,
   monkeypatch.setattr(ride.root, 'prepare_container', prepare)
   workspace = _workspace(tmp_path)
   code = ride.root.run_started_party(
-    _docker_launch(),
+    lambda: nullcontext(_docker_launch()),
     workspace,
     **root_authority(mission(values={'timeout': 7})),
-    credential_scope=_scope(),
     container_runtime=MagicMock(),
     runtime_bundle=MagicMock(),
   )
@@ -300,9 +298,8 @@ def test_launches_without_a_store_get_no_mint_environment_or_mount(
     )
   else:
     ride.root.run_started_party(
-      launch,
+      lambda: nullcontext(launch),
       workspace,
-      credential_scope=_scope(),
       **root_authority(mission(values={'timeout': None})),
       runtime_bundle=MagicMock(),
       container_runtime=MagicMock(),

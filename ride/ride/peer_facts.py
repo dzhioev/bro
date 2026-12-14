@@ -9,13 +9,10 @@ from typing import TYPE_CHECKING, Any
 from bro.authority.records import dump_values
 from bro.authority.rules import Mission, Prepared
 from bro.mission_types import Extension, PeerDescription, UnattributablePeer
-from bro.monitor.trail_pointer import read, session_pointer
-from bro.workspace.paths import CONTAINER_TREE, workspace_dir
-from ride import pending_launch
-from ride.attachments import Attachment
+from bro.workspace.paths import CONTAINER_TREE
 from ride.configuration_snapshot import SummonAllowance
+from ride.launch_reports import WorkerStarted
 from ride.workspace.metadata import Isolation
-from ride.workspace.model import Workspace
 
 if TYPE_CHECKING:
   from bro.broker.dispatcher import Dispatcher
@@ -23,15 +20,6 @@ if TYPE_CHECKING:
   from bro.broker.runtime import Peer
 
 _UNATTRIBUTABLE = 'cannot attribute the requesting peer'
-
-
-@dataclass(frozen=True)
-class ParentContext:
-  owner: PeerDescription
-  attribution: dict[str, Any]
-  attachments: tuple[Attachment, ...]
-  isolation: Isolation
-  member: str | None
 
 
 @dataclass
@@ -48,18 +36,15 @@ class WorkerFacts:
   allowance: SummonAllowance | None = None
   pending_override: dict[str, Any] | None = None
   credential_applier: Any = None
+  isolation: Isolation | None = None
+  member: str | None = None
 
 
 class PeerFacts:
   """The worker-facts table for one broker root, keyed by mission."""
 
-  def __init__(self, root: WorkerFacts, *, root_tree: Path, root_path: Path):
-    if root.workspace is None:
-      raise ValueError('the root peer needs a workspace')
+  def __init__(self, root: WorkerFacts):
     self._root = root
-    self._root_tree = root_tree
-    self._root_path = root_path
-    self._root_mission: str | None = None
     self._facts: dict[str, WorkerFacts] = {}
     self._journal: Journal | None = None
 
@@ -71,32 +56,29 @@ class PeerFacts:
   def observe_journal(self, event: Event, record: Record) -> None:
     if record.kind == 'root' and event.transition == 'accepted':
       self.add(event.mission, self._root)
-      self._root_mission = event.mission
-    if event.transition in ('started', 'ended'):
-      facts = self._facts.get(event.mission)
-      if facts is not None and facts.workspace is None and facts.expected:
-        facts.workspace = pending_launch.claimed_workspace(event.mission)
 
   def add(self, mission: str, facts: WorkerFacts) -> None:
     if mission in self._facts:
       raise ValueError(f'peer facts already recorded for mission {mission!r}')
     self._facts[mission] = facts
 
-  def note_workspace(
-    self,
-    mission: str,
-    workspace: str,
-    *,
-    records: Path | None = None,
-    artifact_view: PurePosixPath | None = None,
-  ) -> None:
-    facts = self.for_mission(mission)
-    facts.workspace = workspace
-    facts.records = records
-    facts.artifact_view = artifact_view
+  def started(self, mission: str, report: WorkerStarted) -> None:
+    from ride.bro_worker import BroFacts
 
-  def note_published_ports(self, mission: str, ports: tuple[tuple[int, int], ...]) -> None:
-    self.for_mission(mission).published_ports = ports
+    facts = self.for_mission(mission)
+    facts.workspace = report.workspace
+    facts.tree = report.tree
+    facts.records = report.records
+    facts.isolation = report.isolation
+    facts.member = report.member
+    facts.artifact_view = report.artifact_view
+    facts.published_ports = report.published_ports
+    if isinstance(facts.extension, BroFacts) and not facts.expected:
+      facts.extension = replace(
+        facts.extension,
+        placement=replace(facts.extension.placement, isolation=report.isolation),
+        member=report.member,
+      )
 
   def for_mission(self, mission: str) -> WorkerFacts:
     facts = self._facts.get(mission)
@@ -109,11 +91,9 @@ class PeerFacts:
 
   def records_directory(self, mission: str) -> Path:
     facts = self.for_mission(mission)
-    if facts.records is not None:
-      return facts.records
-    if mission == self._root_mission:
-      return self._root_path
-    return workspace_dir(self._workspace(mission, facts))
+    if facts.records is None:
+      raise UnattributablePeer(f'{_UNATTRIBUTABLE} to a records directory')
+    return facts.records
 
   def describe(self, mission_id: str) -> PeerDescription:
     if self._journal is None:
@@ -129,39 +109,17 @@ class PeerFacts:
   def resolve(self, context: Dispatcher, peer: Peer) -> PeerDescription:
     return self._description(self.attributed_mission(context, peer), context.journal)
 
-  def launch_parent(self, mission: str) -> ParentContext:
-    from ride.bro_worker import BroFacts
-
-    if self._journal is None:
-      raise RuntimeError('peer facts have no journal')
+  def _description(self, mission: str, journal: Journal) -> PeerDescription:
     facts = self.for_mission(mission)
-    workspace = Workspace.open(self._workspace(mission, facts))
-    owner = replace(self._description(mission, self._journal, workspace), mission_record=None)
-    return ParentContext(
-      owner,
-      self._attribution(self._journal, owner),
-      workspace.attachments,
-      workspace.isolation,
-      owner.extension.member if isinstance(owner.extension, BroFacts) else None,
-    )
-
-  def _description(
-    self,
-    mission: str,
-    journal: Journal,
-    location: Workspace | None = None,
-  ) -> PeerDescription:
-    facts = self.for_mission(mission)
-    workspace = self._workspace(mission, facts)
-    location = Workspace.open(workspace) if location is None else location
-    tree = facts.tree
-    if tree is None:
-      tree = self._root_tree if mission == self._root_mission else location.tree
+    workspace = self._workspace(facts)
+    tree, isolation = facts.tree, facts.isolation
+    if tree is None or isolation is None:
+      raise UnattributablePeer(f'{_UNATTRIBUTABLE} to a worker location')
     return PeerDescription(
       mission=mission,
       workspace=workspace,
       tree=tree,
-      tree_view=CONTAINER_TREE if location.isolation == Isolation.BOXED else tree,
+      tree_view=CONTAINER_TREE if isolation is Isolation.BOXED else tree,
       type=facts.type,
       expected=facts.expected,
       artifact_view=facts.artifact_view,
@@ -176,8 +134,6 @@ class PeerFacts:
       raise RuntimeError('peer facts have no journal')
     missions = []
     for mission, facts in self._facts.items():
-      if facts.workspace is None and facts.expected:
-        facts.workspace = pending_launch.claimed_workspace(mission)
       record = self._journal.records.get(mission)
       view = record.view() if record is not None else self._journal.evicted_view(mission)
       if view is None:
@@ -204,32 +160,11 @@ class PeerFacts:
     workspaces = []
     for ancestor in context.journal.ancestry(description.mission):
       facts = self.for_mission(ancestor)
-      workspaces.append(self._workspace(ancestor, facts))
+      workspaces.append(self._workspace(facts))
     return tuple(workspaces)
 
-  def attribution(self, context: Dispatcher, peer: Peer) -> dict[str, Any]:
-    return self.attribution_for_mission(context.journal, self.resolve(context, peer).mission)
-
-  def attribution_for_mission(self, journal: Journal, mission: str) -> dict[str, Any]:
-    return self._attribution(journal, self._description(mission, journal))
-
-  def _attribution(self, journal: Journal, description: PeerDescription) -> dict[str, Any]:
-    mission = description.mission
-    attribution: dict[str, Any] = {'workspace': description.workspace, 'type': description.type}
-    if description.extension is not None:
-      attribution['extension'] = dict(description.extension.view())
-    trail_id = read(session_pointer(self.records_directory(mission)))
-    if trail_id is None:
-      record = journal.records.get(mission)
-      trail_id = record.trail_id if record is not None else None
-    if trail_id is not None:
-      attribution['trail_id'] = trail_id
-    return attribution
-
   @staticmethod
-  def _workspace(mission: str, facts: WorkerFacts) -> str:
-    if facts.workspace is None and facts.expected:
-      facts.workspace = pending_launch.claimed_workspace(mission)
+  def _workspace(facts: WorkerFacts) -> str:
     if facts.workspace is None:
       if facts.expected:
         raise UnattributablePeer("the expected worker's launch has not claimed its token yet")
