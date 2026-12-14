@@ -9,6 +9,10 @@ Section 13 lists what it removes, and section 14 what it leaves for a launch on 
 Sections 15 to 17 say how it may be built, where it lands in the code and how it is tested.
 Sections 18 to 20 record the decisions, the details this file fixed on its own, and the evidence it rests on.
 
+Commands carry the names they have at `5c56e4d6`:
+`ride` is the command of the managed-workspace runtime, and `bro` the native engine's.
+Swapping those two names is [#1577](https://github.com/dzhioev/bro/issues/1577), which follows this work and changes nothing else here.
+
 ## 1. Goal, scope and constraints
 
 Goal: every mission is launched the same way, whoever asked for it.
@@ -16,7 +20,7 @@ A mission tree is served by one **broker**, which records every mission and mana
 Every mission is first recorded and pending, and is then run by a **launch** of its own: one run of `ride launch <mission id>`, registered with that broker.
 What differs between missions is only who opened the mission and who starts its launch:
 the operator opens a root and the broker starts its launch at once;
-a session opens a summoned mission, and either the launch of that session starts the new one, or, for a pending summon, the operator does, when and where they choose.
+a session opens a mission with a summon, and either the launch of that session starts the new mission's launch, or, for a pending summon, the operator does, when and where they choose.
 The launcher cannot tell these cases apart.
 A summon that leaves its mission to the operator, the earlier *manual summon*, needs nothing of its own:
 no pending file, no second connection, no supervision shape, no refused options.
@@ -26,12 +30,12 @@ this design builds it for launches on the broker's machine.
 
 What it enables, for example:
 
-- Closing an interactive session that answers a summon suspends the mission instead of failing it,
+- Closing an interactive session that a pending summon opened suspends its mission instead of failing it,
   and `ride resume` continues it as the same summoned session ([#363](https://github.com/dzhioev/bro/issues/363)).
 - A launch for a mission whose broker has ended is refused by name, and no file is left behind to run against ([#1000](https://github.com/dzhioev/bro/issues/1000)).
 - No session is left retrying a broker that is gone, and no launcher writes over a session's terminal ([#1190](https://github.com/dzhioev/bro/issues/1190)).
 - A pending summon takes every option an ordinary summon takes, and says whether it wants an interactive session ([#1187](https://github.com/dzhioev/bro/issues/1187));
-  its session gets what every other session has: an artifact view, a mint directory, shared artifacts and a deadline.
+  the session of its mission gets what every other session has: an artifact view, a mint directory, shared artifacts and a deadline.
 - A credential change is one call to the launch that runs the session, which is applied or fails ([#1021](https://github.com/dzhioev/bro/issues/1021)).
 - A program that starts `ride solo` reads one result, from a path it names,
   and tells an answer from a raise, a failure, a refusal and an error of the framework itself ([#1317](https://github.com/dzhioev/bro/issues/1317)).
@@ -48,15 +52,18 @@ Out of scope, each with where it belongs:
   a broker ends with its root mission (§3.1), so a resumed root starts a new tree, as before this design;
 - pending summons of mission types other than `bro`:
   the mechanism carries any type (§3.4), and this design turns it on for `bro`;
-- the operator talking to a root mission as a summoning session talks to its child;
+- the operator talking to a root mission as a session talks to a mission it opened;
 - identifying which process of a session sends a request on its channel ([#1308](https://github.com/dzhioev/bro/issues/1308));
-- reconnecting a launch to its broker in place after their connection closed (§5.3).
+- reconnecting a launch to its broker in place after their connection closed (§5.3);
+- removing the records, logs and audits that brokers and launches leave (§11):
+  how long they are kept is [#1576](https://github.com/dzhioev/bro/issues/1576).
 
 Constraints:
 
 - core imports no other workspace member, and `bro.broker` stays the consumer-neutral messaging layer (`bro/broker/AGENTS.md`);
-- backward compatibility of interfaces is not a constraint (`AGENTS.md`, "Conventions"),
-  and mission trees, workspaces and launch tokens from before this design are not kept working by the new programs (§15);
+- backward compatibility of interfaces is not a constraint (`AGENTS.md`, "Conventions"):
+  a mission tree and a launch token from before this design are not kept working by the new programs,
+  while a workspace from before resumes as its own root (§15);
 - a violated assumption fails fast, teardown goes through context managers,
   and no outcome is inferred from a request that timed out (§5.3).
 
@@ -65,6 +72,7 @@ Constraints:
 - **Mission** — one unit of work that one worker undertakes.
   Every mission has an id, a mission type, a **parent**, which is the mission whose worker asked for it, or the operator,
   and a **request**: what whoever opened it fixed (§4.2).
+  To **open** a mission is to have the broker record it from its request.
 - **Mission type** — a registered kind of mission: `bro`, `webview`, `benchmark`.
   A type declares the options a request may set and says what its worker is.
   The code calls it a worker type now (`bro/worker_types.py`); this design uses the one name (§16).
@@ -76,8 +84,8 @@ Constraints:
 - **Operator** — the party that runs `ride` commands from outside any session:
   a person at a terminal, or a program acting for one.
 - **Summon** — a request a worker sends to open a mission; the worker's mission becomes the new mission's parent.
-  An **ordinary summon** is launched at once, on the machine of its parent's launch.
-  A **pending summon** leaves the mission for a launch the operator starts:
+  The mission an **ordinary summon** opens is launched at once, on the machine of its parent's launch.
+  A **pending summon** leaves its mission for a launch the operator starts:
   on this machine or, later, another one, by hand or from a program.
   It replaces the *manual summon*.
 - **Mission tree** — a root mission and every mission below it.
@@ -86,27 +94,48 @@ Constraints:
   A broker has a **broker id**.
 - **Launch** — one run of `ride launch <mission id>`, the **launcher** (§3.2).
   A launch runs the worker of exactly one mission, and has a **launch id**.
+  To **launch** a mission is to start a launch for it;
+  a mission has no launch while it waits for one, and a resumed mission has had several.
 - **Channel** — a connection to a broker, which the broker provisions and tells apart by its secret.
   A **mission channel** is the one a mission's worker uses (`bro/reference/ride.md`, "The broker channel");
   a **launcher channel** is a launch's (§5.1);
   the **operator channel** is the one the operator's commands use.
-- **Configuration snapshot**, or snapshot — the configuration a tree's launches on one machine work under,
+- **Configuration snapshot**, or snapshot where the context leaves no doubt — the configuration a tree's launches on one machine work under,
   read once by the first of them (§6.1).
-  The code and the permission pages call it a reading.
+  It was the *reading* of the code and of the permission pages, which take this name (§16).
 - **Workspace** — the directory a worker runs in, with its records, under `<runtime root>/workspaces/<name>/` (`bro/reference/ride.md`, "Workspaces").
   A session has one, and so has a `webview` mission's browser container; a job has none.
-  A workspace's **session record** is the file that holds what a resume needs (`resume.json`).
+  A session placed with `join`, a **joined member**, runs in the workspace of its parent's session and keeps its own records under it.
+  A workspace's **session record** is the file that holds what a resume needs (`resume.json`); a joined member has none.
 - **Result** — how a mission ended, with its text; it goes to the mission's parent (§9.1).
 - **Launch record** — the file a launch leaves, saying what happened to it (§9.3).
 - **Mission audit** — the broker's durable log of every mission's events, which was the launch audit.
 - **Runtime root** — `$XDG_DATA_HOME/ride`, or `~/.local/share/ride` (`bro/workspace/paths.py`).
 
 The terms of the permission model are those of `bro/reference/permission_model.md`:
-option, descriptor, authority, base, gift, cap, the use rule, the gift rule, admission checks and joint start.
+option, descriptor, atom, authority, base, gift, cap, the use rule, the gift rule and admission checks.
+That page takes this file's words for four of its own (§16):
+
+- a principal **opens** a mission with a request, where the page said *starts* and *start request*;
+- the principal that opens a mission is its **parent**, where the page said *starter*;
+- the atom that permits opening a mission of a type is the type's **type atom**, where the page said *start atom*;
+- a request that a mission sends and the operator completes is a **joint request**, where the page said *joint start*.
+  Its two steps keep their names, *prepare* and *commit*.
+
 **The operator's limits** are the authority that model checks every act of the operator against, read from the `operator` entry of `~/.bro.json`.
-Placement, harness, recipe, hold, talk, joined member, summon allowance and artifact ref are those of `bro/reference/ride.md`.
+Placement, harness, recipe, hold, talk, summon allowance and artifact ref are those of `bro/reference/ride.md`.
 
 A mission is in one of five **states**, defined in §4.1: pending, running, suspended, ended, refused.
+
+This file, and every surface this design rewrites, keeps four verbs to one meaning each:
+
+- a mission is **opened**, by the operator's root command or by a summon;
+- a summon is **sent** by a worker and checked by the broker;
+- a mission is **launched**, each time a launch is started for it;
+- a worker is **started**, by the launch that runs its mission.
+
+So a summon is never launched, and what a summon opens is a mission and nothing else:
+not "a summon", not "a launch", and not a quest, a word this design retires (§10).
 
 ## 3. The programs
 
@@ -121,7 +150,12 @@ The process resolves its runtime bundle and re-executes into it, as now, and the
 4. provisions its operator channel and writes `operator.json` in its directory, mode 0600:
    the channel's address with its secret, the broker's runtime reference, its id and its process id;
 5. mints the root mission's id and opens the root mission with the request of step 1 and the operator as its parent (§4.2);
-6. mints a launch id and starts `ride launch <root mission id> --launch <launch id>` with the options of the launch, as its child, on its own terminal and streams.
+6. mints a launch id and starts `ride launch <root mission id> --launch <launch id>` with the options of the launch, from the broker's runtime (§3.3),
+   as the broker's child, in the broker's process group and on the broker's terminal and streams.
+
+The broker, its root mission's launch and that launch's worker therefore share the terminal's foreground process group, as a root's process and its session do now.
+Ctrl+Z stops the three together and `fg` continues them, whether the terminal sends the stop, an unboxed session's program stops its own group,
+or the launch stops its group after a boxed session's detach key (`bro/reference/ride.md`, "Ctrl+Z: suspend and resume").
 
 A broker holds, for its tree:
 the journal of missions and their chat, each mission's record (§6.3), its table of launches, deadlines (§4.7), which worker may read which artifact (§8), the operator channel, and the mission and artifact audits.
@@ -136,11 +170,13 @@ A broker ends when its root mission has ended or was refused (§4.5), or when it
 A root mission whose launch exits without registering ends `failed` with reason `launch`, and one whose launch is lost ends `lost`,
 so neither leaves a broker waiting.
 
+While its root mission's launch owns a terminal, the broker writes its own output to `broker.log` in its directory and forwards SIGINT to that launch, as a root's process does now.
+A broker whose root mission's launch owns no terminal, as under a program that started `ride solo`, ends on SIGINT as it does on SIGTERM.
+
 Ending on a signal, it ends its root mission with reason `killed` where that is still running.
 Ending in any way, it ends every mission below its root mission (§4.5).
 It asks every registered launch to stop its worker and waits for their reports up to 60 seconds,
-closes every channel, delivers the root mission's result (§9.1), removes `operator.json`, its mission index and the tree's artifact store, and releases its lock.
-While its root mission's launch owns a terminal, the broker writes its own output to `broker.log` in its directory and forwards SIGINT to that launch, as a root's process does now.
+closes every channel, delivers the root mission's result (§9.1), removes `operator.json`, the snapshot and the tree's artifact store, and releases its lock.
 
 ### 3.2 The launcher: `ride launch`
 
@@ -148,31 +184,43 @@ While its root mission's launch owns a terminal, the broker writes its own outpu
 It names no bro and no prompt: the mission's request holds them.
 A launch does this, in order:
 
-1. takes the launch id of `--launch`, or mints one, creates `launches/<launch id>/` under the runtime root,
+1. takes the launch id of `--launch`, or mints one, creates `launches/<launch id>/` under the runtime root where what started it has not (below),
    takes that directory's lock and writes the first phase of its launch record (§9.3);
 2. finds the broker that lists the mission (§11).
    Exactly one live broker must list it.
    When none does, the launch ends refused with `no running broker lists mission <id>`,
    and when an ended broker's directory lists it, with `mission <id> belonged to broker <broker id>, which has ended`;
-3. loads the tree's configuration snapshot on this machine, or takes it (§6.1);
-4. registers with the broker (§5.1), saying which mission it is for and what its command line asks (§3.3);
-5. answers the broker's calls (§5.2): it prepares the mission where the broker asks, and on `start` prepares the worker's workspace, credentials and artifact directories, starts the worker and reports it started;
-6. while the worker runs, serves the calls that concern its mission and the missions its worker opens;
-7. when the worker has ended, reports that and waits for the broker to release it;
-8. keeps or drops the workspace by the rules that hold now, writes the second phase of its launch record, and exits with the status §9.2 gives.
+3. registers with the broker (§5.1), saying which mission it is for and what its command line asks (§3.3);
+4. answers the broker's calls (§5.2): it prepares the mission where the broker asks, and on `start` prepares the worker's workspace, credentials and artifact directories, starts the worker and reports it started.
+   Before the first call that needs configuration it loads the tree's configuration snapshot on this machine, or takes it (§6.1);
+5. while the worker runs, serves the calls that concern its mission and the missions its worker opens;
+6. when the worker has ended, reports that and waits for the broker to release it;
+7. keeps or drops the workspace by the rules that hold now, writes the second phase of its launch record, and exits with the status §9.2 gives.
 
-A step that fails ends the launch at step 8 with the outcome §9.2 names for it.
+A step that fails ends the launch at step 7 with the outcome §9.2 names for it.
 A launcher opens no mission, decides no permission, and does nothing to a mission the broker did not ask for.
 
 A launch is started in one of three ways, and is the same program in each:
 
 - by the broker, for its root mission (§3.1);
-- by another launch, when the broker calls `spawn` on it for an ordinary summon's mission (§4.2);
-- by the operator, for a pending summon's mission or to resume a suspended one (§4.6).
+- by another launch, when the broker calls `spawn` on it for a mission an ordinary summon opened (§4.2).
+  The starting launch creates the new launch's directory with its `launcher.log`,
+  and starts the new launch from the runtime it runs itself (§3.3), with no terminal and in a process group of its own;
+- by the operator, for a mission a pending summon opened, or to resume a suspended one (§4.6).
+
+Whoever starts a launch learns of its exit: the broker for its root mission's launch, a launch for those it started on `spawn`, which it reports (§5.2).
 
 Its streams:
-an interactive launch gives its terminal to the worker and writes its own output to `launcher.log` in its directory;
-any other launch writes its log lines to stderr and to that file, and nothing to stdout.
+
+- an interactive launch, whose worker owns its terminal, writes its own output to `launcher.log` in its directory.
+  Before the worker starts and after it has ended it writes to the terminal as well,
+  so that the progress of what it prepares, an image build among it, and the resume hint stay on the screen;
+- a launch started on `spawn` reads no input and has that `launcher.log` as its output,
+  so that what a launcher prints before it fails is kept;
+- any other launch writes its log lines to stderr and to `launcher.log`, and nothing to stdout.
+
+A worker that owns no terminal has its output read by its launch, which keeps the tail it reports (§5.2).
+A launch that has a stderr of its own, the last kind above, copies that worker's error stream to it as it arrives, where a harness's diagnostics land now.
 
 ### 3.3 What a command line fixes
 
@@ -180,16 +228,37 @@ A mission's request holds what the mission is; a launch's options say how this r
 
 | On `ride along` and `ride solo` | Goes to |
 |---|---|
-| the bro, the prompt, `--boxed`, `--unboxed`, `--hold`, `--llm`, `--harness`, `--cred`, `--grant`, `--revoke`, `--limit`, `--export`, `--repo`, `--into`, `--tree`, `--env` | the root mission's request |
+| the bro, the prompt, `--boxed`, `--unboxed`, `--hold`, `--llm`, `--harness`, `--cred`, `--grant`, `--revoke`, `--limit`, `--repo`, `--into`, `--env`, `--session-log` | the root mission's request |
 | `along` or `solo` | the request: an interactive session, or a one-shot one |
-| `--workspace`, `--drop`, `--keep`, `--no-trails`, `--from-trail`, `--at`, `--session-log`, `--record` | the launch, as options of `ride launch` |
-| `--result`, `--runtime-bundle` | the command itself (§9.1, and its runtime) |
+| `--workspace`, `--tree`, `--drop`, `--keep`, `--no-trails`, `--from-trail`, `--at`, `--record` | the launch, as options of `ride launch` |
+| `--runtime-bundle` | the command and the launch it starts (below) |
+| `--result` | the command itself (§9.1) |
 
-`ride launch <mission id>` takes the options of the launch,
-and, for a pending summon's mission, the operator's overrides of what the summon set:
-`--interactive` or `--one-shot`, `--boxed` or `--unboxed`, `--hold`, `--llm`, `--harness`, `--cred`, and a credential kind in `--grant` or `--revoke`.
-It refuses every other part of a request, since the mission's parent fixed it.
-For a mission that is not a pending summon's it takes the options of the launch alone.
+Five of these need more than a column:
+
+- `--tree`, like `--workspace`, names a place on the launch's machine, so whoever starts the launch gives it.
+  It needs an unboxed session without an attachment, which the launch checks when it prepares the mission.
+- `--repo` enters the request as the operator gave it, a path made absolute or a URL.
+  The launch resolves it to a checkout or a managed mirror, and to its base;
+  a path that names no checkout fails the mission with reason `launch` (§4.5).
+- `--env NAME=VALUE` additions are the tree's.
+  The broker gives the root mission's additions to the launch of every session of the tree, at `start`.
+  `--session-log LEVEL` is the addition `BRO_LOG_LEVEL=LEVEL`, as now.
+- `--from-trail` and `--at` are the launch's, which alone reads a trail,
+  but the trail supplies two defaults of the request:
+  in its `prepare` answer (§6.2) the launch takes the harness and the recipe the trail declares where the request sets none,
+  and refuses a request whose bro or harness is not the trail's.
+- `--runtime-bundle` names the runtime of the command it is given to, `ride along`, `ride solo` or `ride launch`.
+  A launch that the broker or another launch starts runs the runtime of what started it,
+  which runs that runtime's own `ride` and passes the flag on where its runtime is a given one.
+
+`ride launch <mission id>` takes the options of the launch and `--runtime-bundle`,
+and, for a mission a pending summon opened, the operator's overrides of what the summon set:
+`--interactive` or `--one-shot`, `--boxed` or `--unboxed`, `--hold`, `--llm`, `--harness`, `--cred`, a credential kind in `--grant` or `--revoke`,
+and `--session-log`, which sets that session's own level in place of the tree's.
+It refuses every other part of a request, since the mission's parent fixed it,
+and `--from-trail`, since a summoned mission continues no trail.
+For a mission that no pending summon opened it takes the options of the launch and `--runtime-bundle` alone.
 
 ### 3.4 What a mission type gives a launcher
 
@@ -207,9 +276,11 @@ A type that accepts pending summons also says how its worker is presented to an 
 ### 3.5 `ride resume` and the other commands
 
 `ride resume [flags] <workspace>` reads the workspace's session record.
+Its flags are a resume's now, `--cred`, `--grant`, `--revoke`, `--limit` and `--llm`, with `--record` for the launch and, where the command is a broker, `--result`.
 
 - Where the record names a mission, that mission's broker is running, and the broker reports the mission suspended and last run in this workspace,
   the command replaces itself with `ride launch <mission id> --resume <workspace>` and the flags (§4.6).
+- Where that broker reports the mission running, the command refuses, naming the mission's launch: the session is still open.
 - Otherwise it is a broker, as `ride along` is:
   it opens a root mission with the request the record holds and the flags of the resume, and starts `ride launch <root mission id> --resume <workspace>`.
   Where the record named a mission, it says in one line why the session starts as its own root:
@@ -231,7 +302,7 @@ The other verbs are unchanged.
 | ended | over, with outcome `ok`, or `failed` and a reason | by a result, or one of the ends of §4.5 |
 | refused | over without ever having run | when a check refuses it (§4.2) |
 
-Every mission is pending first, an ordinary summon's for the moment it takes to start its launch and prepare its worker.
+Every mission is pending first, the mission of an ordinary summon for the moment it takes to start its launch and prepare its worker.
 A mission that was refused, or whose worker could not be started, has no running state in its history, which is how the journal shows that it never ran.
 Which launch is registered for a pending mission is a field of its record, not a state.
 A session frozen by Ctrl+Z is running: its worker exists.
@@ -246,61 +317,71 @@ the reply to any request the broker does not carry out keeps the outcome `denied
 ### 4.2 Opening, checking and starting
 
 The request kind that opens a mission is `open`, which was `launch`.
-A mission's request holds its type, the option values its opener set, its gift and cap,
+A mission's request holds its type, the option values whoever opened it set, its gift and cap,
 and content no permission governs: the prompt, whether the session is interactive, `into`, `share` refs, the attachment and the environment additions.
+A session's default hold follows from that content and its placement:
+`unattended` for a one-shot session, and for an interactive one `attended` when boxed and `guided` when unboxed.
 The broker records a mission as pending before it checks anything.
 A mission is checked in full as soon as its options are complete.
 
+The broker waits for a launch's `prepare` answer without holding back its other requests.
+A check that follows one therefore runs against the tree as it then stands:
+the mission's own state, which a cancel or the end of its parent may have changed, in which case nothing more is done for it,
+and the authorities, which an override may have changed.
+
 **A root.**
 The broker opens it from its command line (§3.1) and starts its launch.
-When that launch registers, the broker calls `prepare` on it (§6.2) and checks the result as a start by the operator (§6.3).
+When that launch registers, the broker calls `prepare` on it (§6.2) and checks the result as a request by the operator (§6.3).
 A failed check makes the mission refused.
 Otherwise the broker records the descriptor and authority, provisions the mission channel and calls `start`.
 
 **An ordinary summon.**
 
-1. The broker calls `prepare` on the launch of the parent, which prepares the start in full.
-   Where that launch is gone, the mission is refused.
-2. The broker checks the prepared start (§6.3).
-   A failed check makes the mission refused, and the request is answered `denied` with the check and the permission it names.
+1. The broker calls `prepare` on the launch of the parent, which prepares the request in full.
+2. The broker checks the prepared request (§6.3).
+   A failed check makes the mission refused, and the summon is answered `denied` with the check and the permission it names.
 3. Otherwise the broker records the descriptor and authority and sends the `accepted` mark.
    It mints a launch id and calls `spawn` on the launch of the parent,
    which starts `ride launch <mission id> --launch <launch id>` on its machine.
 4. When that launch registers, the broker provisions the mission channel and calls `start` on it.
 5. The launch starts the worker and reports it, and the mission is running.
 
-A launch that could not be spawned, has not registered 60 seconds after `spawn`, could not start the worker,
-or has not reported it started within 1800 seconds, ends the mission `failed` with reason `launch`.
+A launch that could not be spawned, exited before it registered, or could not start the worker ends the mission `failed` with reason `launch`.
+Each is known when it happens: from the answer to `spawn`, from the `exited` report of the launch that spawned it (§5.2), and from the answer to `start`.
+The mission's record carries the exit status or signal and the output tail where there is one.
+A launch that has not reported its worker started within 1800 seconds ends the mission the same way;
+that is the one bound on starting a worker, as now.
 
 **A pending summon** carries `pending: true`.
 It may set every option an ordinary summon may, except a placement of `join`, and may say that it wants a one-shot session; it gets an interactive one otherwise.
 
 1. The broker calls `prepare` on the launch of the parent,
    which for a pending summon maps the request's fields to option values, without defaults,
-   and supplies what the parent's side contributes: the parent session's current trail id, and the attachment a child inherits with the path of the parent's tree.
-2. The broker runs the prepare-time checks of a joint start (`bro/reference/permission_model.md`, "Joint starts"):
-   the start atom and the values the request set, matched with conditions on unset options counted as met, and the gift's recipients against the parent's own.
+   and supplies what the parent's side contributes: the parent session's current trail id, and the attachment the new mission inherits with the path of the parent's tree.
+2. The broker runs the prepare-time checks of a joint request (`bro/reference/permission_model.md`, "Joint requests"):
+   the type atom and the values the request set, matched with conditions on unset options counted as met, and the gift's recipients against the parent's own.
    It checks that the parent may read every `share` ref.
    A failed check makes the mission refused.
 3. Otherwise the broker keeps the request and sends the `accepted` mark.
    The mission stays pending, without a bound, until the operator starts a launch for it.
-   The summon's reply names the mission id and the command: `<runtime>/venv/bin/ride launch <mission id>`, with the summoning session's own runtime.
+   The summon's reply names the mission id and the command, `<runtime>/venv/bin/ride launch <mission id>`:
+   the `ride` of the runtime the parent's launch runs, with its `--runtime-bundle` where that runtime is a given one.
 4. When a launch registers for it (§4.3), the broker combines the request with the operator's overrides the launch brought:
    for each of them the operator's value replaces the summon's.
-   It calls `prepare` on that launch and checks the result as the commit of a joint start (§6.3).
+   It calls `prepare` on that launch and checks the result as the commit of the joint request (§6.3).
    A failed check leaves the mission pending and releases the launch, which ends refused (§9.2).
 5. Otherwise the broker records the descriptor and authority, provisions the mission channel and calls `start`.
 
 ### 4.3 Which launch may register for a mission
 
-- A mission whose launch the broker started or asked for, a root's or an ordinary summon's, accepts the launch with the id the broker minted, and no other.
+- A root mission, and a mission an ordinary summon opened, accept the launch with the id the broker minted for them, and no other.
 - A pending summon's mission that is pending and has no launch accepts a launch the operator starts.
 - A suspended mission accepts a resume that names the workspace its last launch reported, or a restart (§4.6).
 - A mission with a registered launch refuses another, and the refusal names that launch and its workspace.
 - A running, ended or refused mission refuses a launch, and the refusal names the state.
 
 A registered launch that ends, or whose connection closes, before it reports its worker started is no longer registered.
-So a pending summon's launch that failed is retried by starting another, and two launches never run one mission.
+So where a launch of a pending summon's mission failed, starting another retries it, and two launches never run one mission.
 
 ### 4.4 Running
 
@@ -323,8 +404,8 @@ A mission ends in one of these ways, and the first that happens decides:
 | lost | `failed`, reason `lost` | its launch is lost, and it is not a pending summon's mission (§5.3) |
 | deadline | `failed`, reason `timeout` | §4.7 |
 | cancel | `failed`, reason `cancelled` | its parent's `cancel` request |
-| parent gone | `failed`, reason `orphaned` | its parent ended or was suspended |
-| signal | `failed`, reason `killed` | the broker received a signal; this ends its root mission |
+| parent gone | `failed`, reason `orphaned` | its parent ended, was suspended, or drained its missions (below) |
+| signal | `failed`, reason `killed` | the broker received a signal (§3.1); this ends its root mission |
 
 After its own result or raise a worker ends by itself, as now.
 For every other end that finds the worker running, the broker calls `stop` on its launch, which ends the worker as a root's teardown ends a child now:
@@ -334,6 +415,12 @@ This holds for every mission alike; no worker is left running without a mission.
 When a mission ends or is suspended, every mission whose parent it is ends `orphaned`, and so on down the tree.
 A broker's end is that cascade from its root mission.
 The workspace of a session ended this way is kept or dropped by the rules that hold now, and a kept one resumes as its own root (§3.5).
+
+A session that is about to exit cleanly while missions it opened still run asks for that cascade first, with the `drain` request it sends now,
+since a joined member runs inside that session's container and has to finish before the container goes.
+`drain {prepare: true}` bars new missions below the session;
+`drain {}` ends every mission below it `orphaned`, the deepest first, and is answered when the launch of each has reported its worker ended.
+A mission the session opened before that and whose checks are still under way ends with the rest (§4.2).
 
 ### 4.6 Suspension and resumption
 
@@ -348,7 +435,7 @@ It becomes suspended, from running, when:
 On suspension the broker records the reason, `closed` or `lost`, sends its parent the `suspended` mark, which wakes the parent's session, and closes the mission channel.
 The missions below it end `orphaned` (§4.5), and its deadline keeps running (§4.7).
 What its parent sends it meanwhile is journaled, and the resumed session's watch replays it, as it replays retained chat now.
-Its parent reads the state with `quest check` and `quest list`, and may end it with `quest cancel`.
+Its parent reads the state with `mission check` and `mission list`, and may end it with `mission cancel` (§10).
 
 A launch writes its mission's id and its broker's id into the workspace's session record when it starts the session.
 A suspended mission is run again by `ride resume <workspace>` on the workspace its last launch reported (§3.5):
@@ -367,7 +454,7 @@ An ordinary summon's mission whose launch is lost ends `lost`, and so does a roo
 A mission's `timeout` option is a number of seconds or `none`.
 The deadline is armed when the mission is first running and stays armed while it is suspended.
 When it passes, the mission ends `timeout` (§4.5).
-An ordinary summon defaults to 1800 seconds, as now;
+The mission of an ordinary summon defaults to 1800 seconds, as now;
 a pending summon's mission and a root default to `none`.
 
 ## 5. A launch's connection
@@ -375,6 +462,7 @@ a pending summon's mission and a root default to `none`.
 ### 5.1 Registering
 
 A launcher reads `brokers/<broker id>/operator.json`, connects to the operator channel and sends `operator.attach` with its launch id.
+It holds the lock the operator's commands hold for their exchanges now, since the operator channel serves one connection at a time.
 The broker provisions a launcher channel and answers with its endpoint.
 The launcher connects to it and sends `hello`:
 its launch id, its mission, its machine, process and runtime, whether it is a resume and of which workspace, and the operator's overrides from its command line.
@@ -403,6 +491,10 @@ From the launch to the broker:
 | `hello` | §5.1 |
 | `started` | its worker started: its workspace, isolation, member name and published ports where it has them |
 | `ended` | its worker ended: its exit code or signal, its output tail, and whether it can be continued |
+| `exited` | a launch it started on `spawn` exited: that launch's id, its exit code or signal, and the tail of its `launcher.log` |
+
+The broker acts on `exited` only for a launch that never registered (§4.2);
+the end of a registered launch reaches it as that launch's own reports, or as its closed connection (§5.3).
 
 From the broker to the launch:
 
@@ -410,10 +502,10 @@ From the broker to the launch:
 |---|---|
 | `prepare` | what §6.2 lists: for its own mission, for a summon its worker sent, or for a change of its mission's options |
 | `spawn` | starting `ride launch` for a mission its worker opened, with the launch id given |
-| `start` | starting its worker: the mission's record, its request's content and its mission channel's endpoint |
+| `start` | starting its worker: the mission's record, its request's content, the tree's environment additions (§3.3) and its mission channel's endpoint |
 | `stop` | ending its worker |
 | `apply` | a credential or authority change (§7) |
-| `store`, `materialize` | artifact bytes (§8) |
+| `store`, `materialize`, `discard` | artifact bytes (§8) |
 | `release` | nothing: it carries the mission's final record, after which the launch finishes |
 
 ### 5.3 Timeouts, and a closed connection
@@ -440,10 +532,13 @@ Neither end reconnects in place.
 ### 6.1 The configuration snapshot
 
 A tree has one configuration snapshot on each machine it has launches on.
-The first launch of the tree on a machine reads the machine's `~/.bro.json`, the credential store's default picks and the home settings, once,
-and writes them as `brokers/<broker id>/snapshot.json`, created exclusively.
-Every later launch of that tree on that machine loads the file and reads none of those sources.
-Each launch adds what its own installation declares: the bros, harnesses, providers, mission types and credential kinds of the runtime it runs.
+The first launch of the tree that needs configuration on a machine reads the machine's sources once,
+`~/.bro.json` and the credential store's default picks,
+and writes them as it read them to `brokers/<broker id>/snapshot.json`, created exclusively.
+Every later launch of that tree on that machine loads the file and reads neither source.
+Each launch interprets the snapshot with what its own installation declares:
+the bros, harnesses, providers, mission types and credential kinds of the runtime it runs, and that installation's home settings, which ship in it.
+The file holds the sources unparsed, so launches that run different runtimes read one snapshot, each with its own code.
 
 So a configuration edit never reaches a running tree on the machine the tree started on, as now,
 and a launch on another machine works under that machine's configuration.
@@ -452,45 +547,55 @@ its defaults, its base authority, the operator's limits its launch is checked ag
 A broker takes no snapshot.
 
 `bro/reference/permission_model.md` states the rule as "a root starts with a new reading, and every other mission carries its starter's";
-it becomes "a mission carries the snapshot its tree has on the machine its launch runs on".
+it becomes "a mission carries the configuration snapshot its tree has on the machine its launch runs on".
 
 ### 6.2 What a launch supplies
 
-For a start, in its `prepare` answer, a launch supplies:
+For a request, in its `prepare` answer, a launch supplies:
 
 - the **descriptor**: the request's option values with every default filled in and validity checked, under its snapshot;
 - the **resolved recipe**;
-- the **base** of the new mission: what the snapshot's configuration and the target's declaration grant, as serialized entries,
-  without the entries that permit a bro its own configured credentials;
-- the **configured picks** of this start: for each credential kind the target holds under the descriptor's harness and provider, the instance its configuration picks;
+- the **base** of the new mission: what the snapshot's configuration and the target's declaration grant, in the recorded form of an authority.
+  An entry that permits a bro its own configured credentials stays where it stands in the base and travels by the name of its condition, `configured=<kind>+<instance>`,
+  so a `revoke` or a `limit` of a configuration layer bounds it as now;
+- the **configured picks** of this request: for each credential kind the target holds under the descriptor's harness and provider, the instance its configuration picks;
 - the **operator's limits** of its snapshot;
 - the **allowance cap** its configuration sets for the target, and for a root the root allowance;
 - whether the target is attachable;
-- for a summon, the parent session's current trail id, which the child's provenance and the audit carry.
+- for a summon, the parent session's current trail id, which the new mission's provenance and the audit carry,
+  and the attachment the new mission inherits, with the path of the parent's tree.
+
+A launch maps a bare credential kind in a request's `grant` or `revoke` to the option values that add and drop it;
+the request's other `grant`, `revoke` and `limit` entries are the broker's to resolve (§6.3).
+A launch that cannot prepare a request answers with the fault, a validity check that failed or a source of its snapshot it could not read or validate,
+and the broker treats that as a failed check.
 
 A launch prepares its own mission for a root and for a pending summon's mission, and prepares the missions its worker opens with ordinary summons.
-For a pending summon its worker sends, it supplies the option values of the request's fields, that trail id, and the attachment a child inherits (§4.2).
+For a pending summon its worker sends, it supplies the option values of the request's fields, that trail id and that attachment (§4.2),
+and the configured picks where the request sets both the harness and the recipe.
 For a change of its mission's options it supplies the new descriptor and the operator's limits.
 A launch computes these with the code that computes them in a root's process now (`ride/ride/authority_scope.py`, `ride/ride/authority_reading.py`).
 
 ### 6.3 What the broker checks and records
 
-The broker checks what a launch supplies against its own declarations first.
+The broker resolves a request's `grant`, `revoke` and `limit` entries into its gift and its cap under its own declarations,
+forwarding a plain grant with the parent's own recipients, as now.
+It checks what a launch supplies against those declarations first.
 A descriptor, base, gift or cap that names a mission type, an option, a credential kind or a value the broker's installation does not declare is refused, and the refusal names it.
-Nothing else of the two installations is compared, so a launch may run a different runtime as long as the starts it prepares stay within what the broker declares.
+Nothing else of the two installations is compared, so a launch may run a different runtime as long as the requests it prepares stay within what the broker declares.
 
 Then it runs the rules of the permission model, unchanged:
 
 - for an ordinary summon, the use rule and the gift rule against the parent's authority, and the admission checks, the summon allowance among them;
-- for a pending summon's mission at its launch, the commit of a joint start:
-  the start atom and every option the operator did not override against the parent's authority as it stands,
+- for a pending summon's mission at its launch, the commit of the joint request:
+  the type atom and every option the operator did not override against the parent's authority as it stands,
   the options the operator overrode against the operator's limits the launch supplied,
   the gift rule on the final descriptor, and the parent's allowance;
-- for a root, a start by the operator: everything against the operator's limits;
+- for a root, a request by the operator: everything against the operator's limits;
 - for `ride override`, the override's checks, against the operator's limits supplied by the mission's launch.
 
-The entries that permit a bro its own configured credentials are evaluated with the configured picks supplied for the start being checked:
-`bro.cred=<kind>+<instance>` is usable in that start when the picks give `<kind>` the instance `<instance>`.
+An entry conditioned on `configured=<kind>+<instance>` holds for the request being checked when the configured picks supplied for that request give `<kind>` the instance `<instance>`.
+At the prepare-time check of a pending summon for which no picks were supplied it counts as met, as a condition on an unset option does.
 
 A mission's allowance is its parent's less one, lowered to the cap the launch supplied; a root's is the root allowance.
 
@@ -501,8 +606,8 @@ It answers a session's `authority` request from that record.
 
 A launch hydrates its worker's credentials from its own machine's store, for the picks in the mission's descriptor,
 and checks there that they exist, after the broker admitted the mission.
-A missing required instance fails the start, naming it:
-a root's or an ordinary summon's mission ends `failed` with reason `launch`, and a pending summon's stays pending for another launch (§4.3).
+A missing required instance fails the `start` call, naming it:
+a root, or the mission of an ordinary summon, ends `failed` with reason `launch`, and a pending summon's mission stays pending for another launch (§4.3).
 
 A change to a running session, `ride override <mission>`, goes like this:
 
@@ -513,6 +618,7 @@ A change to a running session, `ride override <mission>`, goes like this:
    and then writes the new values into the workspace's session record in one atomic write.
    For a change of authority alone it only writes the session record.
    That write is the commit point.
+   A joined member has no session record: its credential change commits where its store commits, and its change of authority alone in the broker's record.
    The launch gives up, with the session unchanged, when it has not reached the point where the session's store commits within 15 seconds.
 4. The launch answers `applied` or an error.
    On `applied` the broker commits its record, journals the change, which the session's watch reports, and answers the operator `applied`.
@@ -526,24 +632,37 @@ No receipt is written, and a workspace is not kept after a clean exit for the sa
 
 ## 8. Artifacts
 
-What an artifact ref is, who may read one, and the `artifact` commands and tools do not change (`bro/reference/ride.md`, "Sharing artifacts between peers").
+What an artifact ref is, and how one passes between missions, do not change (`bro/reference/ride.md`, "Sharing artifacts between peers"):
+a mint reaches the minter and every mission above it, and a share hands a ref down to a mission the sharer opened.
+The operator is the root mission's parent (§9.1), and the same two rules serve it:
+a mint reaches the operator too, so `ride artifact list` names every ref minted in the tree and `ride artifact fetch` copies any of them out,
+and `ride artifact share` hands a path or a ref down to any mission of the tree, as now.
+Publishing a ref to the operator is therefore no act of a session's:
+the `bro.export` option, the `--export` flags, the `export` field of the `summon` tool and `artifact export` go away.
+
 The work divides:
 
-- the broker keeps **reach**: which worker may read which ref, the tree's byte account and its cap, the operator's reach, and the audit;
+- the broker keeps **reach**: which worker may read which ref, the tree's byte account and its cap, and the audit;
 - a launch keeps **bytes** for its worker: it stores an object when the worker mints, materializes a ref into the worker's view or private copy, and provisions the worker's mint directory and view.
 
 A tree's objects live in one store directory per machine, `brokers/<broker id>/artifacts/` under the runtime root (§11), which every launch of the tree on that machine uses.
-Objects are named by their digest and written by rename, so launches share the directory without a lock.
+Objects are named by their digest and published by a link or a rename from a staging name of their own, so launches write them without a lock.
+A view, or an unboxed workspace's private copies, is written under a lock file of its own:
+a joined member's launch and the launch of the session it joined materialize into one directory, and two of them placing one ref would collide.
 
 - **Mint**: the broker calls `store` on the minting worker's launch, with the path or the mint-directory entry and the name.
   The launch ingests it and answers its digest and size.
-  The broker admits the size against the cap and records the reach; past the cap it refuses, and the launch removes the object it added.
+  The broker accounts each digest once, admits its size against the cap and records the reach;
+  past the cap it refuses the mint and calls `discard` on that launch, which removes the object.
 - **Fetch**: the broker checks reach and calls `materialize` on the fetching worker's launch, which answers the path.
-- **Share**, at a start or to a running mission, and **export** change reach alone.
+- **Share**, when a mission is opened or to a running one, changes reach alone.
+- **A job's run**: when a job ends, the broker calls `store` on its launch for the run directory.
+  The ref is the mission's result and reaches the job's parent and the missions above it, as now.
 - **The operator**: `ride artifact share` stores a path's content itself and then asks the broker to record it;
-  `ride artifact fetch` asks the broker whether the operator may read the ref and then copies it out itself.
+  `ride artifact fetch` asks the broker for a ref, which checks that the tree holds it and records the read, and then copies it out itself.
 
 A pending summon's session therefore has a mint directory and a view, and may fetch and be shared with, like any other.
+A joined member uses the mint directory and the view of the session it joined.
 The broker removes the store directory when it ends.
 
 ## 9. Results and records
@@ -659,15 +778,30 @@ it is given the contract of a session that owes a result, worded for the operato
   A read that only timed out still reconnects, as now.
   A session whose launch is alive is ended by it at that point (§5.3);
   the rule matters for a session whose launcher is gone too.
-- **The launcher's output** never reaches a terminal a session owns (§3.2).
+- **The launcher's output** never reaches a terminal while a session owns it (§3.2).
 - **The `broker` command** that sends raw requests from inside a session is removed.
-  Sessions use `summon`, `quest`, `mission` and `artifact`, which do not go through it.
+  Sessions use `summon`, `mission` and `artifact`, which do not go through it.
 - **Summons.**
   `manual` becomes `pending` on the `open` request, the `summon` tool and the `summon` command (`summon --pending`),
   the options a manual summon refused are accepted, and `--one-shot`, `interactive: false` on the tool, asks for a one-shot session (§4.2).
   The summon's reply carries the state `pending`, the mission id and the command of §4.2.
-  A parent sees a child's `suspended` state in `quest check` and `quest list`, which exit and render as for a running quest with the state named,
-  and as a waking line of its session watch.
+- **One surface for missions.**
+  A *quest* was a `bro` mission as the session that opened it sees it, with a command and a set of tools of its own beside the `mission` command.
+  The word, the `quest` command and the `bro::quest_*` tools go, and `mission` serves every type:
+  - on a `bro` mission, each `mission` verb does what the `quest` verb of that name does now:
+    a message is text, `check` prints the answer, `check` and `history` take `--wait` and `--timeout`, and the exit statuses are 0, 3, 4 and 1;
+  - on a mission of any other type, each `mission` verb does what it does now: a message is a JSON object, and `check` prints the result object;
+  - `mission list` lists the missions of every type, as now, and `--type bro` gives what `quest list` gave;
+  - the tools become `bro::mission_check`, `mission_history`, `mission_memo`, `mission_notice`, `mission_reply`, `mission_ask`, `mission_share`, `mission_list`, `mission_cancel` and `mission_watch`,
+    each with the parameters and the result of the `quest_` tool it replaces and `mission_id` for `quest_id`.
+    `mission_list` lists every mission the session opened, with its type;
+    the others serve `bro` missions, as the quest tools did, and a mission of another type keeps its type's own tools;
+  - `summon` answers with a mission id, and `self` names the session's own mission on every verb and tool;
+  - what a session reads says *mission*: its prompts, the spells, the tool descriptions, the session watch's lines and the status line.
+- **A mission's state** reaches its parent as `mission check` and `mission list` show it, and as a line of the session watch.
+  A pending or a suspended mission exits and renders as a running one does, with its state named, and `suspended` arrives as a waking line.
+- **Artifacts.**
+  `artifact export` and the `export` field of the `summon` tool are gone: the operator reads what a session mints (§8).
 
 ## 11. State on disk
 
@@ -687,12 +821,17 @@ runtime/, repos/, trails/, image-locks/ and the harnesses' own directories, unch
 - `missions/` is the index of the mission ids a broker has recorded, one marker per id, which `ride launch` and the operator's commands search to find a mission's broker.
   It replaces the index beside a root's control record.
 - `missions.jsonl` is the mission audit and `artifacts.jsonl` the artifact audit, which were `launch/<root>.jsonl` and `artifacts/<root>.jsonl`.
-  They, the result file, both logs and every launch record stay after their process ends.
-- A broker removes `operator.json`, `missions/`, `snapshot.json` and `artifacts/` when it ends.
-  `ride clean` removes them for a broker whose lock is free, and removes the leftovers of the layout before this design:
-  `control/`, `launch/` and `artifacts/` at the runtime root.
+  They, the index, the result file, both logs and every launch record stay after their process ends, and nothing removes them:
+  how long they are kept is [#1576](https://github.com/dzhioev/bro/issues/1576).
+  The index of an ended broker is what lets a launch for one of its missions be refused by the broker's name (§3.2).
+- A broker removes `operator.json`, `snapshot.json` and `artifacts/` when it ends, and `ride clean` removes them for a broker whose lock is free.
+- `ride clean` also removes the working files of the layout before this design, and leaves its audits:
+  the control records and indexes under `control/`, the pending and claimed records under `launch/`, and the stores under `artifacts/`.
+  It does so only once no root of that layout is alive, which a control record that still holds its lock shows.
+  Such a tree is addressed with its own runtime's `ride`, since the commands of this design look under `brokers/` alone.
 
 The launcher's log inside a workspace (`session.log`) is gone.
+A launch started on `spawn` finds its directory and its `launcher.log` made by the launch that started it (§3.2).
 
 ## 12. What changes for a user
 
@@ -700,14 +839,18 @@ The launcher's log inside a workspace (`session.log`) is gone.
 |---|---|
 | `summon --manual`, `manual: true` | `summon --pending`, `pending: true`; every option accepted, and one-shot or interactive stated |
 | `ride along\|solo --summoned <token> <bro>` | `ride launch <mission id>` |
-| a manual launch runs the root's runtime | a launch runs its own; the relayed command still names the summoner's |
-| closing a manual child fails its summon | it suspends it; `ride resume <workspace>` continues it |
-| a manual child's summons are started by the root's process | by launches on its own machine |
+| a manual launch runs the root's runtime | a launch runs its own; the relayed command still names the runtime of the summoning session's launch |
+| closing a manual child fails its mission | it suspends the mission; `ride resume <workspace>` continues it |
+| the missions a manual child opens are launched by the root's process | by the child's own launch, on its machine |
 | a manual child has no artifact view, no mint directory, no deadline | it has all three |
-| a manual child keeps running, without a channel, when its summoner cancels it or its root ends | its session is ended, its workspace kept; `ride resume` continues it as its own root |
+| a manual child keeps running, without a channel, when its parent cancels it or its root ends | its session is ended, its workspace kept; `ride resume` continues it as its own root |
+| missions ended by their parent's exit, or by a root's, read `killed` or `detached` | `orphaned` |
 | `ride solo` prints every reply and exits 0 or 1 | it prints the answer; exit statuses by §9.2; `--result <path>` |
 | a mission is `accepted`, `started`, `ended` or `denied` | pending, running, suspended, ended or refused |
 | `ride override` may answer `uncertain` | `applied` or `failed` |
+| `quest …` and the `bro::quest_*` tools | `mission …` and `bro::mission_*` (§10) |
+| `--export`, `artifact export` and `bro.export` let a session publish a ref to the operator | removed: the operator reads every ref minted in its tree (§8) |
+| the permission pages say *reading*, *start*, *starter*, *start atom* and *joint start* | *configuration snapshot*, *open*, *parent*, *type atom* and *joint request* (§2) |
 | `broker request …` inside a session | removed |
 | `BROKER_DISABLED` runs a root without a broker | removed: `ride along` and `ride solo` are the broker |
 
@@ -722,13 +865,20 @@ The launcher's log inside a workspace (`session.log`) is gone.
   the broker supervises every mission through its launch, and holds no worker's process.
 - `run_manual_started_party` and the broker-less `_run_direct` (`ride/ride/root.py`), the re-exec into a root's runtime for a token (`ride/ride/cli.py`), and the two branches of `_prepare_session` (`ride/ride/session.py`):
   one launcher runs one mission.
-- The root's process spawning every session of its tree (`ride/ride/bro_worker.py:SummonSpawner`, `ride/ride/workspace/spawn.py` as the broker's spawners).
+- The root's process spawning every session of its tree (`ride/ride/bro_worker.py:SummonSpawner`, `ride/ride/workspace/spawn.py` as the broker's spawners),
+  and its registry of each party's joined members (`PartyMembers`):
+  every joined member is a mission below the session it joined, has a launch of its own, and ends with that session by §4.5.
 - Every branch on an expected worker: in peer facts, with the claimed-workspace lookups (`ride/ride/peer_facts.py`), in artifacts (`ride/ride/artifacts.py`) and in credential overrides.
 - The broker reading workspaces: their metadata, their trail pointers and their trees.
   A launch reports what the broker lists (§5.2) and supplies a parent's trail id (§6.2).
 - Credential receipts, their settlement at a resume, and the rule that keeps a spawned workspace with credential-operation records after a clean exit.
 - The outcomes `detached` and `uncertain`, the journal state `denied`, and the request kind `launch`.
 - The `broker` client command (`bro/broker/cli.py`) and `BROKER_DISABLED`.
+- The `quest` command, the `bro::quest_*` tools and the word (`bro/quest.py`): `mission` serves a `bro` mission as they did (§10).
+- The `bro.export` option, `--export` on `ride` and on `summon`, the `export` field of the `summon` tool, `artifact export` and the `artifact.export` request kind (§8).
+- The words *reading*, *start*, *starter*, *start atom* and *joint start* in the permission pages and in the code that implements them (§2).
+- The names that say *launch* for opening a mission, with the code that carries them:
+  `LaunchControl`, `LaunchRequest`, `LaunchDenied` and the launch audit become names of a mission, its request and its audit (§16).
 
 ## 14. For a launch on another machine
 
@@ -743,7 +893,7 @@ Not built here, and needed before a launch can run on another machine than its b
 - **Moving artifact objects.**
   The two machines have separate store directories, so an object missing where a worker fetches it would be sent across.
 - **Moving an inherited checkout.**
-  A child's clone is made from its parent's, which is a local path;
+  A summoned mission's clone is made from its parent's, which is a local path;
   between machines the commits would be sent across.
   Until then a launch runs a mission whose parent's tree it cannot read only where the mission is detached.
 - **Reconnecting in place.**
@@ -752,7 +902,7 @@ Not built here, and needed before a launch can run on another machine than its b
   `ride missions`, `ride override` and `ride artifact` reach a broker on the machine they run on.
 
 Nothing in §3 to §9 assumes one machine except where these items say so:
-a launch gets what it runs from its broker's calls and from its own machine, an ordinary summon's launch is started on its parent's machine, and the broker asks its launches for everything else.
+a launch gets what it runs from its broker's calls and from its own machine, the launch of an ordinary summon's mission is started on its parent's machine, and the broker asks its launches for everything else.
 
 ## 15. Landings and rollout
 
@@ -760,67 +910,90 @@ The planning phase settles the stages; this is the order the design suggests.
 
 1. **The boundary, in one process.**
    The root's process calls a launcher interface for everything §3.1 forbids a broker:
-   preparing a start, lowering it, stopping a worker, credential material, artifact bytes, and what it reads of a workspace.
+   preparing a request, lowering it, stopping a worker, credential material, artifact bytes, and what it reads of a workspace.
    No behaviour changes.
 2. **The programs.**
-   `ride launch`, the launcher channel, the broker as the root command, the ids, the snapshot, the directories of §11 and the launch record.
-   Every mission gets its own launch, pending summons run on them, and what §13 lists is deleted.
-3. **The lifecycle and results.**
-   The states of §4.1, suspension and resumption, the result of a root, and the session watch's lost channel.
+   `ride launch`, the launcher channel, the broker as the root command, the ids, the snapshot, the directories of §11 and the launch record,
+   with the states pending, running, ended and refused and the `open` kind, which the broker's order of work rests on (§4.2).
+   Every mission gets its own launch, the missions of pending summons run on them, a credential change is one call,
+   the operator reads what its tree mints, and what §13 lists of the old launch paths is deleted.
+   The permission pages and the code behind them take the words of §2.
+3. **The lifecycle, the results and the session's surface.**
+   Suspension and resumption, the result of a root, the session watch's lost channel, and the one `mission` surface (§10).
 
 Rollout is a re-sync of each installation, with nothing to deploy: no store and no service changes.
 A mission tree started before landing 2 keeps its frozen runtime until it ends, and the command it relays for a manual summon names that runtime's `ride`, which still works.
-The new `ride` knows no `--summoned`, and the old one no `ride launch`.
-A workspace from before resumes as its own root.
+The new `ride` knows no `--summoned`, and the old one no `ride launch`;
+the operator's commands of each reach only the trees of their own layout (§11).
+A workspace from before resumes as its own root: a session record that names no mission is read as one.
+A session keeps the commands and tools of the runtime it started under, `quest` among them, until it ends.
 
 ## 16. Implementation mapping
 
 - `bro/broker/` keeps the wire, the transport, the journal and the dispatcher.
-  It gains requests from the host on a channel and the revision bump (§5.2), the states and transitions of §4.1, the `open` kind, and one supervision shape, a mission run by a registered launch;
+  It gains requests from the host on a channel and the revision bump (§5.2), the states and transitions of §4.1, the `open` kind, and one supervision shape, a mission run by a registered launch.
+  A request handler may finish after a call it awaited, which `open` and `drain` need (§4.2, §4.5);
   the `Spawner` and `ChildHandle` ports and `job.py` serve the launcher's side.
-- `bro/worker_types.py` becomes `bro/mission_types.py`, with `MissionType` and the `bro.mission_types` entry-point group:
-  `pending` for `manual`, lowering called by a launcher, no `Expect`.
+- `bro/worker_types.py` becomes `bro/mission_types.py`, with `MissionType` and the `bro.mission_types` entry-point group, under which `ride`, `bench` and `browser` register their types:
+  `pending` for `manual`, lowering called by a launcher, no `Expect`, and the names of a mission's request where `LaunchRequest` and `LaunchDenied` said launch.
 - `ride/ride/broker.py` (from `broker_root.py`, `launch_control.py`, `operator.py`): the broker that `ride along` and `ride solo` run,
-  with opening, registration, the checks of §6.3 after the asynchronous `prepare` step, the table of launches and the result of a root.
+  with opening, registration, the checks of §6.3 after the asynchronous `prepare` step, the table of launches, the mission audit and the result of a root.
 - `ride/ride/launcher.py` (from `session.py`, `root.py`, `bro_worker.py`'s lowering, `worker_container.py`, `workspace/spawn.py`): `ride launch`.
-- `ride/ride/cli.py`: the split of §3.3, `ride launch`, `ride resume`, and finding a broker under `brokers/`.
+- `ride/ride/cli.py`: the split of §3.3, `ride launch`, `ride resume`, and finding a broker under `brokers/`;
+  `ride/ride/clean.py`: the sweeps of §11.
 - `ride/ride/authority_reading.py`, `authority_scope.py`, `authority_launch.py`: run in the launcher, over a snapshot it loads or takes; the broker keeps declarations and the rules.
-- `ride/ride/artifacts.py`: split into reach and bytes (§8).
+  `Reading` and its module take the snapshot's name, and `bro/authority/rules.py` takes the words of §2 for its operations and its refusals.
+- `ride/ride/artifacts.py`: split into reach and bytes, with the operator's reach and without export (§8);
+  `bro/artifact.py` loses `export`.
 - `ride/ride/credential_overrides.py`, `credential_applier.py`: §7.
-- `bro/summon.py`, `bro/bro.py`, `bro/quest.py`, `bro/mission.py`, `bro/watches.py`, `bro/prompts/summoned.md`, `bro/workspace/banner.py`: §10.
+- `bro/summon.py`, `bro/bro.py`, `bro/mission.py` with what `bro/quest.py` held, `bro/inbox/`, `bro/watches.py`, `bro/workspace/banner.py`, the prompts under `bro/prompts/`,
+  and both harnesses' tool rosters and status lines: §10.
 - Both harnesses' runners: a one-shot root's result (§9.4).
-- Docs: `bro/reference/ride.md`, `permissions.md`, `permission_model.md`, `permissions_cheatsheet.md`, `extending.md`, the `ask` and `orchestrate` spells,
-  and the `AGENTS.md` files of `bro`, `bro/broker`, `ride` and `ride/workspace`.
+- What reads `ride solo`'s output or exit status reads the result file instead (§9.1), since a run that ends without `answer` exits 1:
+  the benchmark adapter (`benchmark/bro/benchmark/harbor_agent.py`) and the conformance probes (`local/bro/local/conformance_test_helper.py`).
+- Docs: `bro/reference/ride.md`, `permissions.md`, `permission_model.md`, `permissions_cheatsheet.md`, `extending.md`, `BOOTSTRAP.md`,
+  the spells of `bros/bro` and of `dev` that name a quest, a manual summon or `--summoned`,
+  and the `AGENTS.md` files of `bro`, `bro/broker`, `ride`, `ride/workspace`, `benchmark` and `local`.
 
 ## 17. Testing
 
 End to end, on one machine and both harnesses where a session is involved:
 
-- a root: `ride solo` answered, raised, killed mid-run and refused, each told apart from its result file after the workspace is dropped, with the exit statuses of §9.2;
-- an ordinary summon runs under a launch of its own, which its parent's launch started, and leaves a launch record;
-- a pending summon launched interactively and one-shot, with options set by the summoner and overridden by the operator;
+- a root: `ride solo` answered, raised, killed mid-run, interrupted from its terminal and refused,
+  each told apart from its result file after the workspace is dropped, with the exit statuses of §9.2;
+- an interactive root stopped with Ctrl+Z and continued with `fg`, unboxed and boxed, on a terminal the test owns;
+- a root under `--runtime-bundle`: its launch and the launches below it run the given runtime;
+- the mission of an ordinary summon runs under a launch of its own, which its parent's launch started, and leaves a launch record;
+  so does a joined member, in the workspace of the session it joined;
+- a launcher that exits before it registers fails its mission at once, with its output tail;
+- a pending summon's mission launched interactively and one-shot, with options set by the summon and overridden by the operator;
 - its session mints, fetches and is shared with, summons in turn, and is ended by its deadline and by its parent's cancel;
 - closing it suspends the mission, the parent reads the state, `ride resume` continues it and its answer arrives;
   `ride launch` for it is refused while its workspace exists;
 - two launches for one pending mission: the second is refused;
   a launch whose worker could not be started leaves the mission pending for another;
-- a launcher killed outright: a pending summon's mission is suspended, an ordinary one's ends `lost`, and the record stays in its first phase;
+- a session that exits cleanly while missions it opened run: they end `orphaned` before its container goes;
+- a launcher killed outright: a pending summon's mission is suspended, an ordinary summon's ends `lost`, and the record stays in its first phase;
 - a broker killed outright: every launch ends its worker and records `broker lost`, and a session without a launch reports the lost channel once;
 - `ride launch` for a mission of an ended broker is refused by name;
 - a credential change applied, refused, and failed by a lost launch;
+- two sessions of one party fetch one directory ref at the same moment;
+- the operator lists and fetches a ref a summoned mission minted, with no step by its session;
+- `mission check`, `history`, `ask` and `list` on a `bro` mission and on a mission of another type;
 - a second launch of a tree reads the snapshot the first wrote, after `~/.bro.json` changed;
-- a launcher of another protocol revision is refused when it registers, and a start that names an undeclared credential kind is refused alone.
+- a launcher of another protocol revision is refused when it registers, and a request that names an undeclared credential kind is refused alone.
 
-Unit tests cover the journal's states, the registration rules, the checks with supplied picks, and the two phases of both files.
+Unit tests cover the journal's states, the registration rules, the checks with supplied picks, the two phases of both files,
+and the sweep of the old layout beside a control record that still holds its lock.
 
 ## 18. Decision record
 
 Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 
 1. One broker per mission tree, with the work on a machine done by launchers, over splitting the tree into linked hosts or keeping a manual child a guest of the root's process.
-2. A child whose parent ends or cancels it, or whose tree ends, is ended like any other worker.
+2. A worker whose mission's parent ends or cancels it, or whose tree ends, is ended like any other.
 3. Artifact bytes move to the launcher now.
-4. No `--timeout` on `ride`; a pending summon's timeout is its summoner's.
+4. No `--timeout` on `ride`; the timeout of a pending summon's mission is the one the summon sets.
 5. A timed-out request is retried; a closed connection suspends the mission and ends the launcher's worker; nothing reconnects in place.
 6. Every launch leaves a launch record, a general mechanism, and it has an outcome for an error of the framework itself.
 7. The mechanism carries missions of any type; pending summons are turned on for `bro` alone.
@@ -831,7 +1004,7 @@ Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 12. A launch on a machine works under that machine's configuration, permissions included.
 13. A fresh launch for a suspended mission is refused while its workspace exists.
 14. A one-shot root delivers its result with `answer` or `raise`.
-15. Registering compares the protocol revision alone; the broker refuses a start that names what it does not declare.
+15. Registering compares the protocol revision alone; the broker refuses a request that names what it does not declare.
 16. A deadline counts from the first start and through suspension.
 17. A credential change is one call that is applied or failed.
 18. The session watch reports a lost channel once.
@@ -839,14 +1012,28 @@ Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 20. The broker is the central entity: it manages launches, which register with it and are driven by it; nothing is detached, and it runs no arbitrary command.
 21. `ride launch <mission id>` is the launcher, and names no bro or prompt; a root mission carries the operator's whole request, so every launch is for a recorded, pending mission.
 22. A pending summon states whether its session is interactive, and the operator may override it.
-23. One launch per mission: an ordinary summon's launch is started by its parent's launch on the broker's request.
+23. One launch per mission: the launch of an ordinary summon's mission is started by its parent's launch on the broker's request.
 24. One configuration snapshot per tree per machine.
 25. A root's result goes to the root command, which is the broker; the launch record is each launch's own account.
 26. The request that opens a mission is `open`, and the launch audit is the mission audit.
 
+Decided with the owner in the review of this file, on 2026-12-13 and 2026-12-14:
+
+27. One launch per mission stands at its measured cost, about 1.2 seconds and 50 megabytes a launch (§20).
+28. The flags of §3.3: `--session-log` goes with `--env` into the request, `--tree` to the launch, and `--runtime-bundle` to `ride launch` too and down to the launches it starts.
+29. A session publishes nothing to the operator: the operator reads every ref minted in its tree, and `bro.export` goes with its flags, field and command (§8).
+30. The configuration is a *configuration snapshot*, or a *snapshot* where the context is clear, in the code and the permission pages as here (§2).
+31. Records, logs and audits are kept; how long is [#1576](https://github.com/dzhioev/bro/issues/1576) (§11).
+32. Registering has no bound: whoever starts a launch reports its exit (§4.2, §5.2).
+33. One word names one thing. Mission, summon and launch keep the meanings of §2; `quest` is retired for `mission` (§10);
+    and the permission pages say *open*, *parent*, *type atom* and *joint request* (§2).
+34. Commands carry the names of `5c56e4d6`; swapping `bro` and `ride` is [#1577](https://github.com/dzhioev/bro/issues/1577), after this work.
+35. [#1317](https://github.com/dzhioev/bro/issues/1317) keeps `raise`'s object and the usage report, and is narrowed to them once a root's result has landed.
+
 ## 19. Details this file fixes beyond that discussion
 
-The owner accepted each of these on 2026-12-13.
+The owner accepted items 1 to 19 on 2026-12-13.
+The review of the file changed items 8, 10 and 13, which stand here as it left them, and added the items from 20 on, which the owner accepted on 2026-12-14.
 
 1. The chat transition `refused` becomes `rejected`, since a mission's state takes the word; the reply outcome `denied` stays (§4.1).
 2. A mission that suspends ends the missions below it, as one that ends does (§4.5).
@@ -857,19 +1044,35 @@ The owner accepted each of these on 2026-12-13.
    a launch the operator starts mints its own (§3.1, §4.3).
 6. A launch registers through `operator.json`, so only the operator's user can (§5.1).
 7. The broker takes no snapshot; a mission's launch supplies the operator's limits it is checked against (§6).
-8. The snapshot holds the configuration sources and is written to the broker's directory; each launch adds its own installation (§6.1).
-9. An ordinary summon is prepared and checked in full at its opening, by its parent's launch, before any launch is started for it (§4.2).
-10. The bounds: 60 seconds for a spawned launch to register and for a broker's teardown, 1800 seconds for a worker to start (§3.1, §4.2).
+8. The snapshot holds the machine's configuration sources as they were read, `~/.bro.json` and the store's default picks, and is written to the broker's directory;
+   each launch brings its own installation, home settings included (§6.1).
+9. The mission of an ordinary summon is prepared and checked in full at its opening, by its parent's launch, before any launch is started for it (§4.2).
+10. The bounds: 60 seconds for a broker's teardown and 1800 seconds for a worker to start (§3.1, §4.2).
 11. The split of a root command's flags between the mission's request and the launch (§3.3).
 12. The exit statuses, the result file with `--result <path>`, and `--record <path>` for a launch record (§9).
-13. The tree's artifact store and its audits live in the broker's directory, and audits, logs and records stay after their process;
-    `ride clean` sweeps what a dead broker left (§11).
+13. The tree's artifact store and its audits live in the broker's directory, and the index, audits, logs and records stay after their process;
+    `ride clean` removes the working files a dead broker left (§11).
 14. `BROKER_DISABLED` is removed (§12).
 15. `ride missions` takes a broker id, a mission id or a root's workspace name (§3.5).
 16. The operator's `ride artifact` commands store and copy bytes themselves (§8).
 17. `ride resume` of a suspended mission's workspace becomes `ride launch <mission id> --resume <workspace>` (§3.5).
 18. The code's worker type is renamed mission type, with its module and entry-point group (§16).
 19. The landings of §15.
+20. `drain` stays, and the missions it ends read `orphaned` (§4.5).
+21. SIGINT ends a broker whose root mission's launch owns no terminal (§3.1).
+22. A base travels whole, its configured-credential entries by the name of their condition, and the broker resolves a request's gift and cap itself (§6.2, §6.3).
+23. A view is written under a lock file, a mint refused at the cap is removed by `discard`, and a job's run is stored by its launch (§8).
+24. `ride clean` leaves the old layout alone while one of its roots lives, and keeps its audits (§11).
+25. A joined member has a launch of its own, and commits a credential change where its store commits (§2, §7).
+26. An interactive launch writes to its terminal before its worker starts and after it ends, and a launch started on `spawn` writes to its log (§3.2).
+27. A launch registers before it takes the snapshot, so a source at fault refuses the mission (§3.2, §6.2).
+28. `ride resume` of a workspace whose mission is running refuses (§3.5).
+29. The root mission's launch stays in the broker's process group, and a launch started on `spawn` has no terminal and a process group of its own (§3.1, §3.2).
+30. After a `prepare` the broker reads the mission's state again, with the authorities (§4.2).
+31. A session's default hold follows from its kind and its placement, for a pending summon's mission as for a root (§4.2).
+32. `--repo` enters the request as given and the launch resolves it; `--env` additions are the tree's;
+    the launch takes a trail's harness and recipe as defaults (§3.3).
+33. A workspace from before this design resumes as its own root (§15).
 
 ## 20. Assumptions and evidence
 
@@ -896,9 +1099,41 @@ Read at `5c56e4d6`:
 - Requests travel from a peer to the host alone (`bro/broker/brotocol.py`).
 - The permission model already calls a worker type a mission type (`bro/reference/permission_model.md`, "Mission types and options").
 
-Assumed, and for the planning phase to verify against the real system:
+Read for the review of this file, at the same commit:
 
-- a broker and its root mission's launch share a terminal's foreground group as a root and its session do now, with Ctrl+Z handling unchanged;
-- the asynchronous `prepare` step fits the dispatcher's one-request-at-a-time order, the checks running after it against the authorities as they then stand;
-- a launch process per mission costs about half a second of start-up and tens of megabytes, which a session's own cost dwarfs;
-- stores written by several launches of one tree need no lock beyond the rename each object is published with.
+- A session that exits cleanly from an interactive run drains the missions it opened, which end `killed`:
+  `ride/ride/do_ride.py:_drain_owned_work`, `bro/broker/dispatcher.py:Dispatcher.drain`.
+- `--session-log` is the environment addition `BRO_LOG_LEVEL` (`ride/ride/cli.py:_start_mode`),
+  and a root's additions reach every session it summons (`ride/ride/launch_control.py`, `ride/ride/bro_worker.py:BroType.launch`).
+- Home settings are a package resource of the installation (`bro/workspace/settings.py:home_settings`).
+- A configuration layer's caps meet everything beneath them, the configured-credential entries among it
+  (`bro/authority/syntax.py:ResolvedLayer.apply`, `ride/ride/authority_scope.py:base`),
+  and a plain gift is forwarded through the giver's authority (`bro/authority/syntax.py:Syntax.forward`).
+- The operator's commands hold a lock while they use the operator channel, since an accepted attach supersedes the one before it (`ride/ride/operator.py:_operator_client`).
+- `quest` is a text view of `bro` missions over the functions of `bro/mission.py` (`bro/quest.py`).
+- A session record whose fields are not the loader's is refused (`ride/ride/session.py:SessionSpec.load`).
+- The operator reads only what a session exported or the operator shared, while a mint reaches every mission above the minter (`ride/ride/artifacts.py:ArtifactStore`).
+
+The four assumptions the first version of this file left to the planning phase, as that phase found them:
+
+- **A shared terminal.**
+  A broker, a launcher and a session chained as §3.1 has them, run under a job-control shell on a terminal of their own:
+  Ctrl+Z from the terminal, a session that stops its own process group, and a launcher that stops its group after its session detached
+  each stop the three, the shell reports the job stopped, and `fg` continues them.
+  A launcher started in a process group of its own has its session stopped at its first read of the terminal, for good.
+  An interrupt from the terminal reaches a session that reads it in cooked mode three times, once from the terminal and once from each process that forwards it, where it is twice now.
+- **The broker's order of work.**
+  The dispatcher's handlers are synchronous and answer through the request in hand (`bro/broker/dispatcher.py:Dispatcher.invoke`, `_supervise`),
+  and a read already answers later, through `defer`.
+  `open` takes that shape: it records the mission, awaits `prepare`, and checks and records in one step.
+  A `cancel`, a `drain` or the parent's end may come between, which §4.2 and §4.5 settle.
+- **A launch's cost.**
+  A process that imports `ride`'s launch modules and reads the installation takes 1.15 seconds and 50 megabytes resident, in a boxed session on an eight-core host;
+  0.65 seconds of it are imports.
+  This file had assumed half a second.
+  A session's own start still costs several times that.
+- **A shared artifact store.**
+  120 races of 8 processes through the store's own ingest and commit, over a file, a directory and an empty directory:
+  no error, every object matching its digest, nothing left in staging.
+  The same races placing one directory ref into one view without the store's in-process lock fail in most processes, on the rename,
+  which is why §8 gives a view a lock file.
