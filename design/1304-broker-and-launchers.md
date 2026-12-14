@@ -787,15 +787,25 @@ it is given the contract of a session that owes a result, worded for the operato
   The summon's reply carries the state `pending`, the mission id and the command of §4.2.
 - **One surface for missions.**
   A *quest* was a `bro` mission as the session that opened it sees it, with a command and a set of tools of its own beside the `mission` command.
-  The word, the `quest` command and the `bro::quest_*` tools go, and `mission` serves every type:
-  - on a `bro` mission, each `mission` verb does what the `quest` verb of that name does now:
-    a message is text, `check` prints the answer, `check` and `history` take `--wait` and `--timeout`, and the exit statuses are 0, 3, 4 and 1;
-  - on a mission of any other type, each `mission` verb does what it does now: a message is a JSON object, and `check` prints the result object;
+  The word, the `quest` command and the `bro::quest_*` tools go, and `mission` serves every mission by one rule, which never asks the mission's type:
+  - a message is **text** unless the verb is given `--json`.
+    Text travels as the object `{"text": …}`, the form a `bro` mission's messages have now, with the `about` member a counter-question adds;
+    a value is text when it is such an object or, for a result, a string.
+    `memo`, `notice`, `reply` and `ask` take their message as text, and with `--json` as a JSON object, which they send as given;
+  - a verb that prints one value, `check` a mission's result and `ask --wait` the reply, prints text.
+    Where the value is not text the verb fails, naming `--json`, and exits 2;
+    with `--json` it prints the value as JSON, whatever it is;
+  - `history` and `list` print JSON, as now: they are views of several values;
+  - `check` and `history` take `--wait` and `--timeout`, and `history` takes `--seq`.
+    `check` exits 0 with the result of a mission that ended `ok`;
+    3 with the state of one that has not ended and 4 with the questions that await the caller, each as a JSON view;
+    and 1 for a mission that failed or was refused, with the reason on stderr and, under `--json`, its result on stdout;
   - `mission list` lists the missions of every type, as now, and `--type bro` gives what `quest list` gave;
   - the tools become `bro::mission_check`, `mission_history`, `mission_memo`, `mission_notice`, `mission_reply`, `mission_ask`, `mission_share`, `mission_list`, `mission_cancel` and `mission_watch`,
     each with the parameters and the result of the `quest_` tool it replaces and `mission_id` for `quest_id`.
-    `mission_list` lists every mission the session opened, with its type;
-    the others serve `bro` missions, as the quest tools did, and a mission of another type keeps its type's own tools;
+    They serve a mission of any type and speak text:
+    a tool that would return a value that is not text fails, naming `mission … --json`,
+    while `mission_history` and `mission_list` return their views as they are;
   - `summon` answers with a mission id, and `self` names the session's own mission on every verb and tool;
   - what a session reads says *mission*: its prompts, the spells, the tool descriptions, the session watch's lines and the status line.
 - **A mission's state** reaches its parent as `mission check` and `mission list` show it, and as a line of the session watch.
@@ -979,7 +989,8 @@ End to end, on one machine and both harnesses where a session is involved:
 - a credential change applied, refused, and failed by a lost launch;
 - two sessions of one party fetch one directory ref at the same moment;
 - the operator lists and fetches a ref a summoned mission minted, with no step by its session;
-- `mission check`, `history`, `ask` and `list` on a `bro` mission and on a mission of another type;
+- `mission` on a `bro` mission and on a mission of another type: text sent and printed as text,
+  a value that is not text refused without `--json` and printed with it;
 - a second launch of a tree reads the snapshot the first wrote, after `~/.bro.json` changed;
 - a launcher of another protocol revision is refused when it registers, and a request that names an undeclared credential kind is refused alone.
 
@@ -1025,7 +1036,8 @@ Decided with the owner in the review of this file, on 2026-12-13 and 2026-12-14:
 30. The configuration is a *configuration snapshot*, or a *snapshot* where the context is clear, in the code and the permission pages as here (§2).
 31. Records, logs and audits are kept; how long is [#1576](https://github.com/dzhioev/bro/issues/1576) (§11).
 32. Registering has no bound: whoever starts a launch reports its exit (§4.2, §5.2).
-33. One word names one thing. Mission, summon and launch keep the meanings of §2; `quest` is retired for `mission` (§10);
+33. One word names one thing. Mission, summon and launch keep the meanings of §2;
+    `quest` is retired for `mission`, which speaks text unless given `--json` and never asks a mission's type (§10);
     and the permission pages say *open*, *parent*, *type atom* and *joint request* (§2).
 34. Commands carry the names of `5c56e4d6`; swapping `bro` and `ride` is [#1577](https://github.com/dzhioev/bro/issues/1577), after this work.
 35. [#1317](https://github.com/dzhioev/bro/issues/1317) keeps `raise`'s object and the usage report, and is narrowed to them once a root's result has landed.
