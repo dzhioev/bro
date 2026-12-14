@@ -808,11 +808,11 @@ def _facts_context(workspace):
       type='bro',
       workspace=workspace.name,
       tree=workspace.tree,
+      isolation=workspace.isolation,
+      records=workspace.path,
       artifact_view=PurePosixPath(CONTAINER_ARTIFACTS_ROOT),
       extension=BroFacts('bro-dev'),
     ),
-    root_tree=workspace.tree,
-    root_path=workspace.path,
   )
   journal = Journal()
   facts.bind_journal(journal)
@@ -878,6 +878,7 @@ def _live_mission(
       type='webview',
       workspace='webview-CH',
       tree=workspace_tree('ws'),
+      isolation=Isolation.BOXED,
       expected=expected,
       artifact_view=PurePosixPath('/tree/artifacts'),
     ),

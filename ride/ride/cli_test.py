@@ -16,6 +16,7 @@ from bros.bro import Bro
 from ride import pending_launch
 from ride.bro_worker import pending_bro
 from ride.do_ride import command as do_ride_command
+from ride.harness import get_harness
 from ride.workspace.metadata import Isolation
 
 
@@ -324,9 +325,15 @@ class TestCredentialHydrationRoutes:
 
     def capture_launch(spec, workspace, base_ref, launch_scope, **kwargs):
       captures.append((spec, launch_scope))
-      return 0
+      return MagicMock()
 
-    monkeypatch.setattr('ride.session._launch_session', capture_launch)
+    def run_started_party(prepare, workspace, **kwargs):
+      with prepare():
+        return 0
+
+    monkeypatch.setattr(get_harness('bro'), 'session_exists', lambda workspace: True)
+    monkeypatch.setattr('ride.session.started_party_launch', capture_launch)
+    monkeypatch.setattr('ride.session.run_started_party', run_started_party)
 
     def launch(*scope_flags: str, harness: str | None = 'bro', mode: str = 'solo') -> int:
       result = ride_cli.main(

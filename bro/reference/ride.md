@@ -994,7 +994,7 @@ The root provisions its mission record and registers the operator channel.
 Because the channel sits on the critical path of every launch, a broker defect would too
 — `BROKER_DISABLED` (presence-checked, parallel to `TRAILS_DISABLED`) is the kill-switch that skips broker provisioning and dispatch entirely, so no launcher starts a broxy.
 The broker-less path runs `docker start -a -i` in boxed isolation and a plain runner spawn in unboxed isolation.
-The post-exit finish (resume hint, `--drop`) runs after `Broker.run()` returns, so it is identical on both paths.
+The post-exit finish (resume hint, `--drop`) runs after broker supervision returns, so it is identical on both paths.
 Under broker supervision, ending a root asks its session to exit on SIGTERM and gives it the same grace period as a summoned session.
 
 While an interactive root owns the terminal

@@ -1,6 +1,6 @@
 """The registered bro worker type and its summon lowering.
 
-`SessionSpawner` lowers starts and joins off-loop, then delegates the resulting Docker, process, or exec launch to its workspace spawner.
+`SessionLauncher` lowers starts and joins off-loop, then delegates the resulting Docker, process, or exec launch to its workspace spawner.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from bro.mission_types import (
   LaunchDenied,
   LaunchRequest,
   MissionType,
-  PeerDescription,
   UnattributablePeer,
 )
 from bro.monitor import party_member_dir
@@ -55,7 +54,8 @@ if TYPE_CHECKING:
   from ride.artifacts import ArtifactStore
   from ride.authority_launch import PreparedStart
   from ride.configuration_snapshot import ConfigurationSnapshot
-  from ride.peer_facts import ParentContext, WorkerFacts
+  from ride.launch_reports import ParentContext
+  from ride.peer_facts import WorkerFacts
   from ride.runtime_bundle import RuntimeBundle
   from ride.session import ScopedLaunch, SessionSpec
   from ride.workspace.docker import ContainerRuntimeResolver
@@ -103,12 +103,6 @@ def prepared_unboxed_session_launch(*args, **kwargs):
   return lower(*args, **kwargs)
 
 
-def workspace_isolation(name: str) -> Isolation:
-  from ride.workspace.model import Workspace
-
-  return Workspace.open(name).isolation
-
-
 def summoned_attachment(
   target: str,
   attachable: bool,
@@ -127,8 +121,7 @@ def summoned_attachment(
 
 class BroHost(Protocol):
   peers: Any
-  workspace: Any
-  journal: Any
+  ride: str
   session_env: dict[str, str]
 
 
@@ -510,25 +503,12 @@ class BroType(MissionType):
   def talk(self, request: LaunchRequest) -> Talk:
     return cast('Talk', DEFAULT_TALK | request.requested_talk)
 
-  def parent_context(self, owner: PeerDescription) -> ParentContext:
-    from ride.peer_facts import ParentContext
-    from ride.workspace.model import Workspace
-
-    workspace = Workspace.open(owner.workspace)
-    return ParentContext(
-      owner,
-      self.host.peers.attribution_for_mission(self.host.journal, owner.mission),
-      workspace.attachments,
-      workspace.isolation,
-      owner.extension.member if isinstance(owner.extension, BroFacts) else None,
-    )
-
   def prepare_session(
     self,
     request: LaunchRequest,
     *,
-    prepared: PreparedStart | Descriptor | None = None,
-    parent: ParentContext | None = None,
+    prepared: PreparedStart | Descriptor,
+    parent: ParentContext,
   ) -> Session | Expect:
     from ride.authority_launch import PreparedStart
 
@@ -543,7 +523,6 @@ class BroType(MissionType):
     prompt = args.get('prompt')
     if not isinstance(prompt, str) or not prompt:
       raise LaunchDenied('content check: bro.prompt must be a non-empty string')
-    parent = self.parent_context(request.owner) if parent is None else parent
     summoned_by = self._summoned_by(parent.attribution, args)
     into = args.get('into')
     attachments = parent.attachments
@@ -556,7 +535,7 @@ class BroType(MissionType):
           'summoner': summoned_by,
           'attachments': [attachment.dump() for attachment in attachments],
           'into': into,
-          'root': self.host.workspace.name,
+          'root': self.host.ride,
         },
         BroFacts(bro=target, placement=Placement('start', None)),
       )
@@ -610,7 +589,9 @@ class BroType(MissionType):
         log.info('root run trail %s', record.trail_id)
       elif event.transition == 'ended':
         reason = event.payload.get('reason')
-        if reason == 'raised':
+        if reason == 'launch' and record.result is not None:
+          log.error('root launch failed: %s', record.result.get('error'))
+        elif reason == 'raised':
           log.warning('root run raised: %s', record.result)
         else:
           log.info('root run ended: %s', event.payload.get('outcome'))
@@ -631,7 +612,7 @@ class BroType(MissionType):
       )
       log.info(
         'summon: %s %s %s (quest %s)',
-        self.host.workspace.name,
+        self.host.ride,
         action,
         facts.bro,
         event.mission,

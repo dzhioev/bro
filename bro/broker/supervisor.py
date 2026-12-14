@@ -10,9 +10,9 @@ from typing import Any, Optional, Protocol
 from bro.base import log
 from bro.broker import brotocol
 from bro.broker.brotocol import Message, Tag, Talk
-from bro.broker.job import CommandJob, launch as launch_job, record_status
+from bro.broker.execution import ChannelStart, WorkerExecution
+from bro.broker.job import record_status
 from bro.broker.runtime import Peer, Runtime
-from bro.broker.spawn import ChildHandle, LaunchSpec, Spawner
 
 LAUNCH_TIMEOUT = 1800.0
 _DRAIN_TIMEOUT = 2.0
@@ -39,6 +39,7 @@ class DeathReport:
   error: Optional[str] = None
   exit_code: Optional[int] = None
   output_tail: Optional[str] = None
+  continuable: bool = False
 
 
 class SupervisorListener(Protocol):
@@ -232,40 +233,37 @@ async def _own[T](work: Coroutine[Any, Any, T]) -> tuple[T, bool]:
         raise
 
 
-async def _owned_launch(
-  launch: Coroutine[Any, Any, ChildHandle], grace_period: float
-) -> ChildHandle:
-  handle, cancelled = await _own(launch)
+async def _owned_start[Input, Started](
+  execution: WorkerExecution[Input, Started], request: Input
+) -> Started:
+  started, cancelled = await _own(execution.start(request))
   if not cancelled:
-    return handle
-  await handle.stop(grace_period)
-  await handle.wait()
+    return started
+  await execution.stop()
+  await execution.ended()
   raise asyncio.CancelledError
 
 
-class SpawnedSupervisor(Supervisor):
+class SpawnedSupervisor[Started](Supervisor):
   def __init__(
     self,
     runtime: Runtime,
     listener: SupervisorListener,
     mission: str,
-    launch: LaunchSpec,
-    spawner: Spawner,
+    execution: WorkerExecution[ChannelStart, Started],
     *,
     talk: Talk,
     timeout: Optional[float],
-    grace_period: float,
+    on_started: Callable[[str, Started], None] | None = None,
     launch_timeout: Optional[float] = LAUNCH_TIMEOUT,
     schedule: Scheduler = call_later,
   ):
     super().__init__(
       runtime, listener, mission, timeout=timeout, launch_timeout=launch_timeout, schedule=schedule
     )
-    self._launch = launch
-    self._spawner = spawner
+    self._execution = execution
+    self._on_started = on_started
     self._talk = talk
-    self._grace_period = grace_period
-    self._handle: Optional[ChildHandle] = None
     self._connected = False
     self._disconnected = asyncio.Event()
 
@@ -273,17 +271,18 @@ class SpawnedSupervisor(Supervisor):
     try:
       provisioned = await self.runtime.provision(self)
       self._bind(provisioned.channel)
-      self._handle = await _owned_launch(
-        self._spawner.spawn(self._launch, provisioned, self.mission, self._talk),
-        self._grace_period,
+      started = await _owned_start(
+        self._execution, ChannelStart(provisioned, self.mission, self._talk)
       )
     except asyncio.CancelledError:
       raise
     except Exception as error:
       self._finish(DeathReport(self._reason_or('launch'), error=str(error)))
       return
+    if self._on_started is not None:
+      self._on_started(self.mission, started)
     self._mark_started()
-    code = await self._handle.wait()
+    ended = await self._execution.ended()
     if self._connected:
       try:
         await asyncio.wait_for(self._disconnected.wait(), _DRAIN_TIMEOUT)
@@ -297,14 +296,14 @@ class SpawnedSupervisor(Supervisor):
     self._finish(
       DeathReport(
         self._reason_or('exit'),
-        exit_code=code,
-        output_tail=self._handle.output_tail(),
+        exit_code=ended.exit_code,
+        output_tail=ended.output_tail,
+        continuable=ended.continuable,
       )
     )
 
   async def _kill(self) -> None:
-    if self._handle is not None:
-      await self._handle.stop(self._grace_period)
+    await self._execution.stop()
 
   def on_connect(self) -> None:
     self._connected = True
@@ -358,26 +357,23 @@ class JobSupervisor(Supervisor):
     runtime: Runtime,
     listener: SupervisorListener,
     mission: str,
-    command: CommandJob,
+    execution: WorkerExecution[Path, None],
     output: JobOutput,
     context: Any,
     requester: Peer,
     *,
     timeout: Optional[float],
-    grace_period: float,
     launch_timeout: Optional[float] = LAUNCH_TIMEOUT,
     schedule: Scheduler = call_later,
   ):
     super().__init__(
       runtime, listener, mission, timeout=timeout, launch_timeout=launch_timeout, schedule=schedule
     )
-    self._command = command
+    self._execution = execution
     self._output = output
     self._context = context
     self._requester = requester
     self._directory: Optional[Path] = None
-    self._grace_period = grace_period
-    self._handle: Optional[ChildHandle] = None
     self._reaped = False
     self._exit_code: Optional[int] = None
     self._cancel_after_kill = True
@@ -397,7 +393,7 @@ class JobSupervisor(Supervisor):
       self._finish(DeathReport('output', error=str(error)))
       return
     try:
-      self._handle = await _owned_launch(launch_job(self._command, directory), self._grace_period)
+      await _owned_start(self._execution, directory)
     except asyncio.CancelledError:
       await asyncio.to_thread(_remove_run, directory)
       raise
@@ -406,7 +402,8 @@ class JobSupervisor(Supervisor):
       self._finish(DeathReport(self._reason_or('launch'), error=str(error)))
       return
     self._mark_started()
-    code = await self._handle.wait()
+    ended = await self._execution.ended()
+    code = ended.exit_code
     self._reaped = True
     self._exit_code = code
     status: dict[str, Any] = {'reason': self._reason_or('exit'), 'exit_code': code}
@@ -430,7 +427,7 @@ class JobSupervisor(Supervisor):
       detail = {'reason': 'output'} if clean else status
       message = brotocol.result(self.mission, 'failed', error=str(error), detail=detail)
     self.listener.on_message(self, message, from_supervisor=True)
-    self._finish(DeathReport(status['reason'], exit_code=code))
+    self._finish(DeathReport(status['reason'], exit_code=code, continuable=ended.continuable))
 
   def _end_now(self) -> None:
     if not self._reaped:
@@ -442,8 +439,7 @@ class JobSupervisor(Supervisor):
     self._finish(DeathReport(self._end_reason, exit_code=self._exit_code))
 
   async def _kill(self) -> None:
-    if self._handle is not None:
-      await self._handle.stop(self._grace_period)
+    await self._execution.stop()
 
 
 def _remove_run(directory: Path) -> None:

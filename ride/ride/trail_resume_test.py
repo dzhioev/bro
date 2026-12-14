@@ -68,9 +68,7 @@ def launches(monkeypatch, tmp_path) -> _Launches:
   monkeypatch.setattr(ride_session, 'hydrate', lambda _scoped: ({}, frozenset()))
   monkeypatch.setattr(CLAUDE, 'preflight_auth', lambda _spec, _scoped: None)
   result = _Launches()
-  monkeypatch.setattr(
-    ride_session, 'credentials_for', lambda _mission, *, recording=True: result.scope
-  )
+  monkeypatch.setattr(ride_session, 'credentials_for', lambda _mission, **_options: result.scope)
 
   def launch(spec, workspace, base_ref, _scope, **_options) -> int:
     result.started.append((spec, workspace, base_ref))
@@ -665,8 +663,9 @@ def test_a_resume_after_a_failed_launch_runs_in_the_tree_at_the_launchs_base(
 
   sessions: list[str] = []
 
-  def supervised(_launch, run_workspace, **_options) -> int:
-    sessions.append(_git(run_workspace.start_directory, 'rev-parse', 'HEAD'))
+  def supervised(prepare, run_workspace, **_options) -> int:
+    with prepare():
+      sessions.append(_git(run_workspace.start_directory, 'rev-parse', 'HEAD'))
     return 0
 
   monkeypatch.setattr(ride_session, '_launch_session', _LAUNCH_SESSION)

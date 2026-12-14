@@ -33,6 +33,7 @@ from bro.authority.records import dump_request
 from bro.authority.rules import Mission
 from bro.base import credentials
 from bro.bro import BaseBro
+from bro.broker.execution import ChannelStart, LocalExecution
 from bro.broker.journal import Journal
 from bro.broker.transport import Provisioned
 from bro.broker.transports.tcp import LOCAL_HOST, Endpoint
@@ -62,7 +63,7 @@ from ride.configuration_snapshot import ConfigurationSnapshot
 from ride.repo_attachment import repository_attachment
 from ride.runtime_bundle import RuntimeBundle
 from ride.session_test import _prepared_container_environment
-from ride.session_worker import SessionSpawner, SummonSession
+from ride.session_worker import SessionLauncher
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
 
@@ -183,29 +184,6 @@ def _artifacts() -> ride.artifacts.ArtifactStore:
   return ride.artifacts.ArtifactStore(
     Workspace.ensure(SESSION, (), Isolation.BOXED), root_boxed=False
   )
-
-
-def _facts_expecting(quest: str) -> ride.peer_facts.PeerFacts:
-  workspace = Workspace.ensure(SESSION, (), Isolation.BOXED)
-  facts = ride.peer_facts.PeerFacts(
-    ride.peer_facts.WorkerFacts(
-      'bro',
-      'ws',
-      extension=ride.bro_worker.BroFacts('bro-dev'),
-    ),
-    root_tree=workspace.tree,
-    root_path=workspace.path,
-  )
-  facts.add(
-    quest,
-    ride.peer_facts.WorkerFacts(
-      'bro',
-      None,
-      expected=True,
-      extension=ride.bro_worker.BroFacts('dev'),
-    ),
-  )
-  return facts
 
 
 @pytest.fixture
@@ -942,17 +920,15 @@ raise SystemExit(3)
         return MagicMock()
 
     docker = RecordingDocker()
-    facts = _facts_expecting('X-1')
     runtime_bundle = MagicMock(spec=RuntimeBundle)
     runtime_bundle.recorded_reference = None
     runtime_bundle.host_root = Path('/runtime')
-    spawner = SessionSpawner(
+    launcher = SessionLauncher(
       docker,
       workspace_spawn.ProcessSpawner(),
       workspace_spawn.ExecSpawner(),
       runtime_bundle,
       _container_runtime(),
-      facts,
       _artifacts(),
     )
     channel = Provisioned(channel='CH', host_endpoint=Endpoint(port=7321, token='tk'))
@@ -965,7 +941,7 @@ raise SystemExit(3)
       summoner=SUMMONER,
       harness='bro',
     )
-    await spawner.spawn(SummonSession(launch), channel, 'X-1', frozenset({'worker.say'}))
+    await launcher.start(launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})))
     [(lowered, lowered_channel, lowered_quest, lowered_talk)] = docker.spawned
     assert isinstance(lowered, workspace_spawn.DockerLaunchSpec)
     assert lowered.launch.command == [
@@ -987,20 +963,18 @@ raise SystemExit(3)
         return MagicMock()
 
     parent = Workspace.ensure('nested-parent', (), Isolation.BOXED)
-    facts = _facts_expecting('X-1')
     lowered = workspace_spawn.ExecLaunchSpec(
       launch=MagicMock(),
       party_workspace=parent.name,
       records_directory=str(parent.path / 'party' / 'member'),
     )
     monkeypatch.setattr(ride.bro_worker, '_lower_join', lambda *args: lowered)
-    spawner = SessionSpawner(
+    launcher = SessionLauncher(
       MagicMock(),
       MagicMock(),
       RecordingExec(),
       MagicMock(),
       _container_runtime(),
-      facts,
       _artifacts(),
     )
     launch = _launch(
@@ -1014,30 +988,25 @@ raise SystemExit(3)
       isolation=None,
     )
 
-    await spawner.spawn(
-      SummonSession(launch),
-      Provisioned(channel='CH', host_endpoint=Endpoint(port=7321, token='tk')),
-      'X-1',
-      frozenset(),
+    started, _ = await launcher.start(
+      launch,
+      ChannelStart(Provisioned('CH', Endpoint(7321, 'tk')), 'X-1', frozenset()),
     )
 
-    joined = facts.for_mission('X-1')
-    assert joined.workspace == parent.name
-    assert facts.records_directory('X-1') == parent.path / 'party' / 'broker-CH'
-    assert joined.artifact_view == PurePosixPath(CONTAINER_ARTIFACTS_ROOT)
-    assert joined.extension == ride.bro_worker.BroFacts(
-      'dev', ride.bro_worker.Placement('join', Isolation.BOXED), member='broker-CH'
-    )
+    assert started.workspace == parent.name
+    assert started.isolation is parent.isolation
+    assert started.records == parent.path / 'party' / 'broker-CH'
+    assert started.artifact_view == PurePosixPath(CONTAINER_ARTIFACTS_ROOT)
+    assert started.member == 'broker-CH'
 
   @pytest.mark.asyncio
-  async def test_lowering_failure_propagates_out_of_spawn(self, lowering_harness):
-    spawner = SessionSpawner(
+  async def test_lowering_failure_propagates_out_of_start(self, lowering_harness):
+    launcher = SessionLauncher(
       workspace_spawn.DockerSpawner(),
       workspace_spawn.ProcessSpawner(),
       workspace_spawn.ExecSpawner(),
       MagicMock(),
       _container_runtime(),
-      _facts_expecting('X-1'),
       _artifacts(),
     )
     channel = Provisioned(channel='CH', host_endpoint=Endpoint(port=7321, token='tk'))
@@ -1051,10 +1020,8 @@ raise SystemExit(3)
       harness='bro',
       into='nope',
     )
-    # the raise crosses to_thread back onto the loop: Dispatcher.spawn turns it
-    # into the correlated failed{reason: 'launch'}
     with pytest.raises(ValueError, match='nope'):
-      await spawner.spawn(SummonSession(launch), channel, 'X-1', frozenset({'worker.say'}))
+      await launcher.start(launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})))
 
 
 def test_unboxed_root_can_chain_joins_and_end_a_started_childs_party_without_a_daemon(
@@ -1352,12 +1319,12 @@ class TestBrokerBindHosts:
   real; these pin the two ways it falls back to loopback alone."""
 
   def test_a_host_with_no_docker_bridge_binds_loopback_alone(self, monkeypatch):
-    monkeypatch.setattr(ride.broker_root, 'bridge_gateway', lambda: None)
+    monkeypatch.setattr('ride.launcher.bridge_gateway', lambda: None)
     assert ride.broker_root.broker_bind_hosts() == [LOCAL_HOST]
 
   def test_a_gateway_that_is_no_address_here_binds_loopback_alone(self, monkeypatch):
     # what a daemon in a VM reports: its own gateway, which this host cannot bind
-    monkeypatch.setattr(ride.broker_root, 'bridge_gateway', lambda: '192.0.2.1')
+    monkeypatch.setattr('ride.launcher.bridge_gateway', lambda: '192.0.2.1')
     assert ride.broker_root.broker_bind_hosts() == [LOCAL_HOST]
 
 
@@ -1389,25 +1356,8 @@ class TestRunRootViaBroker:
       def subscribe(self, observer):
         captured['observers'].append(observer)
 
-      def run(
-        self,
-        launch,
-        spawner,
-        *,
-        type,
-        grace_period,
-        timeout=None,
-        end_on_sigterm=False,
-        lifetime=None,
-      ):
-        captured.update(
-          launch=launch,
-          spawner=spawner,
-          type=type,
-          end=end_on_sigterm,
-          lifetime=lifetime,
-          grace_period=grace_period,
-        )
+      def run_worker(self, execution, *, type, end_on_sigterm, lifetime, timeout, on_started):
+        captured.update(execution=execution, type=type, end=end_on_sigterm, lifetime=lifetime)
         return 3
 
     monkeypatch.setattr(ride.broker_root, 'Broker', FakeBroker)
@@ -1452,12 +1402,10 @@ class TestRunRootViaBroker:
       'credentials.acknowledge',
       'credentials.close',
     }
-    assert isinstance(captured['spawner'], SessionSpawner)
-    assert captured['grace_period'] == workspace_spawn.SESSION_GRACE_PERIOD
+    assert isinstance(captured['execution'], LocalExecution)
     assert captured['type'] == 'bro'
     assert captured['end'] is True
     assert callable(captured['lifetime'])
-    assert captured['launch'] is launch
 
 
 @pytest.mark.parametrize('isolation', [Isolation.BOXED, Isolation.UNBOXED])

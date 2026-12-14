@@ -25,6 +25,8 @@ from bro.authority.records import dump_request, dump_values
 from bro.authority.rules import Request
 from bro.base import credentials
 from bro.bro import BaseBro
+from bro.broker.execution import LocalExecution, WorkerEnded
+from bro.broker.spawn import ChildHandle
 from bro.llm.providers import bind_recipe
 from bro.monitor import trail_pointer, workspace_party_dir, workspace_session_dir
 from bro.workspace.human import HUMAN_EMAIL_ENV, HUMAN_NAME_ENV
@@ -46,6 +48,7 @@ from ride.repo_attachment import repository_attachment
 from ride.repository import Repository
 from ride.runtime_bundle import RuntimeBundle, RuntimeBundleError
 from ride.scope import ScopedSecrets
+from ride.session_worker import session_started
 from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
 from ride.workspace.metadata import Isolation
 from ride.workspace.model import Workspace
@@ -253,6 +256,7 @@ class _ContainerHarness:
   ):
     self.secrets = secrets if secrets is not None else {'github'}
     self.optional_secrets = optional_secrets if optional_secrets is not None else set()
+    self.run_started_party = MagicMock(return_value=0)
 
   def _commit(self, root, token, spec):
     from ride.authority_launch import mission_view, request
@@ -282,11 +286,15 @@ class _ContainerHarness:
       'commit': 'commit-' + token,
     }
 
+  def _run_started_party(self, prepare, workspace, **kwargs):
+    with prepare() as launch:
+      return self.run_started_party(launch, workspace, **kwargs)
+
   def __enter__(self):
     self._patches = [
       patch.dict('os.environ', {}, clear=False),
       patch('ride.session.find_container_id', return_value=None),
-      patch('ride.session.run_started_party', return_value=0),
+      patch('ride.session.run_started_party', side_effect=self._run_started_party),
       patch(
         'ride.session.credentials_for',
         side_effect=_fake_credentials(self.secrets, self.optional_secrets),
@@ -315,7 +323,6 @@ class _ContainerHarness:
     entered = [p.__enter__() for p in self._patches]
     self.env = entered[0]
     self.env.pop('RIDE_BRO', None)
-    self.run_started_party = entered[2]
     self.preflight_auth = entered[4]
     self.build_scoped_store = entered[5]
     self.container_claude_state = entered[6]
@@ -964,18 +971,20 @@ class TestResumeSpecRecord:
     assert ride_session.load_resume_spec(workspace) is None
     assert 'unreadable resume spec' in caplog.text
 
-  def test_start_session_records_before_launching(self, tmp_path):
-    with _ContainerHarness():
-      recorded: list = []
-      with patch(
-        'ride.session._launch_session',
-        side_effect=lambda *args, **kwargs: (
-          recorded.append(ride_session.load_resume_spec(args[1])) or 0
-        ),
-      ):
-        assert ride_session.start_session(_spec(drop=True, bro='dev')) == 0
-    assert recorded[0].authority_request['values']['target'] == 'dev'
-    assert recorded[0].resume
+  def test_start_session_records_before_launching(self):
+    recorded = []
+
+    def run(launch, workspace, **kwargs):
+      recorded.append(ride_session.load_resume_spec(workspace))
+      return 0
+
+    with _ContainerHarness() as harness:
+      harness.run_started_party.side_effect = run
+      assert ride_session.start_session(_spec(drop=True, bro='dev')) == 0
+    [spec] = recorded
+    assert spec is not None
+    assert spec.authority_request['values']['target'] == 'dev'
+    assert spec.resume
 
 
 class TestResumeSession:
@@ -1340,12 +1349,13 @@ class TestUnboxedSession:
     workspace = self._workspace(monkeypatch, tmp_path)
     seen = []
 
-    def run(launch, _workspace, **_kwargs):
-      store = Path(launch.env['BRO_STORE'])
-      install = Path(launch.env['BRO_INSTALL_DIR'])
-      assert store.is_dir()
-      assert install.parent == store.parent
-      seen.extend((store, install.parent))
+    def run(prepare, _workspace, **_kwargs):
+      with prepare() as launch:
+        store = Path(launch.env['BRO_STORE'])
+        install = Path(launch.env['BRO_INSTALL_DIR'])
+        assert store.is_dir()
+        assert install.parent == store.parent
+        seen.extend((store, install.parent))
       return 0
 
     monkeypatch.setattr(ride_session, 'run_started_party', run)
@@ -1368,8 +1378,9 @@ class TestUnboxedSession:
     workspace = self._workspace(monkeypatch, tmp_path)
     captured: dict = {}
 
-    def run(launch, run_workspace, **kwargs):
-      captured.update(launch=launch, workspace=run_workspace, **kwargs)
+    def run(prepare, run_workspace, **kwargs):
+      with prepare() as launch:
+        captured.update(launch=launch, workspace=run_workspace, **kwargs)
       return 5
 
     monkeypatch.setattr(ride_session, 'run_started_party', run)
@@ -1904,7 +1915,11 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     records={token: SimpleNamespace(parent='root', state='accepted')},
     ancestry=lambda identifier: ('root',),
   )
-  peers = SimpleNamespace(for_mission=facts.__getitem__)
+
+  def started(identifier, location):
+    facts[identifier].workspace = location.workspace
+
+  peers = SimpleNamespace(for_mission=facts.__getitem__, started=started)
   runtime = _runtime_bundle(tmp_path)
   control = LaunchControl(
     ride='root',
@@ -1912,10 +1927,11 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     peers=peers,
     journal=cast(Any, journal),
     audit_file=tmp_path / 'audit',
-    runtime_bundle=runtime,
+    runtime_reference=runtime.reference,
     session_env={},
-    worker_container_spawner=cast(Any, object()),
-    session_spawner=cast(Any, object()),
+    workers=cast(
+      Any, SimpleNamespace(manual_location=lambda name: session_started(Workspace.open(name)))
+    ),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -2335,8 +2351,8 @@ def test_resumed_child_enters_the_broker_with_a_fresh_root_allowance(cap, tmp_pa
     captured.append(root)
     raise RootRecorded
 
-  def run(launch, workspace, *, credential_scope, **kwargs):
-    return _run_via_broker(launch, workspace, **kwargs)
+  def run(launch, workspace, **kwargs):
+    return _run_via_broker(lambda: contextlib.nullcontext(launch), workspace, **kwargs)
 
   monkeypatch.setattr('ride.broker_root.PeerFacts', record_root)
   with _ContainerHarness() as host:
@@ -2347,3 +2363,100 @@ def test_resumed_child_enters_the_broker_with_a_fresh_root_allowance(cap, tmp_pa
   [root] = captured
   assert root.allowance.value == (4 if cap is None else 0)
   assert 'defaults.summon-depth=4' in root.allowance.sources
+
+
+@pytest.mark.parametrize(
+  ('solo', 'drop', 'code', 'damaged', 'continuable'),
+  [
+    (True, False, 0, False, False),
+    (False, True, 0, False, False),
+    (False, False, 0, False, True),
+    (False, True, 23, False, True),
+    (False, False, 23, True, False),
+  ],
+)
+@pytest.mark.asyncio
+async def test_end_report_uses_live_mode_and_preserves_exit_when_records_are_unreadable(
+  monkeypatch, tmp_path, solo, drop, code, damaged, continuable
+):
+  workspace = _workspace(tmp_path, Isolation.UNBOXED)
+  spec = _spec(solo=solo, drop=drop, isolation=Isolation.UNBOXED)
+  ride_session.record_resume_spec(workspace, spec)
+  if damaged:
+    workspace.resume_file.write_text('{')
+  monkeypatch.setattr(claude_harness.CLAUDE, 'session_exists', lambda workspace: True)
+
+  class Child(ChildHandle):
+    async def wait(self):
+      return code
+
+    async def stop(self, grace_period):
+      raise AssertionError('worker has ended')
+
+    def output_tail(self):
+      return 'last worker line'
+
+  async def start(request):
+    return None, Child()
+
+  async def check_continuation(exit_code):
+    return ride_session._can_continue(spec, workspace, exit_code)
+
+  execution = LocalExecution(start, 0, continuable=check_continuation)
+  await execution.start(None)
+  assert await execution.ended() == WorkerEnded(code, 'last worker line', continuable)
+
+
+def test_missing_root_credential_ends_an_admitted_launch(monkeypatch, caplog):
+  from bro.workspace.paths import launch_dir
+
+  with _ContainerHarness() as harness:
+    monkeypatch.setattr(ride_session, 'run_started_party', ride.root.run_started_party)
+    monkeypatch.delenv('BROKER_DISABLED', raising=False)
+    harness.credentials_for.side_effect = ValueError(
+      'required credential instances are missing: github+work'
+    )
+    spec = _spec()
+
+    assert ride_session.start_session(spec) == 1
+
+    rows = [
+      json.loads(line) for line in (launch_dir() / f'{spec.name}.jsonl').read_text().splitlines()
+    ]
+    assert [row['transition'] for row in rows] == ['accepted', 'ended']
+    assert rows[-1]['reason'] == 'launch'
+    assert 'github+work' in caplog.text
+
+
+@pytest.mark.parametrize('failure', ['scope', 'hydration', 'auth'])
+def test_failed_root_resume_preserves_the_previous_settings_and_prepares_off_loop(
+  monkeypatch, caplog, failure
+):
+  from threading import get_ident
+
+  with _ContainerHarness() as harness:
+    spec = _spec(cred=['github+prior'])
+    assert ride_session.start_session(spec) == 0
+    workspace = Workspace.open(spec.name)
+    previous = workspace.resume_file.read_bytes()
+    main_thread = get_ident()
+
+    def refuse(*args, **kwargs):
+      assert get_ident() != main_thread
+      raise ValueError('fixture refused the replacement credential')
+
+    if failure == 'scope':
+      harness.credentials_for.side_effect = refuse
+    elif failure == 'hydration':
+      harness.build_scoped_store.side_effect = refuse
+    else:
+      harness.preflight_auth.side_effect = refuse
+    monkeypatch.setattr(claude_harness.CLAUDE, 'session_exists', lambda workspace: True)
+    monkeypatch.setattr(ride_session, 'run_started_party', ride.root.run_started_party)
+    monkeypatch.delenv('BROKER_DISABLED', raising=False)
+
+    assert (
+      ride_session.resume_session(spec.name, cred=['github+replacement'], grant=[], revoke=[]) == 1
+    )
+    assert 'fixture refused the replacement credential' in caplog.text
+    assert workspace.resume_file.read_bytes() == previous

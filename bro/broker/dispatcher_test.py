@@ -25,7 +25,8 @@ from bro.broker.dispatcher import (
   ping_handler,
   query_handler,
 )
-from bro.broker.job import CommandJob
+from bro.broker.execution import ChannelStart, WorkerEnded, spawned_execution
+from bro.broker.job import CommandJob, job_execution
 from bro.broker.journal import (
   ARGS_HEAD_BYTES,
   ARGS_STRING_HEAD,
@@ -121,8 +122,12 @@ def _request(kind, args, quest):
 
 def _spawn_handler(spawner: Spawner):
   def handle(context, peer, message):
-    context.spawn(
-      LaunchSpec(), spawner, peer, talk=frozenset(), grace_period=0.2, type='bro', timeout=None
+    context.start_worker(
+      spawned_execution(LaunchSpec(), spawner, 0.2),
+      peer,
+      talk=frozenset(),
+      type='bro',
+      timeout=None,
     )
 
   return handle
@@ -206,12 +211,10 @@ async def test_a_handler_raising_after_opening_its_record_gets_no_second_answer(
   dispatcher, runtime = _dispatcher()
 
   def open_then_crash(context, peer, message):
-    context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     )
@@ -268,8 +271,8 @@ def test_a_primitive_failing_before_supervision_is_denied_without_a_record(caplo
   dispatcher, runtime = _dispatcher()
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.job(
-      CommandJob(('true',), {}), peer, grace_period=0.2, type='benchmark', timeout=None
+    lambda context, peer, message: context.start_job(
+      job_execution(CommandJob(('true',), {}), 0.2), peer, type='benchmark', timeout=None
     ),
   )
 
@@ -289,12 +292,10 @@ async def test_a_supervisor_failing_to_begin_ends_its_record_with_one_launch_fai
   dispatcher, runtime = _dispatcher(schedule=refuse)
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -360,8 +361,8 @@ async def test_job_output_open_failure_closes_the_journal_record():
   dispatcher, runtime = _dispatcher(job_output=RaisingOutput())
   dispatcher.on(
     'job',
-    lambda context, peer, message: context.job(
-      CommandJob(('true',), {}), peer, grace_period=0.2, type='benchmark', timeout=None
+    lambda context, peer, message: context.start_job(
+      job_execution(CommandJob(('true',), {}), 0.2), peer, type='benchmark', timeout=None
     ),
   )
   dispatcher.on_message('requester', _request('job', {}, 'job'))
@@ -380,12 +381,10 @@ async def test_spawn_launch_failure_synthesizes_one_terminal():
   runtime.launch_error = RuntimeError('launch broke')
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -430,12 +429,10 @@ async def test_messages_sent_during_launch_follow_started_in_the_journal():
   ]
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -458,12 +455,10 @@ async def test_spawned_quest_marks_lifecycle_and_routes_only_its_worker():
   dispatcher, runtime = _dispatcher()
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -499,12 +494,10 @@ async def test_result_disarms_the_deadline_while_the_worker_stays_routable():
   dispatcher, runtime = _dispatcher(schedule=schedule)
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       timeout=10,
       type='bro',
     ),
@@ -558,12 +551,10 @@ async def test_none_timeout_leaves_the_started_mission_unbounded():
   dispatcher, runtime = _dispatcher(schedule=schedule)
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       timeout=None,
       type='bro',
     ),
@@ -584,12 +575,10 @@ async def test_process_cannot_emit_dispatcher_or_worker_marks():
   dispatcher, runtime = _dispatcher()
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -821,8 +810,8 @@ def test_spawn_and_expect_require_explicit_talk():
   dispatcher, runtime = _dispatcher()
   spawner = cast(Spawner, runtime)
   with pytest.raises(TypeError, match='talk'):
-    dispatcher.spawn(  # type: ignore[call-arg]
-      LaunchSpec(), spawner, 'requester', grace_period=0.2, type='bro', timeout=None
+    dispatcher.start_worker(  # type: ignore[call-arg]
+      spawned_execution(LaunchSpec(), spawner, 0.2), 'requester', type='bro', timeout=None
     )
   with pytest.raises(TypeError, match='talk'):
     dispatcher.expect(  # type: ignore[call-arg]
@@ -833,17 +822,15 @@ def test_spawn_and_expect_require_explicit_talk():
 def test_spawn_and_job_require_an_explicit_timeout():
   dispatcher, runtime = _dispatcher()
   with pytest.raises(TypeError, match='timeout'):
-    dispatcher.spawn(  # type: ignore[call-arg]
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    dispatcher.start_worker(  # type: ignore[call-arg]
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       'requester',
-      grace_period=0.2,
       type='bro',
       talk=frozenset(),
     )
   with pytest.raises(TypeError, match='timeout'):
-    dispatcher.job(  # type: ignore[call-arg]
-      CommandJob(('true',), {}), 'requester', grace_period=0.2, type='benchmark'
+    dispatcher.start_job(  # type: ignore[call-arg]
+      job_execution(CommandJob(('true',), {}), 0.2), 'requester', type='benchmark'
     )
 
 
@@ -1186,12 +1173,10 @@ async def test_worker_death_synthesizes_one_failed_result():
   dispatcher, runtime = _dispatcher()
   dispatcher.on(
     'work',
-    lambda context, peer, message: context.spawn(
-      LaunchSpec(),
-      cast(Spawner, runtime),
+    lambda context, peer, message: context.start_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2),
       peer,
       talk=frozenset(),
-      grace_period=0.2,
       type='bro',
       timeout=None,
     ),
@@ -1213,8 +1198,8 @@ async def test_sigterm_ends_an_owning_run_through_its_teardown():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   run = asyncio.create_task(
-    dispatcher.run(
-      LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, grace_period=0.2, type='bro'
+    dispatcher.run_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2), end_on_sigterm=True, type='bro'
     )
   )
   await _settle()
@@ -1239,8 +1224,8 @@ async def test_an_owning_run_holds_sigterm_through_its_teardown():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   run = asyncio.create_task(
-    dispatcher.run(
-      LaunchSpec(), cast(Spawner, runtime), end_on_sigterm=True, grace_period=0.2, type='bro'
+    dispatcher.run_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2), end_on_sigterm=True, type='bro'
     )
   )
   await _settle()
@@ -1268,7 +1253,9 @@ def test_a_run_leaves_the_processs_sigterm_alone_unless_asked():
       dispatcher = Dispatcher()
       dispatcher.bind(cast(Runtime, runtime))
       task = asyncio.create_task(
-        dispatcher.run(LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro')
+        dispatcher.run_worker(
+          spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2), type='bro'
+        )
       )
       await _settle()
       assert runtime.handle is not None
@@ -1404,7 +1391,7 @@ async def test_root_exit_keeps_closing_live_quests_as_killed():
   dispatcher.bind(cast(Runtime, runtime))
   dispatcher.on('work', _spawn_handler(cast(Spawner, runtime)))
   run = asyncio.create_task(
-    dispatcher.run(LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro')
+    dispatcher.run_worker(spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2), type='bro')
   )
   await _settle()
   root_peer = dispatcher.root
@@ -1539,8 +1526,8 @@ async def test_root_timeout_is_enforced_by_supervision():
   dispatcher = Dispatcher()
   dispatcher.bind(cast(Runtime, runtime))
   async with asyncio.timeout(2):
-    code = await dispatcher.run(
-      LaunchSpec(), cast(Spawner, runtime), grace_period=0.2, type='bro', timeout=0.01
+    code = await dispatcher.run_worker(
+      spawned_execution(LaunchSpec(), cast(Spawner, runtime), 0.2), type='bro', timeout=0.01
     )
   [root] = dispatcher.journal.records.values()
   assert code != 0
@@ -1582,3 +1569,64 @@ async def test_deferred_replies_keep_the_request_id_and_deny_async_failures(fail
     assert 'deferred read failed' in reply.payload['error']
   else:
     assert reply.payload['value'] == 'deferred value'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+  'start_error', [None, 'required credential instance github+work is missing']
+)
+async def test_execution_reports_drive_the_journal(start_error):
+  dispatcher, _ = _dispatcher()
+  started = asyncio.Event()
+  stopped = asyncio.Event()
+  location = object()
+  reports = {}
+
+  class Execution:
+    async def start(self, request: ChannelStart):
+      if start_error is not None:
+        raise ValueError(start_error)
+      return location
+
+    async def stop(self):
+      stopped.set()
+
+    async def ended(self):
+      await stopped.wait()
+      return WorkerEnded(-15, 'worker output', True)
+
+  def observe(event, record):
+    if event.transition == 'started':
+      assert reports[event.mission] is location
+      started.set()
+
+  dispatcher.journal.subscribe(observe)
+  dispatcher.on(
+    'work',
+    lambda context, peer, message: context.start_worker(
+      Execution(), peer, type='bro', talk=frozenset(), timeout=None, on_started=reports.__setitem__
+    ),
+  )
+  dispatcher.on(CANCEL, cancel_handler)
+  dispatcher.on_message('requester', _request('work', {}, 'child'))
+  async with asyncio.timeout(5):
+    if start_error is None:
+      await started.wait()
+      dispatcher.on_message('requester', _request(CANCEL, {'id': 'child'}, 'request-cancel'))
+    record = dispatcher.journal.records['child']
+    while not record.settled:
+      await dispatcher.journal.change_event().wait()
+
+  assert record.settled
+  assert record.result is not None
+  if start_error is not None:
+    assert not reports
+    assert record.result['detail']['reason'] == 'launch'
+    assert record.result['error'] == start_error
+  else:
+    assert stopped.is_set()
+    assert record.result['detail'] == {
+      'reason': 'cancelled',
+      'exit_code': -15,
+      'output_tail': 'worker output',
+    }
