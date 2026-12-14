@@ -124,6 +124,8 @@ def _root_mission(
   types: dict[str, type[MissionType]] | None = None,
   target: str = 'bro-dev',
   placement: str = 'boxed',
+  harness: str = 'bro',
+  timeout: int | None = None,
 ) -> Mission:
   reading = ConfigurationSnapshot.take()
   if depth is not None:
@@ -158,11 +160,11 @@ def _root_mission(
     BroType,
     {
       'target': target,
-      'harness': 'bro',
-      'llm': 'echo:echo',
+      'harness': harness,
+      'llm': _LAUNCH_RECIPES[harness],
       'grant': entries,
       'placement': placement,
-      'timeout': None,
+      'timeout': timeout,
     },
     reading,
     operator,
@@ -2804,6 +2806,162 @@ time.sleep(2)
   with LocalStore(env.runtime_root / 'trails' / 'store') as store:
     [header] = [trail for trail in store.iter_trails() if trail['record']['id'] == 'boxed-member']
     assert json.loads(store.get_row(header['id'], 0)['record'])['body'] == 'joined member record'
+
+
+_PARTY_ARTIFACT_AGENT = (
+  f'#!{_RUNTIME_PYTHON}\n'
+  + """
+import json
+import os
+import sys
+from contextlib import closing
+from pathlib import Path
+
+from bro.artifact import fetch_artifact, mint_artifact
+from bro.quest import check
+from bro.run_lifecycle import RunLifecycle
+from bro.summon import PARTY_MEMBER_ENV, summon_detached
+
+claude = Path(sys.argv[0]).name == 'claude'
+if claude:
+  assert sys.stdin.readline(), 'claude did not receive the initial prompt'
+
+member = PARTY_MEMBER_ENV in os.environ
+ref_file = Path('/tree/.directory-ref')
+if member:
+  ref = ref_file.read_text()
+else:
+  directory = Path('/tree/directory-for-the-party')
+  directory.mkdir()
+  (directory / 'payload').write_text('shared directory')
+  ref = mint_artifact(str(directory), timeout=30).ref
+  ref_file.write_text(ref)
+  quest = summon_detached(
+    'bro', 'fetch the party directory', placement='join',
+    harness='claude' if claude else 'bro', timeout=120,
+  )
+
+directory = Path(fetch_artifact(ref, timeout=90))
+assert (directory / 'payload').read_text() == 'shared directory'
+if member:
+  channel = RunLifecycle.from_env()
+  assert channel is not None
+  with closing(channel):
+    channel.completed(str(directory), 'ok')
+else:
+  outcome = check(quest, wait=True, timeout=120)
+  assert outcome.answer == str(directory), outcome
+  Path('/tree/.directory-fetched').write_text(ref)
+
+if claude:
+  from bro.workspace.session import terminate_session
+
+  terminate_session(status=0)
+  print(json.dumps({'type': 'result', 'result': 'fetched'}), flush=True)
+"""
+)
+
+
+@pytest.mark.parametrize('harness', sorted(_LAUNCH_RECIPES))
+def test_joined_sessions_fetch_the_same_directory(isolated_env: IsolatedEnv, monkeypatch, harness):
+  from bro.base import credentials
+  from bro.llm.providers import bind_recipe
+  from ride.artifact_bytes import ArtifactBytes
+  from ride.authority_launch import credentials_for, hydrate
+  from ride.root import run_started_party
+  from ride.runtime_bundle import RuntimeBundle
+  from ride.session import ScopedLaunch, SessionSpec, started_party_launch
+  from ride.workspace.docker import ContainerRuntime, ContainerRuntimeResolver
+  from ride.workspace.metadata import Isolation
+  from ride.workspace.model import Workspace
+
+  env = isolated_env
+  host_store = env.home / '.bro'
+  (host_store / 'creds' / 'claude_code.cred').write_text('e2e')
+  monkeypatch.setattr(credentials, 'STORE_DIR', str(host_store))
+  monkeypatch.setenv('HOME', str(env.home))
+  name = f'{_NAME_PREFIX}artifact-party-{harness}'
+  workspace = Workspace.ensure(name, (), Isolation.BOXED)
+  agent_dir = workspace.path / 'agent'
+  agent_dir.mkdir()
+  agent = agent_dir / harness
+  agent.write_text(_PARTY_ARTIFACT_AGENT)
+  agent.chmod(0o755)
+  if harness == 'claude':
+    mount = f'{agent_dir}:/opt/claude-code:ro'
+  else:
+    mount = f'{agent}:/var/ride/runtime/venv/bin/bro:ro'
+
+  rendezvous = threading.Barrier(2, timeout=60)
+  materialize = ArtifactBytes.materialize
+
+  def concurrent_fetch(self, workspace, view, ref, *, checked):
+    rendezvous.wait()
+    return materialize(self, workspace, view, ref, checked=checked)
+
+  monkeypatch.setattr(ArtifactBytes, 'materialize', concurrent_fetch)
+  bundle = RuntimeBundle(
+    env.runtime_root / 'runtime' / env.runtime_bundle_hash,
+    f'{sys.version_info.major}.{sys.version_info.minor}',
+  )
+  runtime = ContainerRuntimeResolver.fixed(ContainerRuntime(env.image, env.runtime_bundle_hash))
+  target = 'bro'
+  mission = _root_mission(
+    targets=(target,), placements=('boxed', 'join'), target=target, harness=harness, timeout=180
+  )
+  scoped = credentials_for(mission)
+  files, kinds = hydrate(scoped)
+  recipe = _LAUNCH_RECIPES[harness]
+  spec = SessionSpec(
+    name=name,
+    harness=harness,
+    workspace_pinned=True,
+    isolation=Isolation.BOXED,
+    drop=False,
+    no_trails=True,
+    hold='unattended',
+    cred=[],
+    grant=[],
+    revoke=[],
+    llm=recipe,
+    resolved_recipe={'recipe': bind_recipe(recipe).dump(), 'source': '--llm'},
+    solo=True,
+    resume=False,
+    into=None,
+    bro=target,
+    prompt='fetch the party directory',
+    subject=None,
+  )
+
+  def prepare():
+    return contextlib.nullcontext(
+      started_party_launch(
+        spec,
+        workspace,
+        None,
+        ScopedLaunch(scoped, files, kinds),
+        runtime_bundle=bundle,
+        container_runtime=runtime,
+        env={},
+        mounts=(mount,),
+        credential_directory=workspace.path / 'credentials',
+        install_directory=workspace.path / 'environment',
+      )
+    )
+
+  code = run_started_party(
+    prepare,
+    workspace,
+    **root_authority(mission),
+    container_runtime=runtime,
+    runtime_bundle=bundle,
+  )
+
+  assert code == 0, workspace.host_log.read_text() if workspace.host_log.exists() else code
+  assert (workspace.tree / '.directory-fetched').read_text() == (
+    workspace.tree / '.directory-ref'
+  ).read_text()
+  assert env.live_containers() == []
 
 
 # --- J: native summon-watch routes --------------------------------------------

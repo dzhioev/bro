@@ -97,6 +97,7 @@ def _request(tmp_path, *, host=None, owner=None, **args):
     runtime_reference='/runtime',
     session_env={},
     workers=MagicMock(),
+    share_artifacts=MagicMock(),
     installation=host.reading.installation,
     launcher=LaunchPreparation(host.reading),
   )

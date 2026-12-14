@@ -1934,6 +1934,7 @@ def test_manual_claim_rejects_a_superseded_launcher_before_execution(monkeypatch
     ),
     installation=source.installation,
     launcher=LaunchPreparation(source),
+    share_artifacts=lambda *args, **kwargs: pytest.fail('unexpected artifact share'),
   )
   control._prepared[token] = prepared
   pending_launch.write(

@@ -51,7 +51,7 @@ if TYPE_CHECKING:
   from bro.broker.brotocol import Talk
   from bro.broker.journal import Event, Record
   from bro.llm.resolved import ResolvedRecipe
-  from ride.artifacts import ArtifactStore
+  from ride.artifact_bytes import ArtifactBytes
   from ride.authority_launch import PreparedStart
   from ride.configuration_snapshot import ConfigurationSnapshot
   from ride.launch_reports import ParentContext
@@ -236,7 +236,7 @@ def _lower_summon(
   workspace_name: str,
   runtime_bundle: RuntimeBundle,
   container_runtime: ContainerRuntimeResolver,
-  artifacts: ArtifactStore,
+  artifacts: ArtifactBytes,
 ) -> DockerLaunchSpec | ProcessLaunchSpec:
   """Prepare a summoned started party in its requested isolation."""
 
@@ -253,10 +253,10 @@ def _lower_resolved_summon(
   workspace_name: str,
   runtime_bundle: RuntimeBundle,
   container_runtime: ContainerRuntimeResolver,
-  artifacts: ArtifactStore,
+  artifacts: ArtifactBytes,
   resolved: ResolvedAttachment | None,
 ) -> DockerLaunchSpec | ProcessLaunchSpec:
-  from ride.artifacts import mint_mount, view_mount
+  from ride.artifact_bytes import mint_mount, view_mount
   from ride.root import ProcessLaunch
   from ride.workspace.model import Workspace
   from ride.workspace.spawn import DockerLaunchSpec, ProcessLaunchSpec
@@ -294,7 +294,6 @@ def _lower_resolved_summon(
   with contextlib.ExitStack() as cleanup:
     if temporary_store is not None:
       cleanup.callback(shutil.rmtree, temporary_store)
-    artifacts.share(launch.share, to=workspace_name, by=launch.parent)
     prepared = started_party_launch(
       spec,
       workspace,
@@ -370,7 +369,7 @@ def _lower_join(
   launch: SummonLaunchSpec,
   member: str,
   runtime_bundle: RuntimeBundle,
-  artifacts: ArtifactStore,
+  artifacts: ArtifactBytes,
 ) -> ProcessLaunchSpec | ExecLaunchSpec:
   """Prepare a member beside its summoner: a process in an unboxed party's
   tree, an exec into a boxed party's running container."""
@@ -410,7 +409,6 @@ def _lower_join(
       runtime_bundle=runtime_bundle,
       env=member_env,
     )
-    artifacts.share(launch.share, to=workspace.name, by=launch.parent)
     log_scoped_secrets(f'summoned {launch.target}', scoped.required, scoped.optional)
     return ExecLaunchSpec(
       launch=prepared_exec,
@@ -421,7 +419,6 @@ def _lower_join(
   temporary_store = Path(tempfile.mkdtemp(prefix=f'ride-{member}-store-'))
   with contextlib.ExitStack() as cleanup:
     cleanup.callback(shutil.rmtree, temporary_store)
-    artifacts.share(launch.share, to=workspace.name, by=launch.parent)
     prepared = prepared_unboxed_session_launch(
       spec,
       workspace,

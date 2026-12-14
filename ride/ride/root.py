@@ -37,7 +37,7 @@ type PrepareParty = Callable[[], contextlib.AbstractContextManager[PartyLaunch]]
 
 def _with_artifact_mounts(launch: PartyLaunch, workspace: Workspace):
   from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, CONTAINER_MINT_DIR, MINT_DIR_ENV
-  from ride.artifacts import mint_dir, mint_mount, view_mount
+  from ride.artifact_bytes import mint_dir, mint_mount, view_mount
   from ride.workspace.spawn import DockerLaunchSpec, ProcessLaunchSpec
 
   launch_env = dict(launch.env)

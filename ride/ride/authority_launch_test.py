@@ -267,6 +267,7 @@ def test_manual_commit_can_be_retried_before_claim_and_replaces_starter_picks(
     ),
     installation=source.installation,
     launcher=LaunchPreparation(source),
+    share_artifacts=lambda *args, **kwargs: pytest.fail('unexpected artifact share'),
   )
   control._prepared['manual'] = prepared
   monkeypatch.setattr('ride.pending_launch.claimed_workspace', lambda token: None)
@@ -375,6 +376,7 @@ def test_manual_commit_checks_the_operators_fixed_option_values(
     runtime_reference='/runtime',
     session_env={},
     workers=cast(Any, object()),
+    share_artifacts=lambda *args, **kwargs: pytest.fail('unexpected artifact share'),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -429,6 +431,7 @@ def test_manual_commit_can_replace_a_complete_subset_option(source, tmp_path):
     runtime_reference='/runtime',
     session_env={},
     workers=cast(Any, object()),
+    share_artifacts=lambda *args, **kwargs: pytest.fail('unexpected artifact share'),
     installation=source.installation,
     launcher=LaunchPreparation(source),
   )
@@ -546,6 +549,7 @@ def test_summon_checks_authority_before_revealing_missing_declarations(source, m
     runtime_reference='/runtime',
     session_env={},
     workers=cast(Any, object()),
+    share_artifacts=lambda *args, **kwargs: pytest.fail('unexpected artifact share'),
     installation=source.installation,
     launcher=launcher,
   )

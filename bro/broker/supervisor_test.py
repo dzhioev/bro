@@ -9,7 +9,7 @@ import pytest
 
 from bro.broker import brotocol
 from bro.broker.execution import spawned_execution
-from bro.broker.job import CommandJob, job_execution
+from bro.broker.job import CommandJob, job_execution, record_status, remove_run
 from bro.broker.runtime import Runtime
 from bro.broker.spawn import LaunchSpec, Spawner
 from bro.broker.supervisor import ExpectedSupervisor, JobSupervisor, SpawnedSupervisor, Supervisor
@@ -391,6 +391,12 @@ class FakeOutput:
     self.directory.mkdir()
     return self.directory
 
+  async def record_status(self, directory, status):
+    record_status(directory, status)
+
+  async def remove(self, directory):
+    remove_run(directory)
+
   async def collect(self, directory, context, requester):
     self.collected.append((directory, context, requester))
     return {'ref': 'artifact'}
@@ -414,6 +420,12 @@ async def test_job_output_open_failure_is_terminal(tmp_path):
   class RaisingOutput:
     def open(self):
       raise OSError('cannot open')
+
+    async def record_status(self, directory, status):
+      raise AssertionError('record_status called after open failed')
+
+    async def remove(self, directory):
+      raise AssertionError('remove called after open failed')
 
     async def collect(self, directory, context, requester):
       raise AssertionError('collect called after open failed')
@@ -460,6 +472,7 @@ async def test_job_supervisor_collects_clean_exit_as_success(tmp_path, monkeypat
   result = listener.messages[-1][0]
   assert result.payload == {'outcome': 'ok', 'value': {'ref': 'artifact'}}
   assert output.collected[0][1:] == ('context', 'requester')
+  assert not output.directory.exists()
 
 
 @pytest.mark.asyncio

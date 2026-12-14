@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import ride.artifacts
+import ride.artifact_bytes
 import ride.broker_root
 import ride.root
 import ride.workspace.docker as workspace_docker
@@ -196,8 +196,8 @@ class TestBrokerStartedParty:
     assert isinstance(wrapped, workspace_spawn.DockerLaunchSpec)
     assert captured['mission'] is record
     assert wrapped.launch.extra_mounts == (
-      ride.artifacts.view_mount('ws', 'ws', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
-      ride.artifacts.mint_mount('ws', 'ws'),
+      ride.artifact_bytes.view_mount('ws', 'ws', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
+      ride.artifact_bytes.mint_mount('ws', 'ws'),
     )
     assert wrapped.launch.env[MINT_DIR_ENV] == str(CONTAINER_MINT_DIR)
     assert captured['workspace'] is workspace
@@ -230,7 +230,7 @@ class TestBrokerStartedParty:
     )
     assert isinstance(captured['launch'], workspace_spawn.ProcessLaunchSpec)
     assert captured['launch'].interactive
-    assert captured['launch'].env[MINT_DIR_ENV] == str(ride.artifacts.mint_dir('ws', 'ws'))
+    assert captured['launch'].env[MINT_DIR_ENV] == str(ride.artifact_bytes.mint_dir('ws', 'ws'))
 
 
 def test_a_disabled_broker_refuses_an_unenforceable_finite_deadline(monkeypatch, tmp_path, caplog):

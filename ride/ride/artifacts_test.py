@@ -2,6 +2,9 @@ import asyncio
 import dataclasses
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -9,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 
+import ride.artifact_bytes
 import ride.artifacts
 from bro.artifact import (
   EXPORT,
@@ -24,10 +28,12 @@ from bro.artifact import (
 from bro.broker import brotocol
 from bro.broker.dispatcher import Dispatcher
 from bro.broker.environment import Talk
+from bro.broker.job import STATUS_FILE
 from bro.broker.journal import Journal, Record
 from bro.mission_types import ArtifactDenied, PeerDescription, UnattributablePeer
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, workspace_dir, workspace_tree
-from ride.artifacts import JOB_RUN_NAME, ArtifactControl, ArtifactStore, JobArtifacts
+from ride.artifact_bytes import ArtifactBytes, artifact_store
+from ride.artifacts import JOB_RUN_NAME, ArtifactAccess, ArtifactControl, JobArtifacts
 from ride.bro_worker import BroFacts
 from ride.peer_facts import PeerFacts, WorkerFacts
 from ride.repo_attachment import repository_attachment
@@ -48,8 +54,16 @@ def workspace(tmp_path):
 
 
 @pytest.fixture
-def store(workspace):
-  return ArtifactStore(workspace, root_boxed=True)
+def content(workspace):
+  with artifact_store(workspace.name) as content:
+    content.provision_mint(workspace.name)
+    content.view(workspace.name)
+    yield content
+
+
+@pytest.fixture
+def store(workspace, content):
+  return ArtifactAccess(workspace.name, content)
 
 
 def PeerIdentity(
@@ -90,7 +104,11 @@ def _tree_file(name: str, content: bytes) -> str:
 
 def _object(ref: str) -> Path:
   digest, _ = split_ref(ref)
-  return ride.artifacts.store_dir('ws') / 'objects' / digest
+  return ride.artifact_bytes.store_dir('ws') / 'objects' / digest
+
+
+def _staged_entries() -> list[Path]:
+  return list((ride.artifact_bytes.store_dir('ws') / 'staging').glob('*/*'))
 
 
 def _audit(ride_name: str = 'ws') -> list[dict]:
@@ -99,8 +117,8 @@ def _audit(ride_name: str = 'ws') -> list[dict]:
 
 
 class TestEntryMint:
-  def test_ingests_a_private_copy_with_ancestor_reach_and_entry_origin(self, store):
-    directory = store.provision_mint('child')
+  def test_ingests_a_private_copy_with_ancestor_reach_and_entry_origin(self, store, content):
+    directory = content.provision_mint('child')
     entry = directory / 'staged.bin'
     entry.write_bytes(b'payload')
     ref, size = store.mint_entry(
@@ -114,13 +132,13 @@ class TestEntryMint:
     assert store.reachable(ref, 'ws')
     assert not store.reachable(ref, 'sibling')
     assert _audit()[-1]['path'] == 'entry:staged.bin'
-    assert list(ride.artifacts.view_dir('ws', 'ws').iterdir()) == []
+    assert list(ride.artifact_bytes.view_dir('ws', 'ws').iterdir()) == []
 
   @pytest.mark.parametrize('kind', ['missing', 'symlink', 'fifo', 'directory', 'socket'])
   def test_refuses_an_entry_that_is_not_a_regular_file(self, store, tmp_path, monkeypatch, kind):
     import socket
 
-    entry = ride.artifacts.mint_dir('ws', 'ws') / 'entry'
+    entry = ride.artifact_bytes.mint_dir('ws', 'ws') / 'entry'
     outside = tmp_path / 'outside'
     outside.write_bytes(b'never minted')
     with socket.socket(socket.AF_UNIX) as server:
@@ -148,7 +166,7 @@ class TestEntryMint:
       store.mint_entry(PeerIdentity('manual', workspace_tree('ws'), manual=True), (), 'x', 'x')
 
   def test_entry_mints_share_tree_mint_dedup_and_cap(self, store, monkeypatch):
-    entry = ride.artifacts.mint_dir('ws', 'ws') / 'entry'
+    entry = ride.artifact_bytes.mint_dir('ws', 'ws') / 'entry'
     entry.write_bytes(b'payload')
     ref, size = store.mint_entry(_root_identity(), (), entry.name, 'first')
     monkeypatch.setattr(ride.artifacts, 'MAX_STORE_BYTES', size)
@@ -168,7 +186,7 @@ class TestMint:
     assert size == 7
     assert _object(ref).read_bytes() == b'payload'
     assert store.readable('ws') == [ref]
-    assert list(ride.artifacts.view_dir('ws', 'ws').iterdir()) == []
+    assert list(ride.artifact_bytes.view_dir('ws', 'ws').iterdir()) == []
     [entry] = _audit()
     assert entry['event'] == 'mint'
     assert entry['ride'] == 'ws'
@@ -225,13 +243,15 @@ class TestMint:
     assert name == 'renamed.txt'
     assert _audit()[-1]['path'] == '/tree/a.bin'
     store.fetch(_root_identity(), ref)
-    assert (ride.artifacts.view_dir('ws', 'ws') / digest / 'renamed.txt').read_bytes() == b'payload'
+    assert (
+      ride.artifact_bytes.view_dir('ws', 'ws') / digest / 'renamed.txt'
+    ).read_bytes() == b'payload'
 
   def test_the_tree_root_can_be_minted(self, store):
     _tree_file('a.bin', b'payload')
     ref, _ = store.mint(_root_identity(), (), '/tree')
     store.fetch(_root_identity(), ref)
-    assert (ride.artifacts.view_dir('ws', 'ws') / ref / 'a.bin').read_bytes() == b'payload'
+    assert (ride.artifact_bytes.view_dir('ws', 'ws') / ref / 'a.bin').read_bytes() == b'payload'
 
   def test_equal_names_of_different_content_do_not_collide(self, store):
     first, _ = store.mint(
@@ -243,7 +263,7 @@ class TestMint:
     assert first != second
     store.fetch(_root_identity(), first)
     store.fetch(_root_identity(), second)
-    view = ride.artifacts.view_dir('ws', 'ws')
+    view = ride.artifact_bytes.view_dir('ws', 'ws')
     assert (view / first).read_bytes() == b'first'
     assert (view / second).read_bytes() == b'second'
 
@@ -256,7 +276,7 @@ class TestMint:
     )
     store.fetch(_root_identity(), first)
     store.fetch(_root_identity(), second)
-    view = ride.artifacts.view_dir('ws', 'ws')
+    view = ride.artifact_bytes.view_dir('ws', 'ws')
     assert sorted(path.name for path in (view / split_ref(first)[0]).iterdir()) == [
       'a.bin',
       'b.bin',
@@ -271,15 +291,15 @@ class TestMint:
     assert store.reachable(ref, 'ws')
     assert not store.reachable(ref, 'broker-OTHER')
 
-  def test_a_mint_reaches_every_reader_without_materializing_for_any(self, store):
-    store.view('broker-CH')
+  def test_a_mint_reaches_every_reader_without_materializing_for_any(self, store, content):
+    content.view('broker-CH')
     relative = _tree_file('a.bin', b'payload')
     child = PeerIdentity(workspace='broker-CH', tree=workspace_tree('ws'))
     ref, _ = store.mint(child, ('ws',), str(Path('/tree') / relative))
     assert store.readable('broker-CH') == [ref]
     assert store.readable('ws') == [ref]
-    assert list(ride.artifacts.view_dir('ws', 'broker-CH').iterdir()) == []
-    assert list(ride.artifacts.view_dir('ws', 'ws').iterdir()) == []
+    assert list(ride.artifact_bytes.view_dir('ws', 'broker-CH').iterdir()) == []
+    assert list(ride.artifact_bytes.view_dir('ws', 'ws').iterdir()) == []
 
   @pytest.mark.parametrize(
     ('relative', 'error'),
@@ -327,7 +347,7 @@ class TestMint:
   @pytest.mark.parametrize('components', [('.',), ('..',), ('a/b',), ('',)])
   def test_the_opening_rejects_non_component_names(self, store, components):
     with pytest.raises(ValueError, match='invalid path component'):
-      with ride.artifacts._open_source(workspace_tree('ws'), components):
+      with ride.artifact_bytes._open_source(workspace_tree('ws'), components):
         pytest.fail('invalid components were opened')
 
   def test_a_fifo_source_is_refused_without_reading_it(self, store):
@@ -346,7 +366,7 @@ class TestMint:
     else:
       (tree / 'entry').symlink_to('regular')
     with pytest.raises(ValueError, match='not a regular file|symbolic link'):
-      with ride.artifacts._open_source(tree, ['entry'], file_only=True):
+      with ride.artifact_bytes._open_source(tree, ['entry'], file_only=True):
         pytest.fail('non-file source was opened')
 
   def test_replacing_an_opened_middle_component_keeps_its_directory(
@@ -355,7 +375,7 @@ class TestMint:
     tree = workspace_tree('ws')
     _tree_file('middle/data', b'payload')
     (tmp_path / 'data').write_bytes(b'private')
-    open_component = ride.artifacts._open_component
+    open_component = ride.artifact_bytes._open_component
 
     def racing(stack, parent, component, *, directory):
       descriptor = open_component(stack, parent, component, directory=directory)
@@ -364,7 +384,7 @@ class TestMint:
         (tree / 'middle').symlink_to(tmp_path)
       return descriptor
 
-    monkeypatch.setattr(ride.artifacts, '_open_component', racing)
+    monkeypatch.setattr(ride.artifact_bytes, '_open_component', racing)
     ref, _ = store.mint(_root_identity(), (), '/tree/middle/data')
     assert _object(ref).read_bytes() == b'payload'
 
@@ -380,14 +400,14 @@ class TestMint:
       (outside / 'data').write_bytes(b'private')
     else:
       outside.write_bytes(b'private')
-    copy = ride.artifacts._private_copy
+    copy = ride.artifact_bytes._private_copy
 
     def racing(source, destination, prefix=''):
       (tree / 'source').rename(tree / 'saved')
       (tree / 'source').symlink_to(outside)
       return copy(source, destination, prefix)
 
-    monkeypatch.setattr(ride.artifacts, '_private_copy', racing)
+    monkeypatch.setattr(ride.artifact_bytes, '_private_copy', racing)
     ref, size = store.mint(_root_identity(), (), '/tree/source')
     copied = _object(ref) / 'data' if directory else _object(ref)
     assert copied.read_bytes() == b'payload'
@@ -407,7 +427,7 @@ class TestMint:
       (outside / 'data').write_bytes(b'private')
     else:
       outside.write_bytes(b'private')
-    open_component = ride.artifacts._open_component
+    open_component = ride.artifact_bytes._open_component
 
     def swap():
       (tree / 'bundle/entry').rename(tree / 'saved')
@@ -421,7 +441,7 @@ class TestMint:
         swap()
       return descriptor
 
-    monkeypatch.setattr(ride.artifacts, '_open_component', racing)
+    monkeypatch.setattr(ride.artifact_bytes, '_open_component', racing)
     if not after_open:
       with pytest.raises(ArtifactDenied, match='symbolic link'):
         store.mint(_root_identity(), (), '/tree/bundle')
@@ -430,7 +450,7 @@ class TestMint:
       ref, _ = store.mint(_root_identity(), (), '/tree/bundle')
       copied = _object(ref) / 'entry/data' if directory else _object(ref) / 'entry'
       assert copied.read_bytes() == b'payload'
-    assert list((ride.artifacts.store_dir('ws') / 'staging').iterdir()) == []
+    assert not _staged_entries()
 
   def test_an_escaping_symlink_inside_the_tree_is_denied(self, store):
     tree = workspace_tree('ws')
@@ -438,7 +458,7 @@ class TestMint:
     os.symlink('/etc/passwd', tree / 'bundle' / 'evil')
     with pytest.raises(ArtifactDenied, match='escapes the directory'):
       store.mint(_root_identity(), (), str(Path('/tree') / 'bundle'))
-    assert list((ride.artifacts.store_dir('ws') / 'staging').iterdir()) == []
+    assert not _staged_entries()
 
   def test_an_unsupported_entry_is_denied(self, store):
     tree = workspace_tree('ws')
@@ -452,6 +472,8 @@ class TestMint:
     relative = _tree_file('a.bin', b'payload')
     with pytest.raises(ArtifactDenied, match='byte cap'):
       store.mint(_root_identity(), (), str(Path('/tree') / relative))
+    assert not _staged_entries()
+    assert store.readable('ws') == []
 
 
 class TestReachAndResolve:
@@ -476,13 +498,13 @@ class TestReachAndResolve:
 
 
 class TestShare:
-  def test_share_extends_reach_alone(self, store):
-    store.view('broker-CH')
+  def test_share_extends_reach_alone(self, store, content):
+    content.view('broker-CH')
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     store.share([ref], to='broker-CH', by='ws')
     assert store.reachable(ref, 'broker-CH')
     assert store.readable('broker-CH') == [ref]
-    assert list(ride.artifacts.view_dir('ws', 'broker-CH').iterdir()) == []
+    assert list(ride.artifact_bytes.view_dir('ws', 'broker-CH').iterdir()) == []
     assert _audit()[-1] == {
       **_audit()[-1],
       'event': 'share',
@@ -552,14 +574,14 @@ class TestHostReach:
       relative = _tree_file('a', b'payload')
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / relative))
     store.export(ref, by='ws')
-    copy = ride.artifacts._private_copy
+    copy = ride.artifact_bytes._private_copy
 
     def racing(source, destination, prefix=''):
       total = copy(source, destination, prefix)
       (tmp_path / 'a').mkdir() if directory_ref else (tmp_path / 'a').write_bytes(b'mine')
       return total
 
-    monkeypatch.setattr(ride.artifacts, '_private_copy', racing)
+    monkeypatch.setattr(ride.artifact_bytes, '_private_copy', racing)
     with pytest.raises(ArtifactDenied, match='already exists'):
       store.copy_to_host(ref, tmp_path)
     assert (tmp_path / 'a').is_dir() if directory_ref else (tmp_path / 'a').read_bytes() == b'mine'
@@ -574,7 +596,7 @@ class TestHostReach:
     assert size == 13
     assert store.reachable(ref, 'broker-CH')
     assert not store.reachable(ref, 'ws')
-    assert not ride.artifacts.view_dir('ws', 'broker-CH').exists()
+    assert not ride.artifact_bytes.view_dir('ws', 'broker-CH').exists()
     store.share_to_peer(ref, to='broker-OTHER')
     assert store.reachable(ref, 'broker-OTHER')
 
@@ -594,7 +616,9 @@ class TestFetch:
   def test_a_container_peer_gets_its_view_path(self, store):
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     assert store.fetch(_root_identity(), ref) == str(CONTAINER_ARTIFACTS_ROOT / ref)
-    assert (ride.artifacts.view_dir('ws', 'ws') / ref).stat().st_ino == _object(ref).stat().st_ino
+    assert (ride.artifact_bytes.view_dir('ws', 'ws') / ref).stat().st_ino == _object(
+      ref
+    ).stat().st_ino
     assert _audit()[-1]['event'] == 'fetch'
     assert _audit()[-1]['peer'] == 'ws'
     assert _audit()[-1]['ref'] == ref
@@ -604,15 +628,15 @@ class TestFetch:
     _tree_file('bundle/sub/data.txt', b'alpha')
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / 'bundle'))
     store.fetch(_root_identity(), ref)
-    entry = ride.artifacts.view_dir('ws', 'ws') / ref / 'sub' / 'data.txt'
+    entry = ride.artifact_bytes.view_dir('ws', 'ws') / ref / 'sub' / 'data.txt'
     assert entry.stat().st_ino == (_object(ref) / 'sub' / 'data.txt').stat().st_ino
-    assert list((ride.artifacts.store_dir('ws') / 'staging').iterdir()) == []
+    assert not _staged_entries()
 
-  def test_a_shared_boxed_child_gets_its_view_path(self, store, tmp_path):
+  def test_a_shared_boxed_child_gets_its_view_path(self, store, content, tmp_path):
     Workspace.create(
       'broker-CH', (repository_attachment(tmp_path, 'broker-CH'),), Isolation.BOXED, throwaway=True
     )
-    store.view('broker-CH')
+    content.view('broker-CH')
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     store.share([ref], to='broker-CH', by='ws')
     child = PeerIdentity(
@@ -621,7 +645,7 @@ class TestFetch:
       artifact_view=PurePosixPath('/tree/shared'),
     )
     assert store.fetch(child, ref) == f'/tree/shared/{ref}'
-    assert (ride.artifacts.view_dir('ws', 'broker-CH') / ref).read_bytes() == b'payload'
+    assert (ride.artifact_bytes.view_dir('ws', 'broker-CH') / ref).read_bytes() == b'payload'
 
   def test_a_boxed_peer_without_a_view_directory_fails(self, store):
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
@@ -646,8 +670,7 @@ class TestFetch:
     assert path == workspace.path / 'artifacts' / ref
     assert path.read_bytes() == b'payload'
 
-  def test_the_unboxed_root_gets_a_private_copy_and_a_repeat_keeps_it(self, workspace):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_the_unboxed_root_gets_a_private_copy_and_a_repeat_keeps_it(self, workspace, store):
     ref, _ = store.mint(
       _unboxed_root_identity(), (), str(workspace_tree('ws') / _tree_file('a.bin', b'payload'))
     )
@@ -661,8 +684,7 @@ class TestFetch:
     assert copy.read_bytes() == b'edited'
 
   @pytest.mark.parametrize('directory_ref', [False, True])
-  def test_a_checked_fetch_replaces_a_copy_that_no_longer_matches(self, workspace, directory_ref):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_a_checked_fetch_replaces_a_copy_that_no_longer_matches(self, store, directory_ref):
     relative = 'bundle' if directory_ref else 'a.bin'
     _tree_file('bundle/data.txt' if directory_ref else 'a.bin', b'payload')
     ref, _ = store.mint(_unboxed_root_identity(), (), str(workspace_tree('ws') / relative))
@@ -678,10 +700,7 @@ class TestFetch:
     assert _audit()[-1]['checked'] is True
 
   @pytest.mark.parametrize('dangling', [False, True])
-  def test_a_checked_fetch_replaces_a_symlink_without_following_it(
-    self, workspace, tmp_path, dangling
-  ):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_a_checked_fetch_replaces_a_symlink_without_following_it(self, store, tmp_path, dangling):
     ref, _ = store.mint(
       _unboxed_root_identity(), (), str(workspace_tree('ws') / _tree_file('a.bin', b'payload'))
     )
@@ -701,8 +720,7 @@ class TestFetch:
     if not dangling:
       assert (target / 'kept.txt').read_bytes() == b'not the artifact'
 
-  def test_a_checked_fetch_keeps_a_matching_copy(self, workspace):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_a_checked_fetch_keeps_a_matching_copy(self, workspace, store):
     ref, _ = store.mint(
       _unboxed_root_identity(), (), str(workspace_tree('ws') / _tree_file('a.bin', b'payload'))
     )
@@ -719,8 +737,7 @@ class TestFetch:
     with pytest.raises(RuntimeError, match='no longer matches its digest'):
       store.fetch(_root_identity(), ref, checked=True)
 
-  def test_an_unboxed_joined_member_uses_the_partys_workspace_copy(self, workspace):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_an_unboxed_joined_member_uses_the_partys_workspace_copy(self, workspace, store):
     ref, _ = store.mint(
       _unboxed_root_identity(), (), str(workspace_tree('ws') / _tree_file('a.bin', b'payload'))
     )
@@ -751,7 +768,7 @@ class TestFetch:
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     renamed = compose_ref(split_ref(ref)[0], 'renamed.bin')
     assert store.fetch(_root_identity(), renamed) == str(CONTAINER_ARTIFACTS_ROOT / renamed)
-    assert (ride.artifacts.view_dir('ws', 'ws') / renamed).read_bytes() == b'payload'
+    assert (ride.artifact_bytes.view_dir('ws', 'ws') / renamed).read_bytes() == b'payload'
     assert store.readable('ws') == [ref, renamed]
 
 
@@ -760,12 +777,11 @@ class TestLocate:
     ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
     with pytest.raises(ArtifactDenied, match='not fetched yet; fetch it first'):
       store.locate(_root_identity(), ref)
-    assert not (ride.artifacts.view_dir('ws', 'ws') / ref).exists()
+    assert not (ride.artifact_bytes.view_dir('ws', 'ws') / ref).exists()
     path = store.fetch(_root_identity(), ref)
     assert store.locate(_root_identity(), ref) == path
 
-  def test_locate_answers_an_unboxed_copy(self, workspace):
-    store = ArtifactStore(workspace, root_boxed=False)
+  def test_locate_answers_an_unboxed_copy(self, workspace, store):
     ref, _ = store.mint(
       _unboxed_root_identity(), (), str(workspace_tree('ws') / _tree_file('a.bin', b'payload'))
     )
@@ -773,18 +789,146 @@ class TestLocate:
     assert store.locate(_unboxed_root_identity(), ref) == path
 
 
-class TestLifecycle:
-  def test_construction_wipes_a_leftover_store(self, workspace, store):
-    ref, _ = store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
-    fresh = ArtifactStore(workspace, root_boxed=True)
-    assert not _object(ref).exists()
-    with pytest.raises(ArtifactDenied):
-      fresh.resolve(ref, 'ws')
+@pytest.mark.parametrize('kind', ['file', 'directory', 'empty-directory'])
+def test_publish_drops_a_duplicate_without_replacing_the_object(content, tmp_path, kind):
+  source = tmp_path / 'source'
+  if kind == 'file':
+    source.write_bytes(b'payload')
+  else:
+    source.mkdir()
+    if kind == 'directory':
+      (source / 'file').write_bytes(b'payload')
+  first = content.store(source)
+  second = content.store(source)
+  assert first.path.exists() and second.path.exists()
+  assert not content.object_path(first.digest).exists()
+  content.publish(first)
+  object_path = content.object_path(first.digest)
+  inode = object_path.stat().st_ino
+  content.publish(second)
+  assert object_path.stat().st_ino == inode
+  assert digest_path(object_path) == first.digest
+  assert not _staged_entries()
 
-  def test_close_removes_the_store_and_keeps_the_audit(self, store):
-    store.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
-    store.close()
-    assert not ride.artifacts.store_dir('ws').exists()
+
+def test_a_pending_admission_refuses_a_different_kind_with_the_same_digest(
+  workspace, store, content, monkeypatch
+):
+  directory = workspace.tree / 'empty'
+  directory.mkdir()
+  file = workspace.tree / _tree_file('manifest', b'[]')
+  assert digest_path(directory) == digest_path(file)
+  admitted = threading.Event()
+  release = threading.Event()
+  publish = content.publish
+
+  def held_publish(staged):
+    assert staged.directory, 'the file should not have reached publication'
+    admitted.set()
+    assert release.wait(10), 'the admitted directory was not released'
+    publish(staged)
+
+  monkeypatch.setattr(content, 'publish', held_publish)
+  identity = _root_identity()
+  with ThreadPoolExecutor(1) as worker:
+    pending = worker.submit(store.mint, identity, (), '/tree/empty')
+    with ExitStack() as cleanup:
+      cleanup.callback(release.set)
+      assert admitted.wait(10), 'the directory was not admitted'
+      with pytest.raises(ArtifactDenied, match='different kind or size'):
+        store.mint(identity, (), '/tree/manifest')
+      assert len(_staged_entries()) == 1
+    ref, size = pending.result(timeout=10)
+  assert size == 0
+  assert _object(ref).is_dir()
+  assert store.readable('ws') == [ref]
+  assert not _staged_entries()
+
+
+def test_closing_a_launcher_drops_its_unpublished_copy_only(workspace, content):
+  source = workspace.tree / _tree_file('file', b'payload')
+  kept = content.store(source)
+  with closing(ArtifactBytes(workspace.name)) as other:
+    abandoned = other.store(source)
+    assert abandoned.path.exists()
+  assert not abandoned.path.parent.exists()
+  assert kept.path.exists()
+
+
+@pytest.mark.parametrize('boxed', [False, True])
+def test_two_launchers_serialize_placement_in_the_same_party(
+  workspace, content, monkeypatch, boxed
+):
+  source = workspace.tree / 'bundle'
+  source.mkdir()
+  (source / 'file').write_bytes(b'payload')
+  staged = content.store(source)
+  content.publish(staged)
+  ref = compose_ref(staged.digest, source.name)
+  view = _DEFAULT_ARTIFACT_VIEW if boxed else None
+  build_name = '_link_tree' if boxed else '_private_copy'
+  build = getattr(ride.artifact_bytes, build_name)
+  flock = ride.artifact_bytes.fcntl.flock
+  building = threading.Event()
+  second_tries_lock = threading.Event()
+  release = threading.Event()
+  builds = []
+
+  def held_build(*args):
+    builds.append(args)
+    building.set()
+    assert release.wait(10), 'the first copy was not released'
+    return build(*args)
+
+  def observe_contention(handle, operation):
+    if building.is_set():
+      with pytest.raises(BlockingIOError):
+        flock(handle, operation | ride.artifact_bytes.fcntl.LOCK_NB)
+      second_tries_lock.set()
+    return flock(handle, operation)
+
+  monkeypatch.setattr(ride.artifact_bytes, build_name, held_build)
+  monkeypatch.setattr(ride.artifact_bytes.fcntl, 'flock', observe_contention)
+  with closing(ArtifactBytes(workspace.name)) as member, ThreadPoolExecutor(2) as workers:
+    first = workers.submit(content.materialize, workspace.name, view, ref, checked=False)
+    with ExitStack() as cleanup:
+      cleanup.callback(release.set)
+      assert building.wait(10), 'the first fetch did not start building its copy'
+      second = workers.submit(member.materialize, workspace.name, view, ref, checked=False)
+      assert second_tries_lock.wait(10), 'the second fetch did not contend on the party lock'
+    assert first.result(timeout=10) == second.result(timeout=10)
+    assert len(builds) == 1
+
+
+@pytest.mark.parametrize('operation', ['fetch', 'locate', 'resolve'])
+def test_reach_is_checked_before_asking_for_bytes(store, content, monkeypatch, operation):
+  ref, _ = store.mint(_root_identity(), (), '/tree/' + _tree_file('file', b'payload'))
+  child = PeerIdentity(workspace='child', tree=workspace_tree('child'))
+  for method in ('materialize', 'locate', 'object_path'):
+    monkeypatch.setattr(content, method, lambda *a, **kw: pytest.fail('called without reach'))
+  with pytest.raises(ArtifactDenied, match='not shared'):
+    if operation == 'resolve':
+      store.resolve(ref, child.workspace)
+    else:
+      getattr(store, operation)(child, ref)
+
+
+class TestLifecycle:
+  def test_opening_wipes_a_leftover_store(self, workspace):
+    old = ArtifactBytes(workspace.name)
+    source = workspace.tree / _tree_file('a.bin', b'payload')
+    staged = old.store(source)
+    old.publish(staged)
+    assert old.object_path(staged.digest).is_file()
+
+    with artifact_store(workspace.name) as fresh:
+      assert not fresh.object_path(staged.digest).exists()
+
+  def test_close_removes_the_store_and_keeps_the_audit(self, workspace):
+    with artifact_store(workspace.name) as content:
+      access = ArtifactAccess(workspace.name, content)
+      access.mint(_root_identity(), (), str(Path('/tree') / _tree_file('a.bin', b'payload')))
+    assert not ride.artifact_bytes.store_dir('ws').exists()
     assert [entry['event'] for entry in _audit()] == ['mint']
 
 
@@ -838,8 +982,8 @@ class _ArtifactControlHarness(ArtifactControl):
 
 
 class _JobArtifactsHarness(JobArtifacts):
-  def __init__(self, store, facts, context):
-    super().__init__(store, facts)
+  def __init__(self, store, facts, context, content):
+    super().__init__(store, facts, content)
     self.test_context = context
 
 
@@ -888,23 +1032,30 @@ def _live_mission(
 
 class TestJobArtifacts:
   @pytest.fixture
-  def jobs(self, workspace, store):
+  def jobs(self, workspace, store, content):
     facts, context = _facts_context(workspace)
-    return _JobArtifactsHarness(store, facts, context)
+    return _JobArtifactsHarness(store, facts, context, content)
 
   def test_a_run_directory_lives_in_the_store(self, jobs):
     directory = jobs.open()
     assert directory.is_dir()
-    assert directory.is_relative_to(ride.artifacts.store_dir('ws'))
+    assert directory.is_relative_to(ride.artifact_bytes.store_dir('ws'))
     assert jobs.open() != directory
 
   @pytest.mark.asyncio
   async def test_collect_answers_the_ref_the_requester_reaches(self, jobs, store):
     directory = jobs.open()
     (directory / 'stdout').write_bytes(b'ran')
+    status = {'reason': 'exit', 'exit_code': 0}
+    await jobs.record_status(directory, status)
     value = await jobs.collect(directory, cast(Dispatcher, _context(jobs)), ROOT)
-    assert value == {'ref': compose_ref(digest_path(directory), JOB_RUN_NAME), 'size': 3}
-    assert store.reachable(value['ref'], 'ws')
+    ref = compose_ref(digest_path(directory), JOB_RUN_NAME)
+    assert value == {'ref': ref, 'size': 3 + (directory / STATUS_FILE).stat().st_size}
+    await jobs.remove(directory)
+    assert not directory.exists()
+    result = store.resolve(ref, 'ws')
+    assert (result / 'stdout').read_bytes() == b'ran'
+    assert json.loads((result / STATUS_FILE).read_text()) == status
     assert [entry['event'] for entry in _audit()] == ['job']
 
   @pytest.mark.asyncio
@@ -918,7 +1069,7 @@ class TestJobArtifacts:
 class TestArtifactControl:
   @pytest.mark.asyncio
   async def test_entry_mint_answers_the_correlated_result(self, control, store):
-    entry = ride.artifacts.mint_dir('ws', 'ws') / 'staged'
+    entry = ride.artifact_bytes.mint_dir('ws', 'ws') / 'staged'
     entry.write_bytes(b'payload')
     context = _context(control)
     message = brotocol.request(MINT, {'entry': entry.name, 'name': 'returned.bin'})
@@ -1061,7 +1212,7 @@ class TestArtifactControl:
     assert result.request == message.id
     assert result.payload == {'outcome': 'ok', 'value': {}}
     assert store.readable('webview-CH') == [ref]
-    assert not ride.artifacts.view_dir('ws', 'webview-CH').exists()
+    assert not ride.artifact_bytes.view_dir('ws', 'webview-CH').exists()
     shares = [(entry['ref'], entry['by']) for entry in record.shares]
     assert shares == ([(ref, 'owner')] if announced else [])
 
@@ -1326,34 +1477,34 @@ class TestExportAndOperatorKinds:
 @pytest.mark.parametrize('operation', ['close', 'restart'])
 @pytest.mark.parametrize('depth', [2, 1100])
 def test_store_removal_clears_unwritable_mint_trees_without_following_links(
-  workspace, store, tmp_path, operation, depth
+  workspace, tmp_path, operation, depth
 ):
   outside = tmp_path / 'outside-mint'
   outside.mkdir()
   (outside / 'keep').write_bytes(b'outside')
   outside.chmod(0o500)
-  directory = store.provision_mint('child')
-  locked = directory / 'locked'
-  locked.mkdir()
-  nested = locked
-  for _ in range(depth):
-    nested = nested / 'd'
-    nested.mkdir()
-  (nested / 'file').write_bytes(b'leftover')
-  (locked / 'link').symlink_to(outside, target_is_directory=True)
-  os.mkfifo(locked / 'fifo')
-  nested.chmod(0)
-  locked.chmod(0)
-  directory.chmod(0)
-  if operation == 'restart':
-    replacement = ArtifactStore(workspace, root_boxed=True)
-    root_directory = replacement.mint_directory('ws')
-    assert root_directory is not None and root_directory.is_dir()
-    assert replacement.mint_directory('child') is None
-    assert not directory.exists()
-    replacement.close()
-  else:
-    store.close()
-  assert not ride.artifacts.store_dir('ws').exists()
+  with ExitStack() as lifetime:
+    content = (
+      ArtifactBytes(workspace.name)
+      if operation == 'restart'
+      else lifetime.enter_context(artifact_store(workspace.name))
+    )
+    directory = content.provision_mint('child')
+    locked = directory / 'locked'
+    locked.mkdir()
+    nested = locked
+    for _ in range(depth):
+      nested = nested / 'd'
+      nested.mkdir()
+    (nested / 'file').write_bytes(b'leftover')
+    (locked / 'link').symlink_to(outside, target_is_directory=True)
+    os.mkfifo(locked / 'fifo')
+    nested.chmod(0)
+    locked.chmod(0)
+    directory.chmod(0)
+    if operation == 'restart':
+      with artifact_store(workspace.name):
+        assert not directory.exists()
+  assert not ride.artifact_bytes.store_dir('ws').exists()
   assert (outside / 'keep').read_bytes() == b'outside'
   assert outside.stat().st_mode & 0o777 == 0o500
