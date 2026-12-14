@@ -37,6 +37,7 @@ What it enables, for example:
 - A pending summon takes every option an ordinary summon takes, and says whether it wants an interactive session ([#1187](https://github.com/dzhioev/bro/issues/1187));
   the session of its mission gets what every other session has: an artifact view, a mint directory, shared artifacts and a deadline.
 - A credential change is one call to the launch that runs the session, which is applied or fails ([#1021](https://github.com/dzhioev/bro/issues/1021)).
+- A launcher that is killed outright leaves no session, container or job running: each ends within its grace period (§4.5).
 - A program that starts `ride solo` reads one result, from a path it names,
   and tells an answer from a raise, a failure, a refusal and an error of the framework itself ([#1317](https://github.com/dzhioev/bro/issues/1317)).
 - [#1288](https://github.com/dzhioev/bro/issues/1288) can record a session from its launch and serve its reads from its broker:
@@ -53,7 +54,10 @@ Out of scope, each with where it belongs:
 - pending summons of mission types other than `bro`:
   the mechanism carries any type (§3.4), and this design turns it on for `bro`;
 - the operator talking to a root mission as a session talks to a mission it opened;
-- identifying which process of a session sends a request on its channel ([#1308](https://github.com/dzhioev/bro/issues/1308));
+- identifying which process of a session sends a request on its channel ([#1308](https://github.com/dzhioev/bro/issues/1308)):
+  a session's connections end at its launch from now on (§4.4), which is where that would be done;
+- a launch whose installation declares other mission types, options or credential kinds than its broker's (§5.1):
+  the owner means to allow it later, and it needs a design of its own;
 - reconnecting a launch to its broker in place after their connection closed (§5.3);
 - removing the records, logs and audits that brokers and launches leave (§11):
   how long they are kept is [#1576](https://github.com/dzhioev/bro/issues/1576).
@@ -65,7 +69,7 @@ Constraints:
   a mission tree and a launch token from before this design are not kept working by the new programs,
   while a workspace from before resumes as its own root (§15);
 - a violated assumption fails fast, teardown goes through context managers,
-  and no outcome is inferred from a request that timed out (§5.3).
+  and no outcome is inferred from the time a request takes (§5.3).
 
 ## 2. Concepts
 
@@ -76,11 +80,15 @@ Constraints:
 - **Mission type** — a registered kind of mission: `bro`, `webview`, `benchmark`.
   A type declares the options a request may set and says what its worker is.
   The code calls it a worker type now (`bro/worker_types.py`); this design uses the one name (§16).
-- **Worker** — what undertakes a mission while it runs:
-  a **session**, one agent conversation in a workspace, for a `bro` mission;
-  a browser container, which the `webview` type declares, for a `webview` mission;
-  a job for a `benchmark` mission.
+- **Worker** — what undertakes a mission while it runs.
+  The framework has three **worker kinds**, and starts and ends a worker of each itself (§3.4, §4.5):
+  a **session**, one agent conversation in a workspace, which is a `bro` mission's worker;
+  a **container** built from the runtime image, as `webview` declares one for its browser;
+  and a **job**, a command on the launch's machine, as `benchmark` declares one.
   A mission that is not running has no worker, and a resumed mission gets a new one.
+- **Worker supervisor** — the framework's own process in front of a worker's command:
+  the session's entry program (`do-ride`) in a session, and `bro/job_supervisor.py` in a container and for a job.
+  It ends its worker when the worker's launch is gone (§4.5), and does nothing else to it.
 - **Operator** — the party that runs `ride` commands from outside any session:
   a person at a terminal, or a program acting for one.
 - **Summon** — a request a worker sends to open a mission; the worker's mission becomes the new mission's parent.
@@ -96,15 +104,16 @@ Constraints:
   A launch runs the worker of exactly one mission, and has a **launch id**.
   To **launch** a mission is to start a launch for it;
   a mission has no launch while it waits for one, and a resumed mission has had several.
-- **Channel** — a connection to a broker, which the broker provisions and tells apart by its secret.
-  A **mission channel** is the one a mission's worker uses (`bro/reference/ride.md`, "The broker channel");
-  a **launcher channel** is a launch's (§5.1);
-  the **operator channel** is the one the operator's commands use.
+- **Channel** — a connection that its listening end provisions and tells apart by its secret.
+  A **launcher channel** is the one connection between a launch and its broker (§5.1);
+  a **mission channel** is the one a mission's worker uses (`bro/reference/ride.md`, "The broker channel"),
+  which the worker's launch serves and relays over its launcher channel (§4.4);
+  the **operator channel** is the one the operator's commands use to a broker.
 - **Configuration snapshot**, or snapshot where the context leaves no doubt — the configuration a tree's launches on one machine work under,
   read once by the first of them (§6.1).
   It was the *reading* of the code and of the permission pages, which take this name (§16).
 - **Workspace** — the directory a worker runs in, with its records, under `<runtime root>/workspaces/<name>/` (`bro/reference/ride.md`, "Workspaces").
-  A session has one, and so has a `webview` mission's browser container; a job has none.
+  A session has one, and so has a container; a job has none.
   A session placed with `join`, a **joined member**, runs in the workspace of its parent's session and keeps its own records under it.
   A workspace's **session record** is the file that holds what a resume needs (`resume.json`); a joined member has none.
 - **Result** — how a mission ended, with its text; it goes to the mission's parent (§9.1).
@@ -146,8 +155,7 @@ The process resolves its runtime bundle and re-executes into it, as now, and the
 
 1. splits its command line into the root mission's request and the options of the launch (§3.3), refusing a malformed one;
 2. mints its broker id, creates its directory `brokers/<broker id>/` under the runtime root and takes that directory's lock, which it holds until it exits (§11);
-3. starts its listener on loopback.
-   It listens on one more address of this machine, on the same port, when a launch names the address a boxed worker reaches the machine at (§6.2);
+3. starts its listener, on loopback alone: only launches and the operator's commands connect to a broker (§4.4);
 4. provisions its operator channel and writes `operator.json` in its directory, mode 0600:
    the channel's address with its secret, the broker's runtime reference, its id and its process id;
 5. mints the root mission's id and opens the root mission with the request of step 1 and the operator as its parent (§4.2);
@@ -194,14 +202,22 @@ A launch does this, in order:
    When none does, the launch ends refused with `no running broker lists mission <id>`,
    and when an ended broker's directory lists it, with `mission <id> belonged to broker <broker id>, which has ended`;
 3. registers with the broker (§5.1), saying which mission it is for and what its command line asks (§3.3);
-4. answers the broker's calls (§5.2): it prepares the mission where the broker asks, and on `start` prepares the worker's workspace, credentials and artifact directories, starts the worker and reports it started.
+4. answers the broker's calls (§5.2): it prepares the mission where the broker asks, and on `start` prepares the worker's workspace, credentials and artifact directories,
+   opens the address its worker reaches it at (§4.4), starts the worker and reports it started.
    Before the first call that needs configuration it loads the tree's configuration snapshot on this machine, or takes it (§6.1);
-5. while the worker runs, serves the calls that concern its mission and the missions its worker opens;
-6. when the worker has ended, reports that and waits for the broker to release it;
+5. while the worker runs, relays what its worker and the broker send each other (§4.4),
+   and serves the calls that concern its mission and the missions its worker opens;
+6. when the worker has ended, reports that, after everything the worker sent, and waits for the broker to release it;
 7. keeps or drops the workspace by the rules that hold now, writes the second phase of its launch record, and exits with the status §9.2 gives.
 
 A step that fails ends the launch at step 7 with the outcome §9.2 names for it.
 A launcher opens no mission, decides no permission, and does nothing to a mission the broker did not ask for.
+
+A launcher that receives SIGTERM or SIGHUP ends its worker (§4.5), keeps or drops the workspace by the rules that hold now, writes its record and exits,
+without waiting to be released.
+SIGINT does the same to a launcher whose worker owns no terminal; one whose worker owns its terminal forwards it (§3.1).
+To its broker a launch that ends so is lost (§5.3).
+A signal therefore leaves a mission as a kill of its launcher does, and the two differ only in what the launcher itself still gets done.
 
 A launch is started in one of three ways, and is the same program in each:
 
@@ -266,11 +282,20 @@ For a mission that no pending summon opened it takes the options of the launch a
 ### 3.4 What a mission type gives a launcher
 
 The mechanism is not specific to sessions.
+The set of mission types is open: an installation registers them through an entry-point group (§16).
+The set of worker kinds is closed (§2), and a launcher starts and ends a worker of each kind itself.
 A mission type supplies, and a launcher calls:
 
 - its option declaration, its mapping from request fields to option values, and its defaults, validity and base under a snapshot (§6.2);
-- the lowering of an admitted mission into the worker to start on this machine:
-  a session's workspace and process or container, a browser container, or a job with its run directory.
+- the lowering of an admitted mission into a worker of one kind on this machine:
+  for a container, the files of its image, which opens from the runtime image, with its command, its environment and its published ports;
+  for a job, its command and environment, which the launcher runs in a run directory;
+  and for either, its **grace period**: the seconds its worker has to end once it is asked (§4.5).
+  A session is the `bro` type's own worker, which `ride` lowers to a workspace and a process or a container.
+
+A mission type brings no code that starts or ends a worker, where a type could bring a spawner of its own.
+A worker that is of none of the three kinds, one on a remote machine for example, is run through a job whose command holds it,
+and releases it when the job is asked to end.
 
 A type that accepts pending summons also says how its worker is presented to an operator.
 `bro` does: an interactive session runs on the launch's terminal, and a one-shot one runs without it.
@@ -336,10 +361,7 @@ and the authorities, which an override may have changed.
 The broker opens it from its command line (§3.1) and starts its launch.
 When that launch registers, the broker calls `prepare` on it (§6.2) and checks the result as a request by the operator (§6.3).
 A failed check makes the mission refused.
-Otherwise the broker records the descriptor and authority, provisions the mission channel and calls `start`.
-
-Before any `start` for a boxed worker the broker listens on the address the `prepare` answer named for it (§6.2), where it does not yet;
-an address it cannot listen on fails that `start`.
+Otherwise the broker records the descriptor and authority and calls `start`.
 
 **An ordinary summon.**
 
@@ -349,7 +371,7 @@ an address it cannot listen on fails that `start`.
 3. Otherwise the broker records the descriptor and authority and sends the `accepted` mark.
    It mints a launch id and calls `spawn` on the launch of the parent,
    which starts `ride launch <mission id> --launch <launch id>` on its machine.
-4. When that launch registers, the broker provisions the mission channel and calls `start` on it.
+4. When that launch registers, the broker calls `start` on it.
 5. The launch starts the worker and reports it, and the mission is running.
 
 A launch that could not be spawned, exited before it registered, or could not start the worker fails before its worker started, and §4.3 says what that leaves.
@@ -374,7 +396,7 @@ It may set every option an ordinary summon may, except a placement of `join`, an
    for each of them the operator's value replaces the summon's.
    It calls `prepare` on that launch and checks the result as the commit of the joint request (§6.3).
    A failed check leaves the mission pending and releases the launch, which ends refused (§9.2).
-5. Otherwise the broker records the descriptor and authority, provisions the mission channel and calls `start`.
+5. Otherwise the broker records the descriptor and authority and calls `start`.
 
 ### 4.3 Which launch may register for a mission
 
@@ -403,19 +425,29 @@ A launch the broker gave up, or one that is no longer registered for its mission
 
 ### 4.4 Running
 
-A session reaches its broker over its mission channel exactly as now:
-its launch gives it `BROKER_UPSTREAM`, `BROKER_MISSION` and `BROKER_TALK`, and the session's proxy publishes `BROKER_CHANNEL`.
+A worker reaches its tree through its launch, which is its proxy.
+The launch gives a session `BROKER_CHANNEL`, `BROKER_MISSION` and `BROKER_TALK`, as now, and the address in `BROKER_CHANNEL` is the launch's own.
+A launch listens for its worker on loopback,
+and for a worker in a container on the container runtime's bridge gateway as well, where that is an address of this machine, as a root's process listens now.
+Every client of the session connects there, so no proxy runs inside a session, and `BROKER_UPSTREAM` is gone.
+The launch passes on what those connections send, over its launcher channel,
+and passes what the broker sends for the worker to the connection it is for, as a session's proxy did.
+A job has no mission channel, as now: its launch speaks for it (§8).
 Nothing a session does tells it whether its mission was opened by an ordinary summon, by a pending one, or by the operator.
 
-A worker's mission channel and its launch's launcher channel are two connections, and the broker orders what arrives on them:
+So one connection carries a launch's own calls and reports and its worker's traffic, and every frame on it says which of the two it is.
+The launch sets that mark on what it relays, so nothing a worker sends is read as a report of its launch,
+and the broker checks what is marked as a worker's against the mission's record, as it checks a worker's requests now.
 
-- what a worker sends before its launch reported `started` is held, and handled once `started` has arrived, as now;
-- when a launch reports `ended`, the broker first handles everything the worker sent on its mission channel up to that channel's close, and only then decides how the mission ends (§4.5).
-  A result the worker delivered before it exited is therefore the mission's end, whichever connection was read first.
-  The broker waits for that close for 2 seconds, as now.
+The launch therefore orders what its broker sees:
+
+- it reports `started` before it relays anything of its worker;
+- it reports `ended` only after it has relayed everything its worker's connections carried up to their close.
+  A result the worker delivered before it exited is therefore the mission's end (§4.5).
 
 A mission has **ended** once its end is decided and its result has gone to its parent.
 It is **settled** once no launch holds a worker for it: its launch has reported `ended` and been released, or is lost, or it never had one.
+The worker of a lost launch is ended by that launch, or by its supervisor where the launch is gone (§4.5).
 The journal marks both, as now, and `release` is what a launch waits for before it finishes (§3.2).
 
 ### 4.5 Ending
@@ -437,9 +469,53 @@ A mission ends in one of these ways, and the first that happens decides:
 | signal | `failed`, reason `killed` | the broker received a signal (§3.1); this ends its root mission |
 
 After its own result or raise a worker ends by itself, as now; one that has not ended 30 seconds later is stopped.
-For every other end that finds the worker running, the broker calls `stop` on its launch, which ends the worker as a root's teardown ends a child now:
-a request to end, a grace period, then a kill.
-This holds for every mission alike; no worker is left running without a mission.
+For every other end that finds the worker running, the broker calls `stop` on its launch.
+
+**How a worker is ended.**
+A launch ends its worker in one way, whatever the worker's kind and its mission's type:
+
+1. it asks, by sending SIGTERM to the worker's command;
+2. it waits for the grace period the mission type declares (§3.4):
+   30 seconds for a session and for `webview`'s container, and 10 for `benchmark`'s job, as now;
+3. it kills what is left: the container, or the command, with its process group where the command has one to itself.
+
+A worker that has something of its own to tear down handles SIGTERM, and has the grace period for it.
+By then its mission is no longer running, so the time is for what the worker itself holds, and nothing it sends is accepted.
+A launch runs the same three steps on its own when it loses its broker (§5.3), when a report of its is refused (§4.3) and when a signal tells it to end (§3.2).
+
+**A worker whose launch is gone.**
+A launcher that is killed outright ends nothing, so each worker is started behind its worker supervisor (§2).
+The supervisor opens a connection to its launch before it starts the worker's command, and starts nothing without one.
+When that connection closes while the command runs, the launch is gone, and the supervisor does what the launch would have done: the three steps above.
+A session's supervisor then says, on a terminal the session owns, that its launch is gone, and names `ride resume <workspace>`.
+The supervisor does nothing else: a launch that lives ends its worker itself.
+
+A supervisor needs none of its own.
+One that dies while its launch lives is, to that launch, a worker that ended,
+and the launch kills what is left in the worker's process group, where the worker has one to itself.
+A container ends with its first process, which its supervisor is,
+and a joined member's processes end at the latest with the container of the session it joined.
+
+**What a gone launch left.**
+A launch is gone when the lock of its directory is free (§11).
+Its worker may outlive it: for a time, while its supervisor ends it,
+and for good where the supervisor cannot act, which is a container that was paused when its launcher was killed.
+Two marks say whose a worker is:
+
+- a container, a boxed session's among them, carries a label that names its launch;
+- the supervisor of a session that runs on the machine itself holds the session lock of its workspace, which its launch took and passed to it.
+  That lock is therefore free only when both are gone, and its file names the launch.
+
+A launch starts a session in a workspace only once nothing of an earlier session is left there.
+What a living launch holds there refuses the `start`, as now.
+What a gone launch left, the new launch ends or waits out:
+it ends a container left on that workspace, by the three steps above,
+and it waits for the session lock for as long as the session's grace period, after which the `start` fails.
+`ride clean` ends the containers of gone launches the same way.
+
+What this design does not find is on the machine itself:
+the processes of a session or a job whose launcher and supervisor were both killed outright, which a resume of that workspace does not see either.
+Apart from those, a worker outlives its launch only until its supervisor, the next launch on its workspace or `ride clean` has ended it.
 
 When a mission ends or is suspended, every mission whose parent it is ends `orphaned`, and so on down the tree.
 A broker's end is that cascade from its root mission.
@@ -464,7 +540,7 @@ It becomes suspended, from running, when:
   A one-shot session cannot be continued: it ends `unanswered` or `exit`;
 - or its launch is lost (§5.3), whatever kind of session it ran.
 
-On suspension the broker records the reason, `closed` or `lost`, sends its parent the `suspended` mark, which wakes the parent's session, and closes the mission channel.
+On suspension the broker records the reason, `closed` or `lost`, and sends its parent the `suspended` mark, which wakes the parent's session.
 The missions below it end `orphaned` (§4.5), and its deadline keeps running (§4.7).
 What its parent sends it meanwhile is journaled, and the resumed session's watch replays it, as it replays retained chat now.
 Its parent reads the state with `mission check` and `mission list`, and may end it with `mission cancel` (§10).
@@ -473,6 +549,7 @@ A launch writes its mission's id and its broker's id into the workspace's sessio
 A workspace **holds** a mission while its session record names that mission and that broker.
 A suspended mission is continued by `ride resume <workspace>` on the workspace that holds it, which is the one its last launch reported (§3.5):
 the new launch registers with the resume, the broker has it prepare the mission again and checks it (§6.4), and has it start the session, which is summoned as before.
+The launch starts it only once nothing of the last session is left in the workspace (§4.5).
 A resume is interactive, as now, whatever kind of session ran before.
 Each lifetime sends its own `trail` mark, and the mission's record names the latest.
 
@@ -503,23 +580,32 @@ A launcher reads `brokers/<broker id>/operator.json`, connects to the operator c
 It holds the lock the operator's commands hold for their exchanges now, since the operator channel serves one connection at a time.
 The broker provisions a launcher channel and answers with its endpoint.
 The launcher connects to it and sends `hello`:
-its launch id, its mission, its machine, process and runtime, whether it is a resume and of which workspace, and the operator's overrides from its command line.
+its launch id, its mission, its machine, process and runtime, a digest of what its installation declares (below),
+whether it is a resume and of which workspace, and the operator's overrides from its command line.
 The broker answers by §4.3, and enters an accepted launch in its table.
+That connection is the launch's only one to its broker: what its worker and the broker send each other travels on it too (§4.4).
 
 Only the operator's user reads `operator.json`, and no container mounts it.
 So registering a launch, and with it overriding a pending summon's options, is the operator's act, as committing a manual launch is now;
 knowing a mission's id gives no right to launch it.
 A launch another launch starts on `spawn` runs as the same user and reads the same file.
 
-The attach handshake of the transport compares the broker protocol revision of both ends.
-A launcher of another revision is refused, and the refusal names both revisions and the broker's runtime, whose `ride` the operator runs instead.
-Nothing else is compared when a launch registers (§6.3).
+A broker and its launches agree on two things, and a launcher that differs in either is refused when it registers:
+
+- the broker protocol revision, which the attach handshake of the transport compares;
+- what their installations declare: the mission types, each type's options with their domains, and the credential kinds, which `hello` carries as a digest.
+  A recorded authority names sets of these, `bro.add=*` every credential kind for one, so it means the same to both ends only where both declare the same.
+
+The refusal names what differs and the broker's runtime, whose `ride` the operator runs instead.
+A launch may otherwise run another runtime than its broker's.
+A launch whose installation declares something else is not served by this design (§1).
 
 ### 5.2 Calls
 
-A launcher channel carries requests in both directions, each with an id and answered by exactly one result.
+A launcher channel carries requests in both directions, each with an id that pairs it with its one result,
+and beside them what the launch relays for its worker, marked as such (§4.4).
+An id is unique among the requests one end has open on the connection, and means nothing once its result has arrived.
 This design bumps the broker protocol revision for it.
-A repeated request, by its id, is answered with the first result.
 After `hello`, a launch only answers and reports: the broker decides what it does.
 
 From the launch to the broker:
@@ -540,17 +626,19 @@ From the broker to the launch:
 |---|---|
 | `prepare` | what §6.2 lists: for its own mission, for a summon its worker sent, or for a change of its mission's options |
 | `spawn` | starting `ride launch` for a mission its worker opened, with the launch id given |
-| `start` | starting its worker: the mission's record, its request's content, its parent context (§6.2), the tree's environment additions (§3.3) and its mission channel's endpoint |
-| `stop` | ending its worker |
+| `start` | starting its worker: the mission's record, its request's content, its parent context (§6.2) and the tree's environment additions (§3.3) |
+| `stop` | ending its worker (§4.5) |
 | `apply` | a credential or authority change (§7) |
 | `store`, `publish`, `discard`, `materialize`, `locate` | artifact bytes (§8) |
 | `release` | nothing: it carries the mission's record as it then stands, after which the launch finishes |
 
-### 5.3 Timeouts, and a closed connection
+### 5.3 Waiting, and a closed connection
 
-A request that is not answered within its bound is sent again, with its id, for as long as the connection is open.
-Neither end concludes anything from a timeout:
+No request is sent twice.
+A call stays open until its one result arrives or the connection closes, and neither end concludes anything from how long that takes:
 a machine that slept through a wait, for one, answers when it wakes.
+The few bounds this design sets each have an outcome of their own, named where they apply:
+on a worker's start (§4.3), on a worker's end (§4.5), on the commit of a credential change in a session's store (§7) and on a broker's teardown (§3.1).
 
 A closed connection ends the relation, on both sides:
 
@@ -559,7 +647,7 @@ A closed connection ends the relation, on both sides:
   the missions below end `orphaned`, and a call that was waiting on the launch fails.
   Where its worker had not started, §4.3 says what the mission is left as.
   A broker whose root mission's launch is lost ends (§3.1).
-- the launcher stops its worker, keeps or drops the workspace by the usual rules,
+- the launcher ends its worker (§4.5), keeps or drops the workspace by the usual rules,
   and ends with the outcome `error` and reason `broker lost` (§9.2), having recorded when the connection closed and how its worker ended.
 
 Where the broker in fact still runs, `ride resume` runs a suspended mission again,
@@ -568,7 +656,8 @@ Neither end reconnects in place.
 
 The one close that is no loss follows `release`:
 the broker closes a launch's channel once the launch has answered `release`, and a launch that has answered it finishes with what `release` carried.
-A channel that closes in any other state is a loss to the end that sees it.
+A channel that closes in any other state is a loss to the end that sees it,
+the channel of a launcher that a signal told to end among them (§3.2).
 
 ## 6. Configuration and permission checks
 
@@ -605,8 +694,6 @@ For a request, in its `prepare` answer, a launch supplies:
 - the **operator's limits** of its snapshot;
 - the **allowance cap** its configuration sets for the target, and for a root the root allowance;
 - whether the target is attachable;
-- for a boxed worker, the address its container reaches this machine at:
-  the container runtime's bridge gateway where that is an address of this machine, and none otherwise (§4.2);
 - for a summon, the **parent context**, which only the parent's launch knows and the new mission's launch needs to start its worker:
   the parent session's current trail id, which the new mission's provenance and the audit carry;
   the parent session's workspace, its isolation and, for a joined member, its member name, which a join needs;
@@ -630,9 +717,8 @@ A launch computes these with the code that computes them in a root's process now
 
 The broker resolves a request's `grant`, `revoke` and `limit` entries into its gift and its cap under its own declarations,
 forwarding a plain grant with the parent's own recipients, as now.
-It checks what a launch supplies against those declarations first.
-A descriptor, base, gift or cap that names a mission type, an option, a credential kind or a value the broker's installation does not declare is refused, and the refusal names it.
-Nothing else of the two installations is compared, so a launch may run a different runtime as long as the requests it prepares stay within what the broker declares.
+Those declarations are the launch's too (§5.1), so what a launch supplies means to the broker what it meant to the launch:
+a set written `*` in a base names the same members at both ends.
 
 Then it runs the rules of the permission model, unchanged:
 
@@ -823,6 +909,7 @@ A command can also end in a way that is no mission's:
 | its command line was malformed, or a path it was to write could not be written | `refused`, `usage` | 2 |
 | a launch could not register: no running broker lists the mission, or the mission accepts no launch (§4.3) | `refused`, `not launchable` | 3 |
 | a launch failed before its worker started and left its mission pending or suspended (§4.3) | `failed`, `launch` | 1 |
+| a launcher was told to end by a signal (§3.2) | `failed`, `killed` | 128 plus the signal's number |
 | the framework itself failed | `error`, with `internal`, `broker error` or `broker lost` (§5.3) | 70 |
 
 `internal` is an exception nothing handled, with its message and the log that holds its trace; `broker error` is one the broker answered with.
@@ -835,7 +922,8 @@ So a launch that lost its broker records `error`, `broker lost`, whatever became
 and a failed attempt on a pending summon's mission records `failed`, `launch`, with the mission `pending`.
 Each command exits by its own `outcome` and `reason`.
 
-A broker or a launcher ended by a signal finishes as §3.1 and §5.3 say, writes its file with the outcome it then has, and exits with 128 plus the signal's number.
+A broker ended by a signal finishes as §3.1 says, writes its result file with its root mission's row, `failed` and `killed`,
+and exits with 128 plus the signal's number, as a launcher does by the row above.
 `detail` carries what the reason needs: an exit code and output tail, a signal, the deadline, a run's ref, or the check and permission.
 
 A worker that fails because of a fault in its own harness is not told from any other worker that exits with a failure:
@@ -890,12 +978,14 @@ it is given the contract of a session that owes a result, worded for the operato
 - **Who waits.**
   The fact a session reads to know whether it owes a result has three values: nobody, a summoning session, the operator.
   The banner's `summoned` row and the contract text name which.
-- **A lost channel.**
-  When a session's channel refuses connections or has closed, its session watch says so in one waking line,
-  `the broker is gone: this session can no longer summon, answer or use artifacts`, and its producer is not started again.
-  A read that only timed out still reconnects, as now.
-  A session whose launch is alive is ended by it at that point (§5.3);
-  the rule matters for a session whose launcher is gone too.
+- **No proxy in a session.**
+  A session's clients connect to its launch, at the address in `BROKER_CHANNEL` (§4.4).
+  The `broxy` process a session ran and `BROKER_UPSTREAM` are gone.
+- **A session ends with its launch.**
+  A session whose launch has lost its broker is ended by that launch (§5.3),
+  and one whose launch is gone is ended by its own supervisor, which says so on a terminal the session owns and names `ride resume <workspace>` (§4.5).
+  The session watch's producer ends with the channel and is not started again, where it was restarted every second;
+  a read that only timed out still reconnects, as now.
 - **The launcher's output** never reaches a terminal while a session owns it (§3.2).
 - **The `broker` command** that sends raw requests from inside a session is removed.
   Sessions use `summon`, `mission` and `artifact`, which do not go through it.
@@ -953,6 +1043,7 @@ runtime/, repos/, trails/, image-locks/ and the harnesses' own directories, unch
   how long they are kept is [#1576](https://github.com/dzhioev/bro/issues/1576).
   The index of an ended broker is what lets a launch for one of its missions be refused by the broker's name (§3.2).
 - A broker removes `operator.json`, `snapshot.json` and `artifacts/` when it ends, and `ride clean` removes them for a broker whose lock is free.
+- `ride clean` ends and removes a container whose label names a launch whose lock is free (§4.5).
 - `ride clean` also removes the working files of the layout before this design, root by root, and leaves its audits:
   a root's control record and index under `control/`, its artifact store under `artifacts/`, and the pending and claimed records of its manual summons under `launch/`.
   It removes a root's files only while that root's workspace holds no session lock.
@@ -974,6 +1065,9 @@ A launch started on `spawn` finds its directory and its `launcher.log` made by t
 | the missions a manual child opens are launched by the root's process | by the child's own launch, on its machine |
 | a manual child has no artifact view, no mint directory, no deadline | it has all three |
 | a manual child keeps running, without a channel, when its parent cancels it or its root ends | its session is ended, its workspace kept; `ride resume` continues it as its own root |
+| a root killed outright leaves its sessions, containers and jobs running | each ends within its grace period, by its supervisor (§4.5) |
+| a session runs a proxy process of its own, `broxy` | its launch is its proxy (§4.4) |
+| a mission type may bring the code that starts and kills its worker | it declares a container or a job, with a grace period (§3.4) |
 | missions ended by their parent's exit, or by a root's, read `killed` or `detached` | `orphaned` |
 | `ride solo` prints every reply and exits 0 or 1 | it prints the answer; exit statuses by §9.2; `--result <path>` |
 | a mission is `accepted`, `started`, `ended` or `denied` | pending, running, suspended, ended or refused |
@@ -1004,6 +1098,10 @@ A launch started on `spawn` finds its directory and its `launcher.log` made by t
 - Credential receipts, their settlement at a resume, and the rule that keeps a spawned workspace with credential-operation records after a clean exit.
 - The outcomes `detached` and `uncertain`, the journal state `denied`, and the request kind `launch`.
 - The `broker` client command (`bro/broker/cli.py`) and `BROKER_DISABLED`.
+- The proxy inside a worker: the `broxy` command, as a session's daemon and as the wrapper of a container's command (`bro/broker/broxy.py`, `bro/launch/broxy.py`),
+  and `BROKER_UPSTREAM`: a launch is its worker's proxy (§4.4).
+- A mission type's own spawner, the `Spawn` run (`bro/worker_types.py`), and each spawner's own way to kill what it started
+  (`ride/ride/workspace/spawn.py`, `bro/broker/job.py`): a launcher ends a worker of any kind by one routine (§4.5).
 - The `quest` command, the `bro::quest_*` tools and the word (`bro/quest.py`): `mission` serves a `bro` mission as they did (§10).
 - The `bro.export` option, `--export` on `ride` and on `summon`, the `export` field of the `summon` tool, `artifact export` and the `artifact.export` request kind (§8).
 - The words *reading*, *start*, *starter*, *start atom* and *joint start* in the permission pages and in the code that implements them (§2).
@@ -1017,9 +1115,9 @@ Not built here, and needed before a launch can run on another machine than its b
 - **Reaching the broker.**
   `ride launch` finds its broker under the runtime root of the broker's machine.
   The operator would carry the broker's address and a secret to the other machine, and the broker's listener would accept connections from it.
-- **Relaying mission channels.**
-  A session on the other machine cannot reach the broker's port.
-  Its launch would accept its session's connections locally and pass them on over its own.
+- **Another installation.**
+  A machine of its own is likely to run an installation that declares other things than the broker's, which §5.1 refuses.
+  Allowing that needs a design of its own (§1).
 - **Moving artifact objects.**
   The two machines have separate store directories, so an object missing where a worker fetches it would be sent across.
 - **Moving an inherited checkout.**
@@ -1032,7 +1130,8 @@ Not built here, and needed before a launch can run on another machine than its b
   `ride missions`, `ride override` and `ride artifact` reach a broker on the machine they run on.
 
 Nothing in §3 to §9 assumes one machine except where these items say so:
-a launch gets what it runs from its broker's calls and from its own machine, the launch of an ordinary summon's mission is started on its parent's machine, and the broker asks its launches for everything else.
+a launch gets what it runs from its broker's calls and from its own machine, a worker reaches no one but its own launch (§4.4),
+the launch of an ordinary summon's mission is started on its parent's machine, and the broker asks its launches for everything else.
 
 ## 15. Landings and rollout
 
@@ -1041,15 +1140,17 @@ The planning phase settles the stages; this is the order the design suggests.
 1. **The boundary, in one process.**
    The root's process calls a launcher interface for everything §3.1 forbids a broker:
    preparing a request, lowering it, stopping a worker, credential material, artifact bytes, and what it reads of a workspace.
+   A mission type declares a worker of one kind with its grace period, and one routine ends a worker of any kind (§3.4, §4.5).
    No behaviour changes.
 2. **The programs.**
    `ride launch`, the launcher channel, the broker as the root command, the ids, the snapshot, the directories of §11 and the launch record,
    with the states pending, running, ended and refused and the `open` kind, which the broker's order of work rests on (§4.2).
-   Every mission gets its own launch, the missions of pending summons run on them, a credential change is one call,
+   Every mission gets its own launch, which is its worker's proxy, and every worker runs behind its supervisor (§4.4, §4.5).
+   The missions of pending summons run on such launches, a credential change is one call,
    the operator reads what its tree mints, and what §13 lists of the old launch paths is deleted.
    The permission pages and the code behind them take the words of §2.
 3. **The lifecycle, the results and the session's surface.**
-   Suspension and resumption, the result of a root, the session watch's lost channel, and the one `mission` surface (§10).
+   Suspension and resumption, the result of a root, and the one `mission` surface (§10).
 
 Rollout is a re-sync of each installation, with nothing to deploy: no store and no service changes.
 Four rules keep apart what runs across a landing.
@@ -1060,6 +1161,9 @@ landing 2 does, and landing 3 does again, for the `suspended` mark, the resume a
 A launch registers only with a broker of its own revision (§5.1), and a worker runs the runtime of its launch,
 so a broker, its launches and their workers are never of two revisions.
 A launch of another revision is refused with the broker's runtime named, whose `ride` runs that mission.
+The same holds for what an installation declares (§5.1):
+a change that adds or drops a mission type, an option or a credential kind changes the digest,
+so a tree that started before it refuses a launch from an installation synced across it, and names its own runtime.
 Within a landing every stage leaves a whole that works:
 a stage that renames a state, a request kind, a command or an entry-point group changes every reader in the repository with it,
 among them the mission types that `ride`, `bench` and `browser` register and the clients in `bench/bro/bench/job.py` and `browser/bro/webview/` (§16).
@@ -1092,15 +1196,24 @@ The conformance probes run their own checkout's `ride`, and change in the same s
 ## 16. Implementation mapping
 
 - `bro/broker/` keeps the wire, the transport, the journal and the dispatcher.
-  It gains requests from the host on a channel and the revision bump (§5.2), the states and transitions of §4.1, the `open` kind, and one supervision shape, a mission run by a registered launch.
-  A request handler may finish after a call it awaited, which `open`, `drain` and an override need (§4.2, §4.5, §7),
-  and the supervisor's two barriers, before `started` and at a worker's end, become the broker's between the two channels (§4.4);
-  the `Spawner` and `ChildHandle` ports and `job.py` serve the launcher's side.
+  It gains requests from the host on a channel, the mark that tells a launch's frames from its worker's, and the revision bump (§4.4, §5.2),
+  the states and transitions of §4.1, the `open` kind, and one supervision shape, a mission run by a registered launch.
+  A request handler may finish after a call it awaited, which `open`, `drain` and an override need (§4.2, §4.5, §7).
+  The two barriers of `supervisor.py`, before `started` and at a worker's end, go: a launch orders what it sends (§4.4).
+  The routing of `broxy.py` serves the worker side of a launch, and the `broxy` command goes;
+  the `Spawner` and `ChildHandle` ports and `job.py` serve the launcher's side, where one routine ends a worker of any kind (§4.5).
 - `bro/worker_types.py` becomes `bro/mission_types.py`, with `MissionType` and the `bro.mission_types` entry-point group, under which `ride`, `bench` and `browser` register their types:
-  `pending` for `manual`, lowering called by a launcher, no `Expect`, and the names of a mission's request where `LaunchRequest` and `LaunchDenied` said launch.
+  `pending` for `manual`, lowering called by a launcher, a `Job` or a `Container` with its grace period as a type's run, no `Expect` and no `Spawn`,
+  and the names of a mission's request where `LaunchRequest` and `LaunchDenied` said launch.
+- `bro/job_supervisor.py`: the worker supervisor of a job and of a container,
+  with a connection to its launch as the owner's handle beside the pipe it reads now.
+  `ride/ride/do_ride.py` is a session's, on the same code, and starts no proxy (`bro/launch/broxy.py` goes, and `BROKER_UPSTREAM` with it).
 - `ride/ride/broker.py` (from `broker_root.py`, `launch_control.py`, `operator.py`): the broker that `ride along` and `ride solo` run,
   with opening, registration, the checks of §6.3 after the asynchronous `prepare` step, the table of launches, the mission audit and the result of a root.
-- `ride/ride/launcher.py` (from `session.py`, `root.py`, `bro_worker.py`'s lowering, `worker_container.py`, `workspace/spawn.py`): `ride launch`.
+- `ride/ride/launcher.py` (from `session.py`, `root.py`, `bro_worker.py`'s lowering, `worker_container.py`, `workspace/spawn.py`): `ride launch`,
+  with the address its worker reaches it at and the relay behind it (§4.4).
+- `ride/ride/workspace/docker.py`: the label that names a container's launch;
+  `ride/ride/workspace/model.py`: a session lock that names its launch and passes to the session's supervisor (§4.5).
 - `ride/ride/cli.py`: the split of §3.3, `ride launch`, `ride resume`, and finding a broker under `brokers/`;
   `ride/ride/clean.py`: the sweeps of §11.
 - `ride/ride/authority_reading.py`, `authority_scope.py`, `authority_launch.py`: run in the launcher, over a snapshot it loads or takes; the broker keeps declarations and the rules.
@@ -1131,7 +1244,9 @@ End to end, on one machine and both harnesses where a session is involved:
   so does a joined member, in the workspace of the session it joined;
 - a launcher that exits before it registers fails its mission at once, with its output tail;
   one lost after it registered and before its worker started leaves a root or an ordinary summon's mission `failed`, and a pending summon's mission pending;
-- a worker that answers and exits at once: the mission ends `ok`, whichever of its two channels the broker reads first;
+- a worker that answers and exits at once: the mission ends `ok`, since its launch reports `ended` after the answer;
+- a boxed session summons and answers through its launch, under a broker that listens on loopback alone;
+- a frame that a worker writes with its launch's mark is relayed as the worker's, and refused;
 - a mission cancelled while its `start` is under way: the launch is given up, and what it started is stopped;
 - a pending summon's mission launched interactively and one-shot, with options set by the summon and overridden by the operator;
 - its session mints, fetches and is shared with, summons in turn, and is ended by its deadline and by its parent's cancel;
@@ -1140,8 +1255,14 @@ End to end, on one machine and both harnesses where a session is involved:
 - two launches for one pending mission: the second is refused;
   a launch whose worker could not be started leaves the mission pending for another;
 - a session that exits cleanly while missions it opened run: they end `orphaned` before its container goes;
-- a launcher killed outright: a pending summon's mission is suspended, an ordinary summon's ends `lost`, and the record stays in its first phase;
-- a broker killed outright: every launch ends its worker and records `broker lost`, and a session without a launch reports the lost channel once;
+- a launcher killed outright: its session, unboxed and boxed, its container and its job each end within their grace period;
+  a pending summon's mission is suspended, an ordinary summon's ends `lost`, and the record stays in its first phase;
+- a launcher sent SIGTERM ends its worker and writes its record, and its mission is left as by the kill;
+- a worker that handles SIGTERM ends within its grace period, and one that ignores it is killed when the period has passed;
+- a supervisor killed outright: its launch reports the worker ended, and its container is gone;
+- `ride resume` of a workspace whose launcher was just killed waits for the session to end and continues it;
+  where its container was left paused, the resume ends the container first, and `ride clean` removes such a container;
+- a broker killed outright: every launch ends its worker and records `broker lost`;
 - `ride launch` for a mission of an ended broker is refused by name;
 - a credential change applied, refused, refused past its deadline with a second ask answering the same, and failed by a lost launch;
   two overrides of one mission at once: the second is refused;
@@ -1152,12 +1273,14 @@ End to end, on one machine and both harnesses where a session is involved:
 - `mission` on a `bro` mission and on a mission of another type: text sent and printed as text,
   a value that is not text refused without `--json` and printed with it;
 - a second launch of a tree reads the snapshot the first wrote, after `~/.bro.json` changed;
-- a launcher of another protocol revision is refused when it registers, and a request that names an undeclared credential kind is refused alone.
+- a launcher of another protocol revision, and one whose installation declares another credential kind,
+  are each refused when they register, with the broker's runtime named.
 
 - a workspace of the shape before this design resumed: a pending credential operation settled by its receipt, an `export` value dropped, and the session its own root;
 - `--result` and `--record` paths: a file an earlier run left is replaced before a malformed command line is refused.
 
 Unit tests cover the journal's states, the registration rules, what a launch that failed before its worker started leaves, the checks with supplied picks,
+the routine that ends a worker of each kind, the digest of an installation's declarations,
 the mapping of §9.2, the two phases of both files, and the sweep of the old layout beside a root whose workspace still holds its session lock.
 
 ## 18. Decision record
@@ -1169,6 +1292,7 @@ Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 3. Artifact bytes move to the launcher now.
 4. No `--timeout` on `ride`; the timeout of a pending summon's mission is the one the summon sets.
 5. A timed-out request is retried; a closed connection suspends the mission and ends the launcher's worker; nothing reconnects in place.
+   Decision 39 replaced its first clause.
 6. Every launch leaves a launch record, a general mechanism, and it has an outcome for an error of the framework itself.
 7. The mechanism carries missions of any type; pending summons are turned on for `bro` alone.
 8. The operator is a root mission's parent.
@@ -1179,9 +1303,11 @@ Decided with the owner between 2026-12-10 and 2026-12-13, in this order:
 13. A fresh launch for a suspended mission is refused while its workspace exists.
 14. A one-shot root delivers its result with `answer` or `raise`.
 15. Registering compares the protocol revision alone; the broker refuses a request that names what it does not declare.
+    Decision 40 replaced it.
 16. A deadline counts from the first start and through suspension.
 17. A credential change is one call that is applied or failed.
 18. The session watch reports a lost channel once.
+    Decision 37 replaced it.
 19. The `broker` client command is dropped.
 20. The broker is the central entity: it manages launches, which register with it and are driven by it; nothing is detached, and it runs no arbitrary command.
 21. `ride launch <mission id>` is the launcher, and names no bro or prompt; a root mission carries the operator's whole request, so every launch is for a recorded, pending mission.
@@ -1204,6 +1330,18 @@ Decided with the owner in the review of this file, on 2026-12-13 and 2026-12-14:
     and the permission pages say *open*, *parent*, *type atom* and *joint request* (§2).
 34. Commands carry the names of `5c56e4d6`; swapping `bro` and `ride` is [#1577](https://github.com/dzhioev/bro/issues/1577), after this work.
 35. [#1317](https://github.com/dzhioev/bro/issues/1317) keeps `raise`'s object and the usage report, and is narrowed to them once a root's result has landed.
+36. A launch holds one connection to its broker, which carries its own calls and its worker's traffic, told apart on the wire,
+    and the launch is its worker's proxy: no proxy runs in a session, and a broker listens on loopback alone (§4.4, §5).
+37. A worker lives no longer than its launch.
+    A launch ends a worker of any kind by one routine, SIGTERM, the grace period its type declares and a kill,
+    and a worker supervisor in front of every worker's command does the same when its launch is gone (§4.5).
+    This replaces decision 18: a session whose launch is gone ends, and its watch has nothing to report.
+38. The framework owns three worker kinds, a session, a container and a job.
+    A mission type declares a worker of one, and brings no code that starts or ends it (§2, §3.4).
+39. No request is sent twice: a call waits for its result, or for its connection to close.
+    This replaces the first clause of decision 5 (§5.3).
+40. A launch registers only where its installation declares what its broker's does, by a digest beside the protocol revision.
+    This replaces decision 15; a launch across installations that declare different things needs a design of its own (§5.1, §14).
 
 ## 19. Details this file fixes beyond that discussion
 
@@ -1252,13 +1390,13 @@ The review of the file changed items 8, 10 and 13, which stand here as it left t
 The design review on the pull request added these, which follow from the decisions above:
 
 34. What a launch that failed before its worker started leaves, the 1800 seconds counted from `start`, and how the broker gives a launch up (§4.3).
-35. The broker orders a worker's channel against its launch's: nothing before `started`, and a worker's end only after its channel is read to its close;
+35. A launch orders what its broker sees: `started` before anything of its worker, and `ended` after everything its worker sent;
     a mission is ended, then settled, and `drain` and a broker's end wait for settled (§4.4, §4.5, §3.1).
 36. A worker that has not ended 30 seconds after its own result is stopped (§4.5).
 37. A restart needs that no session can be continued, not only that the directory is gone, and never takes an existing workspace's name (§4.6).
 38. A mission resumed or restarted in its tree is rebuilt from the broker's record, and checked again as the commit of its joint request (§6.4).
 39. Deadlines and their defaults are each type's own (§4.7).
-40. The broker listens on loopback, and on a boxed worker's address when a launch names it (§3.1, §6.2).
+40. A launch listens for its worker on loopback, and for one in a container on the bridge gateway where the machine has that address (§4.4).
 41. An override is marked in progress as it arrives; the session's store keeps the deadline and answers the same when asked again;
     the session record is written after `applied`, and retried (§7).
 42. A mint is staged, admitted and then published, and what is staged belongs to its launch; `locate` places nothing;
@@ -1270,6 +1408,12 @@ The design review on the pull request added these, which follow from the decisio
     the benchmark bundle's manifest format rises with `ride solo`'s output (§15).
 46. The old layout is swept root by root, by the root workspace's session lock (§11).
 47. The parent context: what the parent's launch tells the launch of a mission its worker opened (§6.2).
+48. A launcher that a signal tells to end ends its worker, writes its record and exits, and is lost to its broker, as one that was killed (§3.2, §9.2).
+49. The grace periods are those of now: 30 seconds for a session and for `webview`'s container, and 10 for `benchmark`'s job (§4.5).
+50. A worker supervisor starts nothing without a connection to its launch, and a session's names `ride resume` when its launch is gone (§4.5, §10).
+51. A container carries a label that names its launch, and the supervisor of a session on the machine holds its workspace's session lock, which names the launch.
+    A launch ends a container that a gone launch left on its workspace and waits out a session lock so held, and `ride clean` ends such containers (§4.5, §11).
+52. The processes of a worker on the machine whose launcher and supervisor were both killed outright are not found (§4.5).
 
 ## 20. Assumptions and evidence
 
@@ -1311,6 +1455,25 @@ Read for the review of this file, at the same commit:
 - A session record whose fields are not the loader's is refused (`ride/ride/session.py:SessionSpec.load`).
 - The operator reads only what a session exported or the operator shared, while a mint reaches every mission above the minter (`ride/ride/artifacts.py:ArtifactStore`).
 
+Read for the decisions of 2026-12-14, at the same commit:
+
+- A session's clients reach the broker through a proxy process inside the session, which holds one upstream connection and exits for good when it closes.
+  A container's command runs under the same program's `run` wrapper, which forwards SIGTERM
+  (`bro/broker/broxy.py`, `bro/launch/broxy.py`, `ride/ride/worker_container.py`).
+- A root's process listens on loopback, and on the Docker bridge gateway where the machine has that address,
+  and a container reaches it by a name the runtime maps to the machine (`ride/ride/broker_root.py:broker_bind_hosts`, `ride/ride/workspace/docker.py`).
+- A mission type's run is a spawner of its own, a job, a container or an expected worker.
+  Only `ride`'s `bro` type brings a spawner, and a container's image must open from the runtime image (`bro/worker_types.py`).
+- Each spawner ends what it started in code of its own, and each by SIGTERM, a grace period and a kill:
+  30 seconds for a container, a process and a joined member, and 10 for a job's process group (`ride/ride/workspace/spawn.py`, `bro/broker/job.py`).
+- Nothing ties a worker to the process that started it:
+  a container outlives its Docker client, which only attaches to it, and a summoned unboxed session and a job run in a process group of their own.
+- `bro/job_supervisor.py` runs a command in a process group of its own, adopts the descendants the command leaves,
+  and ends them all when its owner's handle closes; `watch-run` and the native harness's jobs run under it.
+- A session's start refuses while a running container mounts its workspace, which Docker is asked,
+  and the session lock is held by the process that launches a session, not by the session
+  (`ride/ride/session.py`, `ride/ride/workspace/docker.py:find_container_id`, `ride/ride/workspace/model.py`).
+
 The four assumptions the first version of this file left to the planning phase, as that phase found them:
 
 - **A shared terminal.**
@@ -1329,6 +1492,7 @@ The four assumptions the first version of this file left to the planning phase, 
   0.65 seconds of it are imports.
   This file had assumed half a second.
   A session's own start still costs several times that.
+  The proxy process a session runs now, which this design drops, takes 26 megabytes resident.
 - **A shared artifact store.**
   120 races of 8 processes through the store's own ingest and commit, over a file, a directory and an empty directory:
   no error, every object matching its digest, nothing left in staging.
