@@ -523,8 +523,12 @@ Which processes the third step reaches is a matter of process groups, and there 
 
 A boxed session's group is inside its container, with the container's terminal where it has one,
 and on the launch's terminal the client that attaches it to the container stands in its place (§3.1).
-Once it has started its command, a supervisor tells its launch, over their connection, the process ids and start times of itself and of the command,
-which is how a launch names a process it signals, inside a container too.
+A supervisor starts its command behind a gate.
+It makes the command's process, which waits before it runs anything of the command,
+tells its launch, over their connection, the process ids and start times of itself and of that process,
+and opens the gate once the launch has acknowledged them.
+A gate whose supervisor is gone closes, and the waiting process then exits without running the command.
+So before a worker does any work, its launch can name every process it may have to signal, inside a container too.
 
 A supervisor needs none of its own.
 One that dies while its launch lives is, to that launch, a worker that ended, and the launch kills what is left:
@@ -935,8 +939,11 @@ Where the parent is the operator, the broker, which is the operator's own `ride 
 - it writes the **result file**, `brokers/<broker id>/result.json`, and, with `--result <path>`, the same content at `<path>`,
   in two phases, the second an atomic replace of the first, as a launch record is written (§9.3).
   `<path>` is this invocation's own: its caller names a path where no file exists.
-  The command creates the file there, exclusively, with a first phase, as its first act:
-  it looks for `--result` on its command line before it parses the rest or resolves its runtime.
+  The command publishes the first phase there as its first act, whole and exclusively:
+  it writes it to a file beside `<path>` and gives it that name by an operation that fails where a file exists,
+  so the name appears with its full content or not at all, and a kill in between leaves at most the file beside it.
+  It looks for `--result` on its command line before it parses the rest or resolves its runtime,
+  and the runtime it then re-executes into carries on with that file, and does not create it again.
   A path where a file exists refuses the run, with reason `usage`, and leaves that file as it was.
   A file the command cannot create, or a second phase it cannot write there, makes it exit with status 70, whatever else happened.
   So whatever lies at such a path afterwards is this run's, however the command ended, a kill before its first act included:
@@ -1020,8 +1027,8 @@ it is `failed` with reason `exit`.
 Every launch writes `launches/<launch id>/record.json`: its own account of what happened to it, whoever started it.
 It writes the first phase as its first act, before it looks for a broker, and replaces the file with the second phase as its last act.
 `--record <path>` makes it write both phases to `<path>` as well, under the rule `--result` follows (§9.1):
-the path is this invocation's own, and the launch looks for the flag and creates the file there before it parses the rest or resolves its runtime,
-and keeps its launch id across that.
+the path is this invocation's own, and the launch looks for the flag and publishes the first phase there before it parses the rest or resolves its runtime.
+The runtime it re-executes into carries on with that file and with its launch id.
 
 The record is no part of a workspace, so it outlives one that is dropped, and exists for a mission that has none.
 A record in its first phase whose launch no longer holds its directory's lock means the launch was killed outright or failed too hard to write;
@@ -1400,6 +1407,7 @@ End to end, on one machine and both harnesses where a session is involved:
 - `~/.bro.json` with an entry that names `bro.export` refuses a new tree, naming the entry and the entry to write in its place;
   a record of the old shape whose cap conditions `@dev` on `export` resumes as a root that may not summon `@dev`;
 - `do-ride` killed in an unboxed session on its launch's terminal: the launch kills the harness by its identity, and neither itself nor its broker;
+  a supervisor killed before it opened its gate leaves no process of its command;
 - the `private/` of a session whose launcher was killed is left alone by `ride clean` while its supervisor still ends the session, and removed after;
 - SIGTERM to a broker whose root mission is still pending ends it `killed`;
   after the root's answer it changes neither the result file nor the exit status.
@@ -1529,7 +1537,8 @@ The design review on the pull request added these, which follow from the decisio
     a job's result is made by the broker from its end and its collected run (§8).
 43. One mapping from a mission's state to the journal, the reply, the files and the exit statuses;
     a launch record says what happened to the launch and, apart, how its mission stood (§9.2, §9.3).
-44. A named `--result` or `--record` file is created, at a path where no file exists, before anything else is parsed (§9.1, §9.3).
+44. A named `--result` or `--record` file is published whole, at a path where no file exists, before anything else is parsed,
+    and the runtime the command re-executes into carries on with it (§9.1, §9.3).
 45. Each landing that changes the protocol bumps its revision; the session record keeps one shape from landing 2 on and the old shape is read once;
     the benchmark bundle's manifest format rises with `ride solo`'s output (§15).
 46. The old layout is swept root by root, by the root workspace's session lock (§11).
@@ -1558,6 +1567,7 @@ The design review on the pull request added these, which follow from the decisio
 65. The two arrangements of a worker's process group, the identity a supervisor reports of its command,
     and what a launch cannot signal in its own foreground group (§4.5).
 66. `private/` has a lock that passes to the supervisor, and is removed by a holder of it or once it is free (§4.5).
+67. A supervisor starts its command behind a gate, and opens it once its launch has acknowledged the command's identity (§4.5).
 
 ## 20. Assumptions and evidence
 
