@@ -270,11 +270,12 @@ def _control(tmp_path, owner, run, *, type_class=SampleType, source=None):
     session_env={'ONE': '1'},
     installation=source.installation,
     launcher=LaunchPreparation(source, peers.launch_parent),
+    share_artifacts=lambda *args, **kwargs: None,
     workers=cast(
       Any,
       SimpleNamespace(
-        session=lambda launch: launch,
-        container=lambda request, run: (request, run),
+        session=lambda launch, before_spawn: launch,
+        container=lambda request, run, before_spawn: (request, run),
         job=lambda command, grace_period: (command, grace_period),
       ),
     ),
@@ -463,6 +464,7 @@ def test_shipped_types_without_pass_fields_deny_passes(tmp_path, owner, worker_n
     workers=cast(Any, object()),
     installation=snapshot.installation,
     launcher=LaunchPreparation(snapshot, peers.launch_parent),
+    share_artifacts=lambda *args, **kwargs: None,
   )
 
   context = _handle(

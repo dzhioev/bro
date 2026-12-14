@@ -46,13 +46,9 @@ class _Artifacts:
 
   def __init__(self):
     self.views = []
-    self.shares = []
 
   def view(self, workspace):
     self.views.append(workspace)
-
-  def share(self, refs, *, to, by):
-    self.shares.append((refs, to, by))
 
 
 def test_worker_image_build_streams_the_shipped_files_and_prunes(monkeypatch):
@@ -289,9 +285,7 @@ def test_lowering_builds_a_detached_throwaway_launch(monkeypatch, tmp_path):
   launch = worker_container.WorkerContainerLaunch(
     type='webview',
     spec=_spec(PurePosixPath('/tree/shared')),
-    owner_workspace='owner',
     passes=(),
-    share=('sha256:' + 'a' * 64 + '/upload.txt',),
   )
 
   lowered = worker_container._lower_worker_container(
@@ -325,9 +319,6 @@ def test_lowering_builds_a_detached_throwaway_launch(monkeypatch, tmp_path):
   assert not workspace.attachments
   assert workspace.metadata.throwaway
   assert artifacts.views == ['webview-CH']
-  assert artifacts.shares == [
-    (('sha256:' + 'a' * 64 + '/upload.txt',), 'webview-CH', 'owner'),
-  ]
 
 
 def test_lowering_hydrates_the_passed_instances_into_the_container_store(monkeypatch, tmp_path):
@@ -341,9 +332,7 @@ def test_lowering_hydrates_the_passed_instances_into_the_container_store(monkeyp
   launch = worker_container.WorkerContainerLaunch(
     type='webview',
     spec=_spec(),
-    owner_workspace='owner',
     passes=('github+work',),
-    share=(),
   )
   runtime = ContainerRuntime('runtime-image', 'bundle-hash')
 
@@ -379,9 +368,7 @@ def test_missing_pass_removes_the_throwaway_workspace(monkeypatch, tmp_path):
   launch = worker_container.WorkerContainerLaunch(
     type='webview',
     spec=_spec(),
-    owner_workspace='owner',
     passes=('github+missing',),
-    share=(),
   )
 
   with pytest.raises(credentials.SecretNotFound) as raised:
@@ -498,14 +485,12 @@ async def test_launcher_reports_started_workspace_and_ports(monkeypatch):
   launch = worker_container.WorkerContainerLaunch(
     type='webview',
     spec=_spec(),
-    owner_workspace='owner',
     passes=(),
-    share=(),
   )
   channel = Provisioned('CH', Endpoint(7321, 'token'))
   talk = cast(Talk, frozenset({'worker.say'}))
 
-  started, child = await launcher.start(launch, ChannelStart(channel, 'mission', talk))
+  started, child = await launcher.start(launch, ChannelStart(channel, 'mission', talk), MagicMock())
 
   assert isinstance(child, worker_container._WorkerContainerChild)
   assert started.workspace == workspace.name

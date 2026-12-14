@@ -60,7 +60,7 @@ The module imports only the standard library, so launch paths may import it befo
 - `runtime.py` owns shape-free transport serving, channel demultiplexing, send, and provision/close.
 - `supervisor.py` owns supervision by shape.
   `SpawnedSupervisor` drains the channel before deciding from process reap;
-  `JobSupervisor` collects the run directory through `JobOutput` and answers from reap;
+  `JobSupervisor` records status, collects and removes the run through `JobOutput` and answers from reap;
   `ExpectedSupervisor` treats attach as start and EOF as death because no host child handle exists.
   The shared `Supervisor` base owns wait-task teardown and the two-phase deadline.
 - `journal.py` owns one mutable record per worker-backed mission, the ordered event ring, and permanent lineage.

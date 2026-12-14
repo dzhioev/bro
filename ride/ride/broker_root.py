@@ -18,7 +18,7 @@ from bro.broker.transports.tcp import TcpServerTransport
 from bro.mission_types import MissionType, installed_types
 from bro.quest import BRO, LAUNCH
 from bro.workspace.paths import launch_dir
-from ride.artifacts import ArtifactControl, JobArtifacts
+from ride.artifacts import ArtifactAccess, ArtifactControl, JobArtifacts
 from ride.authority_launch import LaunchPreparation
 from ride.bro_worker import BroFacts, Placement
 from ride.configuration_snapshot import ConfigurationSnapshot, SummonAllowance
@@ -98,11 +98,12 @@ def _run_broker(
   session_env: Mapping[str, str],
   types: Mapping[str, type[MissionType]] | None,
 ) -> int:
-  ride, artifacts = launcher.name, launcher.artifacts
+  ride = launcher.name
+  artifacts = ArtifactAccess(ride, launcher.artifacts)
   artifact_control = ArtifactControl(artifacts, facts)
   facade = Broker(
     TcpServerTransport(broker_bind_hosts()),
-    job_output=JobArtifacts(artifacts, facts),
+    job_output=JobArtifacts(artifacts, facts, launcher.artifacts),
     journal=Journal(before_accept=partial(publish_mission, ride)),
   )
   operator = OperatorControl(facade, root=ride, runtime=launcher.runtime_reference, peers=facts)
@@ -137,6 +138,7 @@ def _run_broker(
     runtime_reference=launcher.runtime_reference,
     session_env=session_env,
     workers=launcher,
+    share_artifacts=artifacts.share,
     installation=reading.installation,
     launcher=LaunchPreparation(reading, parent_context),
   )

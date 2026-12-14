@@ -11,7 +11,7 @@ import socket
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -20,7 +20,7 @@ from bro.broker.execution import ChannelStart
 from bro.broker.spawn import ChildHandle
 from bro.mission_types import WorkerContainer
 from bro.workspace.paths import CONTAINER_TREE, workspace_tree
-from ride.artifacts import ArtifactStore, view_mount
+from ride.artifact_bytes import ArtifactBytes, view_mount
 from ride.launch_reports import WorkerStarted
 from ride.runtime_bundle import resolve_runtime_bundle
 from ride.workspace.docker import (
@@ -50,9 +50,7 @@ def _worker_env(spec: WorkerContainer) -> dict[str, str]:
 class WorkerContainerLaunch:
   type: str
   spec: WorkerContainer
-  owner_workspace: str
   passes: tuple[str, ...]
-  share: tuple[str, ...]
 
 
 def _build_context(files: dict[str, bytes]) -> bytes:
@@ -222,7 +220,7 @@ def _lower_worker_container(
   workspace_name: str,
   runtime: ContainerRuntime,
   image: str,
-  artifacts: ArtifactStore,
+  artifacts: ArtifactBytes,
 ) -> DockerLaunchSpec:
   ports = _published_ports(launch.spec.published_ports)
   workspace = Workspace.ensure(
@@ -238,7 +236,6 @@ def _lower_worker_container(
     )
     credential_store, hydrated_kinds = credentials.build_scoped_store(source_store, launch.passes)
     artifacts.view(workspace_name)
-    artifacts.share(launch.share, to=workspace_name, by=launch.owner_workspace)
     published = ','.join(f'{container_port}={host_port}' for host_port, container_port in ports)
     lowered = DockerLaunchSpec(
       DockerLaunch(
@@ -326,17 +323,18 @@ class WorkerContainerLauncher:
     self,
     docker: DockerSpawner,
     container_runtime: ContainerRuntimeResolver,
-    artifacts: ArtifactStore,
+    artifacts: ArtifactBytes,
   ):
     self._docker = docker
     self._container_runtime = container_runtime
     self._artifacts = artifacts
 
   async def start(
-    self, launch: WorkerContainerLaunch, request: ChannelStart
+    self, launch: WorkerContainerLaunch, request: ChannelStart, before_spawn: Callable[[str], None]
   ) -> tuple[WorkerStarted, ChildHandle]:
     workspace_name = f'{launch.type}-{request.channel.channel}'
     lowered, started = await asyncio.to_thread(self._prepare, launch, workspace_name)
+    await asyncio.to_thread(before_spawn, started.workspace)
     child = await self._docker.spawn(lowered, request.channel, request.mission, request.talk)
     return started, _WorkerContainerChild(child, workspace_name, launch.spec.artifact_view)
 

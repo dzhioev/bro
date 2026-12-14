@@ -27,7 +27,7 @@ from bro.broker.transports.tcp import LOCAL_HOST
 from bro.webview.profile import PLAYWRIGHT_MCP_PROFILE_VERSIONS, PROFILE_VERSION
 from bro.workspace.installation import installation_home
 from bro.workspace.paths import CONTAINER_ARTIFACTS_ROOT, CONTAINER_MINT_DIR, MINT_DIR_ENV
-from ride.artifacts import mint_mount, view_mount
+from ride.artifact_bytes import mint_mount, view_mount
 from ride.authority_test_helper import root_authority
 from ride.e2e_test import (
   _RUNTIME_PYTHON,
