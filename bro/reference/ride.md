@@ -1289,7 +1289,7 @@ Each authorized start records the child’s run as its `broker-<channel>` worksp
 
 ### Sharing artifacts between peers
 
-Peers pass files by content-addressed reference through the ride's store the launcher owns (`ride/ride/artifacts.py`; the wire contract, ref grammar, and CLI are `bro/artifact.py`):
+Peers pass files by content-addressed reference through the ride's store the launcher owns (`ride/ride/artifact_bytes.py`; the wire contract, ref grammar, and CLI are `bro/artifact.py`):
 
 - `artifact mint <path>` ingests a file or directory inside the minting peer's tree, named relative to its working directory or by an absolute path
   — a private reflink-or-copy, so nothing the producer writes afterwards changes stored bytes
@@ -1299,6 +1299,7 @@ Peers pass files by content-addressed reference through the ride's store the lau
   (`artifact digest <path>` computes the same ref locally, which is how a ref is verified end to end).
   The name is not digested, so passing a ref passes its name, and re-minting unchanged content under any name stores nothing new;
   a mint past the ride's byte cap is refused rather than evicted.
+  A mint is also refused when its digest has already been admitted with a different kind or size.
   The client resolves symbolic links in the peer's own namespace, sending the absolute target path and the requested path's last component as its name.
   The host maps that path to the peer's tree, refusing a path outside it or a symbolic link in any component.
   It opens each component relative to the preceding directory's descriptor without following links, and copies from those descriptors;

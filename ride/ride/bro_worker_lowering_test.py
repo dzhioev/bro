@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import bro.native.harness as native_harness
-import ride.artifacts
+import ride.artifact_bytes
 import ride.attachments
 import ride.authority_launch
 import ride.bro_worker
@@ -125,7 +125,7 @@ def _lower_boxed(
   launch: ride.bro_worker.SummonLaunchSpec,
   workspace_name: str,
   container_runtime: workspace_docker.ContainerRuntimeResolver,
-  artifacts: ride.artifacts.ArtifactStore,
+  artifacts: ride.artifact_bytes.ArtifactBytes,
 ) -> workspace_spawn.DockerLaunchSpec:
   runtime_bundle = MagicMock(spec=RuntimeBundle)
   runtime_bundle.host_root = Path('/runtime')
@@ -180,10 +180,11 @@ def _launch(**fields) -> ride.bro_worker.SummonLaunchSpec:
   return ride.bro_worker.SummonLaunchSpec(record=record, attachment=attachment, **owned)
 
 
-def _artifacts() -> ride.artifacts.ArtifactStore:
-  return ride.artifacts.ArtifactStore(
-    Workspace.ensure(SESSION, (), Isolation.BOXED), root_boxed=False
-  )
+def _artifacts() -> ride.artifact_bytes.ArtifactBytes:
+  workspace = Workspace.ensure(SESSION, (), Isolation.BOXED)
+  artifacts = ride.artifact_bytes.ArtifactBytes(workspace.name)
+  artifacts.provision_mint(workspace.name)
+  return artifacts
 
 
 @pytest.fixture
@@ -300,8 +301,10 @@ class TestSummonLowering:
         extra_mounts=(
           _session_state_mount('broker-CH'),
           _party_mount('broker-CH'),
-          ride.artifacts.view_mount(SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
-          ride.artifacts.mint_mount(SESSION, 'broker-CH'),
+          ride.artifact_bytes.view_mount(
+            SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)
+          ),
+          ride.artifact_bytes.mint_mount(SESSION, 'broker-CH'),
         ),
         attachments=(repository_attachment(Path('/proj'), 'broker-CH'),),
         base_ref='PARENT-SHA',
@@ -507,8 +510,8 @@ class TestSummonLowering:
       '/host/trails:/var/ride/trails',
       _session_state_mount('broker-CH'),
       _party_mount('broker-CH'),
-      ride.artifacts.view_mount(SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
-      ride.artifacts.mint_mount(SESSION, 'broker-CH'),
+      ride.artifact_bytes.view_mount(SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
+      ride.artifact_bytes.mint_mount(SESSION, 'broker-CH'),
     )
 
   def test_the_child_keeps_session_state_like_any_boxed_session(self, lowering_harness):
@@ -941,7 +944,9 @@ raise SystemExit(3)
       summoner=SUMMONER,
       harness='bro',
     )
-    await launcher.start(launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})))
+    await launcher.start(
+      launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})), MagicMock()
+    )
     [(lowered, lowered_channel, lowered_quest, lowered_talk)] = docker.spawned
     assert isinstance(lowered, workspace_spawn.DockerLaunchSpec)
     assert lowered.launch.command == [
@@ -991,6 +996,7 @@ raise SystemExit(3)
     started, _ = await launcher.start(
       launch,
       ChannelStart(Provisioned('CH', Endpoint(7321, 'tk')), 'X-1', frozenset()),
+      MagicMock(),
     )
 
     assert started.workspace == parent.name
@@ -1021,7 +1027,9 @@ raise SystemExit(3)
       into='nope',
     )
     with pytest.raises(ValueError, match='nope'):
-      await launcher.start(launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})))
+      await launcher.start(
+        launch, ChannelStart(channel, 'X-1', frozenset({'worker.say'})), MagicMock()
+      )
 
 
 def test_unboxed_root_can_chain_joins_and_end_a_started_childs_party_without_a_daemon(
@@ -1242,8 +1250,8 @@ class TestClaudeSummonLowering:
       '/host/claude:/home/ride/.claude',
       _session_state_mount('broker-CH'),
       _party_mount('broker-CH'),
-      ride.artifacts.view_mount(SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
-      ride.artifacts.mint_mount(SESSION, 'broker-CH'),
+      ride.artifact_bytes.view_mount(SESSION, 'broker-CH', PurePosixPath(CONTAINER_ARTIFACTS_ROOT)),
+      ride.artifact_bytes.mint_mount(SESSION, 'broker-CH'),
     )
     assert lowered.launch.tty is False
 
@@ -1464,7 +1472,7 @@ def test_spawn_provisions_the_childs_mint_directory(lowering_harness, tmp_path, 
     assert directory is not None and directory.is_dir()
     if isinstance(lowered, workspace_spawn.DockerLaunchSpec):
       assert lowered.launch.env[MINT_DIR_ENV] == str(CONTAINER_MINT_DIR)
-      assert ride.artifacts.mint_mount(artifacts.ride, 'child') in lowered.launch.extra_mounts
+      assert ride.artifact_bytes.mint_mount(artifacts.ride, 'child') in lowered.launch.extra_mounts
     else:
       assert lowered.env[MINT_DIR_ENV] == str(directory)
       assert lowered.cleanup_directory is not None

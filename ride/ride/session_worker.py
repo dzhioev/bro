@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -18,7 +19,7 @@ from ride.workspace.spawn import DockerLaunchSpec, ExecLaunchSpec, ProcessLaunch
 
 if TYPE_CHECKING:
   from bro.broker.spawn import ChildHandle
-  from ride.artifacts import ArtifactStore
+  from ride.artifact_bytes import ArtifactBytes
   from ride.runtime_bundle import RuntimeBundle
   from ride.workspace.docker import ContainerRuntimeResolver
   from ride.workspace.spawn import DockerSpawner, ExecSpawner, ProcessSpawner
@@ -32,7 +33,7 @@ class SessionLauncher:
     exec_spawner: ExecSpawner,
     runtime_bundle: RuntimeBundle,
     container_runtime: ContainerRuntimeResolver,
-    artifacts: ArtifactStore,
+    artifacts: ArtifactBytes,
   ):
     self._docker = docker
     self._process = process
@@ -48,7 +49,7 @@ class SessionLauncher:
     return await spawner.spawn(launch, request.channel, request.mission, request.talk)
 
   async def start(
-    self, launch: SummonLaunchSpec, request: ChannelStart
+    self, launch: SummonLaunchSpec, request: ChannelStart, before_spawn: Callable[[str], None]
   ) -> tuple[WorkerStarted, ChildHandle]:
     lowered, started = await asyncio.to_thread(self._prepare, launch, request.channel.channel)
     if isinstance(lowered, DockerLaunchSpec):
@@ -57,6 +58,7 @@ class SessionLauncher:
       spawner = self._exec
     else:
       spawner = self._process
+    await asyncio.to_thread(before_spawn, started.workspace)
     return started, await spawner.spawn(lowered, request.channel, request.mission, request.talk)
 
   def _prepare(

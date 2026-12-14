@@ -1,7 +1,6 @@
 """Host supervision for spawned, job, and expected broker missions."""
 
 import asyncio
-import shutil
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +10,6 @@ from bro.base import log
 from bro.broker import brotocol
 from bro.broker.brotocol import Message, Tag, Talk
 from bro.broker.execution import ChannelStart, WorkerExecution
-from bro.broker.job import record_status
 from bro.broker.runtime import Peer, Runtime
 
 LAUNCH_TIMEOUT = 1800.0
@@ -54,7 +52,11 @@ class SupervisorListener(Protocol):
 class JobOutput(Protocol):
   def open(self) -> Path: ...
 
+  async def record_status(self, directory: Path, status: dict[str, Any]) -> None: ...
+
   async def collect(self, directory: Path, context: Any, requester: Peer) -> dict: ...
+
+  async def remove(self, directory: Path) -> None: ...
 
 
 class Supervisor:
@@ -395,10 +397,10 @@ class JobSupervisor(Supervisor):
     try:
       await _owned_start(self._execution, directory)
     except asyncio.CancelledError:
-      await asyncio.to_thread(_remove_run, directory)
+      await self._output.remove(directory)
       raise
     except Exception as error:
-      await asyncio.to_thread(_remove_run, directory)
+      await self._output.remove(directory)
       self._finish(DeathReport(self._reason_or('launch'), error=str(error)))
       return
     self._mark_started()
@@ -409,9 +411,9 @@ class JobSupervisor(Supervisor):
     status: dict[str, Any] = {'reason': self._reason_or('exit'), 'exit_code': code}
     clean = code == 0 and self._end_reason is None
     try:
-      await asyncio.to_thread(record_status, directory, status)
+      await self._output.record_status(directory, status)
       value = await self._output.collect(directory, self._context, self._requester)
-      await asyncio.to_thread(_remove_run, directory)
+      await self._output.remove(directory)
       message = (
         brotocol.result(self.mission, 'ok', value=value)
         if clean
@@ -440,12 +442,3 @@ class JobSupervisor(Supervisor):
 
   async def _kill(self) -> None:
     await self._execution.stop()
-
-
-def _remove_run(directory: Path) -> None:
-  try:
-    shutil.rmtree(directory)
-  except OSError as error:
-    log.warning(
-      'broker supervisor: could not remove the job run directory %s: %s', directory, error
-    )

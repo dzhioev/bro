@@ -20,7 +20,7 @@ import contextlib
 import os
 import shutil
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +35,7 @@ from bro.broker.brotocol import Message, Talk, encode_talk
 from bro.broker.dispatcher import Broker, Dispatcher
 from bro.broker.environment import BROKER_TALK
 from bro.broker.execution import spawned_execution
-from bro.broker.job import OUTPUT_DIRECTORY, job_execution
+from bro.broker.job import OUTPUT_DIRECTORY, job_execution, record_status, remove_run
 from bro.broker.runtime import Peer
 from bro.broker.spawn import ChildHandle, LaunchSpec, RingBuffer, Spawner, StoppableChild
 from bro.broker.transport import Provisioned
@@ -139,6 +139,9 @@ class _NoArtifacts:
   def resolve(self, ref: str, peer: PeerDescription) -> Path:
     raise AssertionError(f'benchmark launch unexpectedly resolved {ref} for {peer.mission}')
 
+  def share(self, refs: Sequence[str], *, to: str, by: str) -> None:
+    raise AssertionError(f'benchmark launch unexpectedly shared {refs} from {by} to {to}')
+
 
 @dataclass(frozen=True)
 class _Host:
@@ -152,7 +155,7 @@ class _RunDirectories:
   the ref the CLI prints.
 
   Collection takes its own copy the way the artifact store does, because the
-  dispatcher removes the run directory once it has been collected."""
+  working directory is removed once it has been collected."""
 
   def __init__(self, root: Path):
     self._root = root
@@ -164,6 +167,12 @@ class _RunDirectories:
     self._opened += 1
     directory.mkdir(parents=True)
     return directory
+
+  async def record_status(self, directory: Path, status: dict) -> None:
+    record_status(directory, status)
+
+  async def remove(self, directory: Path) -> None:
+    remove_run(directory)
 
   async def collect(self, directory: Path, context: Dispatcher, requester: Peer) -> dict:
     collected = self._root / str(len(self.runs))
@@ -216,7 +225,8 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path, monkeypatc
     ),
   )
   facts.bind_journal(broker.journal)
-  host = _Host(facts, _NoArtifacts())
+  artifacts = _NoArtifacts()
+  host = _Host(facts, artifacts)
   control = LaunchControl(
     ride=workspace.name,
     types={BENCHMARK: BenchmarkType(host)},
@@ -226,6 +236,7 @@ def test_a_session_starts_the_trial_over_its_broker_channel(tmp_path, monkeypatc
     runtime_reference=str(bundle.root),
     session_env={},
     workers=cast(WorkerLauncher, SimpleNamespace(job=job_execution)),
+    share_artifacts=artifacts.share,
     installation=reading.installation,
     launcher=LaunchPreparation(
       reading,
