@@ -223,9 +223,24 @@ def _rates(
 # time-limited promotional rate beside a list rate, the row carries the list rate.
 PRICE_TABLE = PriceTable(
   source='https://developers.openai.com/api/docs/pricing',
-  as_of=date(2026, 11, 26),
+  as_of=date(2026, 12, 15),
   models=MappingProxyType(
     {
+      'gpt-6.3-astra': ModelRates(
+        long_context_threshold=_LONG_CONTEXT_THRESHOLD,
+        service_tiers=MappingProxyType(
+          {
+            'standard': ContextRates(
+              short=_rates('8.00', '0.40', '10.00', '40.00'),
+              long=_rates('16.00', '0.80', '20.00', '60.00'),
+            ),
+            'priority': ContextRates(
+              short=_rates('16.00', '0.80', '20.00', '80.00'),
+              long=_rates('32.00', '1.60', '40.00', '120.00'),
+            ),
+          }
+        ),
+      ),
       'gpt-6.2-astra': ModelRates(
         long_context_threshold=_LONG_CONTEXT_THRESHOLD,
         service_tiers=MappingProxyType(
@@ -372,16 +387,16 @@ PRICE_TABLE = PriceTable(
         service_tiers=MappingProxyType(
           {
             'standard': ContextRates(
-              short=_rates('4.00', '0.40', '5.00', '20.00'),
-              long=_rates('8.00', '0.80', '10.00', '30.00'),
+              short=_rates('5.00', '0.50', '6.25', '30.00'),
+              long=_rates('10.00', '1.00', '12.50', '45.00'),
             ),
             'flex': ContextRates(
-              short=_rates('2.00', '0.20', '2.50', '10.00'),
-              long=_rates('4.00', '0.40', '5.00', '15.00'),
+              short=_rates('2.50', '0.25', '3.125', '15.00'),
+              long=_rates('5.00', '0.50', '6.25', '22.50'),
             ),
             'priority': ContextRates(
-              short=_rates('8.00', '0.80', '10.00', '40.00'),
-              long=_rates('16.00', '1.60', '20.00', '60.00'),
+              short=_rates('10.00', '1.00', '12.50', '60.00'),
+              long=_rates('20.00', '2.00', '25.00', '90.00'),
             ),
           }
         ),
@@ -855,10 +870,11 @@ class Recipe(llm_llm.Recipe):
 
   TYPE: ClassVar[str] = 'openai'
   WIRE: ClassVar[str] = 'responses'
-  # OpenAI model pages, images guide and file-inputs guide, read 2026-11-26.
+  # OpenAI model pages, images guide and file-inputs guide, read 2026-12-15.
   # https://developers.openai.com/api/docs/guides/file-inputs
   MODEL_INPUTS: ClassVar[Mapping[str, frozenset[str]]] = dict.fromkeys(
     [
+      'gpt-6.3-astra',
       'gpt-6.2-astra',
       'gpt-6.2-sol',
       'gpt-6.1-sol',
