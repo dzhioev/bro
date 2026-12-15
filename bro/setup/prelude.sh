@@ -4,10 +4,10 @@
 # of the executed script's directory
 # shellcheck disable=SC2034  # HERE is the sourcing script's to read
 
-_PRELUDE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+_PRELUDE_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$_PRELUDE_DIR/log.sh"
 source "$_PRELUDE_DIR/strict.sh"
 unset _PRELUDE_DIR
 
 # the outermost frame: the executed script, however deeply this file is sourced
-HERE="$(cd "$(dirname "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}")" && pwd -P)"
+HERE="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}")" && pwd -P)"
