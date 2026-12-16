@@ -26,7 +26,7 @@ docker network create "$network" >/dev/null
 docker run --detach --name "$postgres" --network "$network" --network-alias postgres \
   --env POSTGRES_PASSWORD=smoke-password --env POSTGRES_DB=trails \
   --health-cmd 'pg_isready -h 127.0.0.1 -U postgres -d trails' \
-  --health-interval 1s --health-timeout 2s --health-retries 30 postgres:17 >/dev/null
+  --health-interval 1s --health-timeout 2s --health-retries 30 public.ecr.aws/docker/library/postgres:17 >/dev/null
 
 for _ in {1..45}; do
   status="$(docker inspect --format '{{.State.Health.Status}}' "$postgres")"

@@ -23,7 +23,7 @@ import pytest
 from bro.benchmark.bundle import build, host_mismatch, workspace_root
 from bro.benchmark.harbor_agent import ride_command, trial_host_config
 
-IMAGE = 'ubuntu:24.04'
+IMAGE = 'public.ecr.aws/docker/library/ubuntu:24.04'
 INSTALL_DIRECTORY = '/installed-agent'
 
 

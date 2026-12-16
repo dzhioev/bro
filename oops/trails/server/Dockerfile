@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 FROM bro-server-base
 
 COPY build/bro-wheel/*.whl /tmp/bro-wheel/

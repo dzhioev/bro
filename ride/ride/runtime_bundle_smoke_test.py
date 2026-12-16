@@ -14,7 +14,7 @@ import ride.workspace.host_docker_test_helper as host_docker
 
 pytestmark = host_docker.HOST_DAEMON_ONLY
 
-_IMAGE = 'busybox'
+_IMAGE = 'public.ecr.aws/docker/library/busybox'
 _REMOVAL_TIMEOUT = 60.0
 
 _HOLDER = """\

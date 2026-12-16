@@ -1,9 +1,8 @@
-# syntax=docker/dockerfile:1
 # check=skip=InvalidDefaultArgInFrom
 ARG UV_VERSION
 ARG PYTHON_VERSION
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-dist
-FROM python:${PYTHON_VERSION}-slim
+FROM public.ecr.aws/docker/library/python:${PYTHON_VERSION}-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
