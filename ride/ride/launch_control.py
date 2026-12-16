@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -40,6 +40,7 @@ from ride.authority_launch import (
 )
 from ride.bro_worker import BroType, Session
 from ride.configuration_snapshot import Installation, SummonAllowance
+from ride.flags import Sources
 from ride.operator import MissionIndexUnavailable
 from ride.peer_facts import WorkerFacts
 
@@ -449,6 +450,7 @@ class LaunchControl:
         'optional': sorted(scoped.optional),
         'resolved_recipe': options.recipe.dump(),
         'attachable': options.attachable,
+        'sources': asdict(Sources.selected()),
       }
       previous = self._commits.get(token)
       value['commit'] = (

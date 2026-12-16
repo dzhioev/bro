@@ -9,7 +9,7 @@ import contextlib
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, cast
 
@@ -177,6 +177,7 @@ def _child_session_spec(
   A started party records its resume variant;
   a joined member uses the spec only to build its `do-ride` argv and environment."""
   from ride.authority_scope import checked_recipe
+  from ride.flags import Sources
   from ride.session import SessionSpec
 
   harness = get_harness(launch.harness)
@@ -215,6 +216,7 @@ def _child_session_spec(
     subject=launch.prompt,
     runtime_bundle=runtime_reference,
     env=dict(launch.env),
+    **asdict(Sources.selected()),
   )
 
 

@@ -80,7 +80,8 @@ regenerate its scripts and committed `ride/_entrypoints.py` with `sync-scripts -
 - `ride/host_check.py` — `ride check-host`: the host prerequisites a launch needs, each probed and given its macOS or Ubuntu fix;
   `--install` first runs the fixes that need no root.
 - `ride/provisioning.py` — installed-harness host setup and relocatable-runtime asset installation with per-harness checksum records.
-- `ride/flags.py` — common session, scope, LLM, and harness flag registration, and the default an omitted `--hold` resolves to.
+- `ride/flags.py` — common session, scope, LLM, and harness flag registration, the default an omitted `--hold` resolves to,
+  and the credential store and host configuration flags with their process-wide selection.
 - `ride/session_env.py` — the `--env` contract:
   assignment parsing for the CLI, and the validation every reader of a recorded mapping applies.
 - `ride/runtime_bundle.py` — toolset freezing, bundle locking and re-exec, host/container materialization with staged git pins, session-command shims, runtime volumes, bundle GC, and the frozen bundle hash a session's `RIDE_RUNTIME` root names.
@@ -138,8 +139,9 @@ The public authority reference is `bro/reference/permissions.md`; scenario-first
   A foreground worker run resolves and holds the invoking installation's runtime and worker images through those locks but prunes none;
   it mounts only the runtime volume, publishes declared ports on loopback, pipes stdin and stdout, and removes its container on exit.
 - Harness selection follows `bro/reference/ride.md`, "Harness selection"; it remains unset until a launch needs it.
-- A root takes its installation and host reading after runtime re-exec.
-  Every child and manual commit uses that snapshot; a resume takes a new one.
+- A root takes its installation and host reading after runtime re-exec, under the credential store and host configuration its launch selected before anything read either.
+  Every child and manual commit uses that snapshot, a manual child hydrating from the store the root's `--cred-store` named, which its commit carries, and each records the root's store and configuration flags;
+  a resume takes a new one under the store and configuration its record names.
   Hydration uses the admitted descriptor's exact picks, while instance material and minting sources stay live.
 - Both isolations pass `BRO_STORE` and `BRO_INSTALL_KINDS` to `do-ride`, which installs the hooks through one applier into the named session environment directory,
   so a session's git and `gh` reach GitHub as the identity it was scoped with rather than through the operator's own configuration.

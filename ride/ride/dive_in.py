@@ -14,7 +14,7 @@ from bro.workspace.git import fetch_ref
 from bro.workspace.paths import fresh_workspace_name, project_root
 from ride.cli import reports_runtime_errors
 from ride.configuration_snapshot import ConfigurationSnapshot
-from ride.flags import add_forwarded_flags, extract_forwarded_argv
+from ride.flags import Sources, add_forwarded_flags, extract_forwarded_argv
 from ride.harness import get_harness
 from ride.scope import (
   LaunchScopeError,
@@ -218,6 +218,10 @@ def main(argv: list[str]) -> Optional[int]:
     help="initial message for the session (with no task flag, used as the entire prompt; with --new, used as the seed idea for the task; with --task, sent after the prefetched task as the user's message)",
   )
   args = parser.parse(argv)
+  try:
+    Sources(args['cred_store'], args['host_config'], args['no_host_config']).select()
+  except ValueError as error:
+    parser.error(str(error))
   repo = project_root()
   if args['into'] is None:
     base_ref = _fresh_origin_head(repo)

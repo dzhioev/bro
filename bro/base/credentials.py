@@ -11,8 +11,9 @@ A stored name is `kind+instance`, spelled `kind` when the instance is empty.
 Kind-addressed reads apply caller picks over the store's defaults, then fall to
 the empty instance.
 `BRO_STORE` selects a directed process store.
-Without it, the default `~/.bro` store layers `~/.bro.json`'s user and running
-command picks over the store's defaults.
+Without it, the `~/.bro` store, or the one a launch selects in its place
+(`select_store`), layers the host config's user and running command picks over
+the store's defaults.
 A directed store never consults the host config.
 
 Storage-addressed reads use the name exactly as written.
@@ -1003,6 +1004,20 @@ _store_override: contextvars.ContextVar[Optional[Store]] = contextvars.ContextVa
 )
 
 
+# The store `select_store` put in place of `~/.bro`, or None.
+SELECTED_STORE: Optional[str] = None
+
+
+def select_store(directory: str) -> None:
+  """Read the store at `directory` in place of `~/.bro`, under the host config's picks."""
+  global STORE_DIR, SELECTED_STORE
+  if 'BRO_STORE' in os.environ:
+    raise ValueError(f'BRO_STORE already directs this process to the store at {STORE_DIR}')
+  if not Path(directory).is_dir():
+    raise ValueError(f'credential store {directory} does not exist')
+  STORE_DIR = SELECTED_STORE = directory
+
+
 def command_store(command: Optional[str], *, invoked_as: Optional[str] = None) -> Store:
   """The store `command` reads: the one `BRO_STORE` directs, whole, or else the
   host store under `user.creds` and the command's own `user.tools` picks."""
@@ -1013,9 +1028,7 @@ def command_store(command: Optional[str], *, invoked_as: Optional[str] = None) -
     from bro.base import host_config
 
     configured = host_config.tool_selection(command, invoked_as=invoked_as)
-    selection = registered_picks(
-      configured.instances, registry, where=str(host_config.HOST_CONFIG_FILE)
-    )
+    selection = registered_picks(configured.instances, registry, where=str(host_config.file()))
   return Store(registry, STORE_DIR, selection)
 
 

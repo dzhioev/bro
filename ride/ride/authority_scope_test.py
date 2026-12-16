@@ -11,7 +11,7 @@ from bro.authority.oracle_test_helper import evaluate
 from bro.authority.patterns import Descriptor
 from bro.authority.rules import Refusal, Request
 from bro.authority.syntax import parse_layer
-from bro.base import credentials
+from bro.base import credentials, host_config
 from bro.base.condition import iff, when
 from bro.bro import BaseBro, feature
 from bro.harness import Harness
@@ -286,7 +286,7 @@ def test_reading_validates_unregistered_default_syntax(tmp_path, installation, d
   (tmp_path / 'creds.json').write_text(json.dumps({'defaults': defaults}))
 
   with pytest.raises(ValueError):
-    ConfigurationSnapshot.take(host=tmp_path / 'absent', store=tmp_path, installation=installation)
+    ConfigurationSnapshot.take(store=tmp_path, installation=installation)
 
 
 def test_home_settings_refuse_instance_entries(tmp_path, installation, home_settings_file):
@@ -295,11 +295,7 @@ def test_home_settings_refuse_instance_entries(tmp_path, installation, home_sett
   for entry in ('bro.cred=cookies+profile', 'bro.cred=cookies+* to @child'):
     home_settings_file.write_text('grant = [' + json.dumps(entry) + ']')
     with pytest.raises(ValueError, match='credential instances'):
-      ConfigurationSnapshot.take(
-        host=tmp_path / 'absent',
-        store=tmp_path / 'absent',
-        installation=installation,
-      )
+      ConfigurationSnapshot.take(store=tmp_path / 'absent', installation=installation)
 
 
 def test_other_types_defaults_domains_and_empty_bases(installation):
@@ -809,6 +805,60 @@ def test_a_defaults_failure_points_at_the_home_entries(installation):
   assert message.endswith('belongs in their homes.<home>')
 
 
+@pytest.mark.parametrize(
+  ('named', 'summon_harness', 'model'),
+  [('default', 'auth', 'host'), ('file', 'native', 'named'), ('none', 'native', 'echo')],
+)
+def test_a_launch_names_the_configuration_its_tree_reads(
+  tmp_path, monkeypatch, installation, home_settings_file, named, summon_harness, model
+):
+  home_settings_file.write_text('summon-harness = "native"\n[llm]\nnative = "echo:echo"\n')
+  host = tmp_path / 'host.json'
+  host.write_text(
+    json.dumps(
+      {
+        'defaults': {'summon-harness': 'auth'},
+        'homes': {'test-home': {'bros': {'child': {'llm': {'native': 'echo:host+passthrough'}}}}},
+      }
+    )
+  )
+  monkeypatch.setattr(host_config, 'HOST_CONFIG_FILE', str(host))
+  file = tmp_path / 'named.json'
+  file.write_text(
+    json.dumps(
+      {'homes': {'test-home': {'bros': {'child': {'llm': {'native': 'echo:named+passthrough'}}}}}}
+    )
+  )
+  if named != 'default':
+    host_config.select(str(file) if named == 'file' else None)
+  from ride.authority_scope import resolve_recipe
+
+  source = ConfigurationSnapshot.take(store=tmp_path / 'store', installation=installation)
+
+  assert source.resolve_harness(target='child', summon=True) == summon_harness
+  assert resolve_recipe(source, 'child', 'native').recipe.dump()['model'] == model
+
+
+def test_a_named_configuration_names_itself_in_refusals(tmp_path, installation):
+  file = tmp_path / 'named.json'
+  file.write_text(json.dumps({'defaults': {'grant': ['@uninstalled']}}))
+  host_config.select(str(file))
+
+  with pytest.raises(ValueError) as failure:
+    ConfigurationSnapshot.take(store=tmp_path / 'store', installation=installation)
+  assert str(failure.value).startswith(f'{file}: defaults.grant: ')
+
+
+def test_a_launch_reading_no_configuration_points_only_at_the_home_settings(
+  tmp_path, installation, home_settings_file
+):
+  host_config.select(None)
+  source = ConfigurationSnapshot.take(store=tmp_path / 'store', installation=installation)
+
+  with pytest.raises(ValueError, match=r'set "harness" in the home settings$'):
+    source.resolve_harness(target='child')
+
+
 def test_an_installation_layer_failure_names_its_key_once_without_a_pointer(installation):
   with pytest.raises(ValueError) as failure:
     reading(
@@ -994,7 +1044,7 @@ def test_owned_home_unknown_values_refuse_every_launch(installation, entry):
     reading(installation, {'homes': {'test-home': entry}})
 
 
-def test_reading_freezes_the_home_stack(tmp_path, installation, home_settings_file):
+def test_reading_freezes_the_home_stack(tmp_path, monkeypatch, installation, home_settings_file):
   home_settings_file.write_text('summon-harness = "native"\n[llm]\nnative = "echo:echo"\n')
   config = {
     'homes': {
@@ -1007,7 +1057,8 @@ def test_reading_freezes_the_home_stack(tmp_path, installation, home_settings_fi
   }
   host = tmp_path / 'host.json'
   host.write_text(json.dumps(config))
-  source = ConfigurationSnapshot.take(host=host, installation=installation)
+  monkeypatch.setattr(host_config, 'HOST_CONFIG_FILE', str(host))
+  source = ConfigurationSnapshot.take(installation=installation)
   config['homes']['test-home']['bros']['child']['llm']['native'] = 'uninstalled:model'
   host.write_text(json.dumps(config))
   from ride.authority_scope import resolve_recipe
@@ -1175,8 +1226,11 @@ def test_recorded_configured_base_keeps_layer_bounds(installation, boundary):
     )
 
 
-def test_snapshot_does_not_treat_an_unreadable_source_as_missing(installation, tmp_path):
+def test_snapshot_does_not_treat_an_unreadable_source_as_missing(
+  installation, tmp_path, monkeypatch
+):
   source = tmp_path / 'config'
   source.mkdir()
+  monkeypatch.setattr(host_config, 'HOST_CONFIG_FILE', str(source))
   with pytest.raises(ValueError, match=str(source)):
-    ConfigurationSnapshot.take(host=source, store=tmp_path / 'store', installation=installation)
+    ConfigurationSnapshot.take(store=tmp_path / 'store', installation=installation)

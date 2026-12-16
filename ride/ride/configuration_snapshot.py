@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
@@ -93,18 +93,25 @@ class Configuration:
   home: SectionPolicy
   operator: Layer
   user: tuple[Policy, ...] = ()
+  # The file the configuration was read from, as messages name it; None when none was read.
+  source: str | None = '~/.bro.json'
 
   @classmethod
   def parse(
-    cls, value: object, *, home: str | None = None, bros: Collection[str] | None = None
+    cls,
+    value: object,
+    *,
+    source: str = '~/.bro.json',
+    home: str | None = None,
+    bros: Collection[str] | None = None,
   ) -> Configuration:
-    """Read `value` for an installation of `home` registering `bros`, by default this one's."""
+    """Read `value` from `source` for an installation of `home` registering `bros`, by default this one's."""
     home = installation_home() if home is None else home
     if bros is None:
       from bro import registry
 
       bros = registry.known_names()
-    parsed = host_config.parse(value, home=home, bros=bros)
+    parsed = host_config.parse(value, source=source, home=home, bros=bros)
     user = [
       Policy(
         host_config.ConfigLayer(
@@ -127,6 +134,7 @@ class Configuration:
       SectionPolicy.of(parsed.home, f'homes.{home}', shared=False),
       parsed.operator,
       tuple(user),
+      source,
     )
 
 
@@ -286,28 +294,29 @@ class ConfigurationSnapshot:
     cls,
     *,
     store: Path | None = None,
-    host: Path | None = None,
     installation: Installation | None = None,
   ) -> ConfigurationSnapshot:
+    """Read the host configuration and the store this process selects."""
     home = installation_home()
     installed = installation or Installation.take()
-
-    def source(path: Path) -> object:
-      try:
-        return json.loads(path.read_text())
-      except FileNotFoundError:
-        return {}
-      except (OSError, ValueError) as error:
-        raise ValueError(f'{path}: {error}') from error
-
-    configuration = Configuration.parse(
-      source(host or Path(host_config.HOST_CONFIG_FILE)),
-      home=home,
-      bros=installed.registered_bros,
-    )
+    source = host_config.file()
+    if source is None:
+      configuration = replace(
+        Configuration.parse({}, home=home, bros=installed.registered_bros), source=None
+      )
+    else:
+      configuration = Configuration.parse(
+        host_config.read_value(), source=source, home=home, bros=installed.registered_bros
+      )
     directory = store or Path(credentials.STORE_DIR)
     index = Path(directory) / credentials.STORE_FILE
-    data = _object(source(index), str(index))
+    try:
+      value = json.loads(index.read_text())
+    except FileNotFoundError:
+      value = {}
+    except (OSError, ValueError) as error:
+      raise ValueError(f'{index}: {error}') from error
+    data = _object(value, str(index))
     defaults = credentials.parse_picks(data.get('defaults', []), where=str(index), field='defaults')
     home = installation_home()
     settings = home_settings(home)
@@ -369,9 +378,15 @@ class ConfigurationSnapshot:
     else:
       names = ' or '.join(f'"{key.replace("_", "-")}"' for key in keys)
       raise ValueError(
-        f'no harness for {target}: pass --harness, or set {names} in a layer of ~/.bro.json or in the home settings'
+        f'no harness for {target}: pass --harness, or set {names} in {self.settable}'
       )
     return cast(str, winner[0])
+
+  @property
+  def settable(self) -> str:
+    """Where a launch's configuration sets a value, as a refusal naming a missing one says it."""
+    source = self.configuration.source
+    return 'the home settings' if source is None else f'a layer of {source} or in the home settings'
 
   def root_allowance(self, target: str) -> SummonAllowance:
     from bro.base.configs import DEFAULT_SUMMON_DEPTH
@@ -410,7 +425,8 @@ class ConfigurationSnapshot:
     self, policy: Policy, key: str, error: Exception, *, alike: bool = False
   ) -> ValueError:
     """The refusal of `policy`'s `key`; `alike` marks a failure every installation finds alike."""
-    message = f'~/.bro.json: {policy.source}.{key}: {error}'
+    origin = '' if policy.home_settings else f'{self.configuration.source}: '
+    message = f'{origin}{policy.source}.{key}: {error}'
     if policy.shared and not alike:
       reach, home_layer = (
         ('in every installation', 'homes.<home>')
@@ -495,7 +511,9 @@ class ConfigurationSnapshot:
     configuration = self.configuration
     for target, policy in configuration.home.bros.items():
       if target not in installed.registered_bros:
-        raise ValueError(f'~/.bro.json: {policy.source}: bro {target!r} is not installed')
+        raise ValueError(
+          f'{self.configuration.source}: {policy.source}: bro {target!r} is not installed'
+        )
     for policy in (
       *self.general_layers(),
       *configuration.defaults.bros.values(),

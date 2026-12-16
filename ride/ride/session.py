@@ -65,6 +65,7 @@ from ride.do_ride import (
   command as do_ride_command,
   encode_resolved_recipe,
 )
+from ride.flags import Sources
 from ride.harness import SessionHarness, get_harness
 from ride.root import ProcessLaunch, run_manual_started_party, run_started_party
 from ride.runtime_bundle import (
@@ -154,10 +155,15 @@ class SessionSpec:
   mission: Mission | None = field(default=None, repr=False, compare=False)
   from_trail: Optional[str] = None
   at: Optional[int] = None
+  cred_store: Optional[str] = None
+  host_config: Optional[str] = None
+  no_host_config: bool = False
 
   def __post_init__(self) -> None:
     if not isinstance(self.isolation, Isolation):
       raise TypeError('session isolation must be boxed or unboxed')
+    # a recorded spec may carry a malformed choice, which constructing it refuses
+    Sources(self.cred_store, self.host_config, self.no_host_config)
     if self.at is not None and self.from_trail is None:
       raise ValueError('--at requires --from-trail')
     if self.from_trail is not None and self.resume:
@@ -180,6 +186,10 @@ class SessionSpec:
     if self.harness is None:
       raise ValueError('session has no resolved harness')
     return self.harness
+
+  @property
+  def sources(self) -> Sources:
+    return Sources(self.cred_store, self.host_config, self.no_host_config)
 
   @property
   def recipe(self) -> Recipe:
@@ -219,6 +229,12 @@ class SessionSpec:
       parts.extend(['--tree', self.tree])
     if self.runtime_bundle is not None and Path(self.runtime_bundle).is_absolute():
       parts.extend(['--runtime-bundle', self.runtime_bundle])
+    if self.cred_store is not None:
+      parts.extend(['--cred-store', self.cred_store])
+    if self.host_config is not None:
+      parts.extend(['--host-config', self.host_config])
+    if self.no_host_config:
+      parts.append('--no-host-config')
     parts.extend(['--hold', self.hold])
     if self.llm is not None:
       parts.extend(['--llm', self.llm])
@@ -1021,6 +1037,8 @@ def _prepare_session(
         if name.startswith('cred.')
       }
       scoped = ScopedSecrets(set(committed['required']), set(committed['optional']), selection)
+      sources = Sources(**committed['sources'])
+      sources.select_store()
       files, kinds = hydrate(scoped)
       launch_scope = ScopedLaunch(scoped, files, kinds)
       spec = replace(
@@ -1034,6 +1052,7 @@ def _prepare_session(
         authority_request=committed['request'],
         operator_values=committed['operator_values'],
         runtime_bundle=None,
+        **dataclasses.asdict(sources),
       )
       attachment = summoned_attachment(
         spec.bro,
@@ -1146,6 +1165,7 @@ def resume_session(
     spec = replace(
       spec.with_scope_overrides(cred=cred, grant=grant, revoke=revoke), limit=limit, llm=llm
     )
+    spec.sources.select()
   except ValueError as error:
     log.error('%s', error)
     return 1

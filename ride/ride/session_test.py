@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import json
 import os
 import shlex
@@ -23,7 +24,7 @@ import ride.session as ride_session
 from bro.authority.patterns import Descriptor
 from bro.authority.records import dump_request, dump_values
 from bro.authority.rules import Request
-from bro.base import credentials
+from bro.base import credentials, host_config
 from bro.bro import BaseBro
 from bro.broker.execution import LocalExecution, WorkerEnded
 from bro.broker.spawn import ChildHandle
@@ -44,6 +45,7 @@ from ride import pending_launch
 from ride.attachments import AttachmentRequest
 from ride.authority_test_helper import mission, reading, root_authority
 from ride.bro_worker import pending_bro
+from ride.flags import Sources
 from ride.repo_attachment import repository_attachment
 from ride.repository import Repository
 from ride.runtime_bundle import RuntimeBundle, RuntimeBundleError
@@ -253,9 +255,11 @@ class _ContainerHarness:
     self,
     secrets: Optional[set[str]] = None,
     optional_secrets: Optional[set[str]] = None,
+    sources: Optional[Sources] = None,
   ):
     self.secrets = secrets if secrets is not None else {'github'}
     self.optional_secrets = optional_secrets if optional_secrets is not None else set()
+    self.sources = sources if sources is not None else Sources()
     self.run_started_party = MagicMock(return_value=0)
 
   def _commit(self, root, token, spec):
@@ -283,6 +287,7 @@ class _ContainerHarness:
       'optional': list(self.optional_secrets),
       'resolved_recipe': spec.resolved_recipe,
       'attachable': source.installation.bro(spec.bro).attachable,
+      'sources': dataclasses.asdict(self.sources),
       'commit': 'commit-' + token,
     }
 
@@ -1704,6 +1709,27 @@ class TestSummonedSession:
     with pytest.raises(pending_launch.UnknownToken):
       pending_launch.peek(record.token)
 
+  def test_a_manual_child_hydrates_from_and_records_its_roots_store_and_configuration(
+    self, tmp_path
+  ):
+    store = tmp_path / 'root-store'
+    store.mkdir()
+    configuration = tmp_path / 'root.json'
+    sources = Sources(str(store), str(configuration))
+    record = _pending_record(tmp_path)
+    with (
+      _ContainerHarness(sources=sources) as h,
+      patch('ride.session.run_manual_started_party', return_value=0),
+      patch('ride.session.broker_enabled', return_value=True),
+      patch('ride.repo_attachment.resolve_head', return_value='parentsha'),
+    ):
+      assert ride_session.start_session(_spec(prompt='pair on this'), summoned=record) == 0
+
+    assert h.build_scoped_store.call_args.args[0].store_dir == store
+    assert host_config.SELECTION is None
+    recorded = ride_session.load_resume_spec(Workspace.open('w'))
+    assert recorded is not None and recorded.sources == sources
+
   def test_solo_summoned_launch_uses_the_one_shot_mode(self, tmp_path):
     record = _pending_record(tmp_path)
     with (
@@ -2316,6 +2342,48 @@ def test_resume_checks_support_on_the_recorded_harness(tmp_path, monkeypatch, ca
     if replacement is None:
       host.run_started_party.assert_not_called()
       assert 'claude harness cannot run' in caplog.text
+
+
+def test_a_started_child_resumes_on_its_roots_store_and_configuration(tmp_path, monkeypatch):
+  from ride.bro_worker import SummonLaunchSpec, _child_session_spec
+
+  store = tmp_path / 'root-store'
+  store.mkdir()
+  sources = Sources(str(store), None, True)
+  sources.select()
+  child = mission(target='bro', source=reading(), values={'harness': 'claude', 'timeout': None})
+  launch = SummonLaunchSpec(
+    record=child,
+    prompt='work',
+    parent='parent',
+    parent_tree=tmp_path,
+    summoner=None,
+    attachment=AttachmentRequest('repo', {'repo': str(tmp_path)}),
+  )
+  workspace = _workspace(tmp_path)
+  ride_session.record_resume_spec(workspace, _child_session_spec(launch, workspace.name, None))
+  monkeypatch.setattr(credentials, 'STORE_DIR', str(tmp_path / 'ambient'))
+  monkeypatch.setattr(credentials, 'SELECTED_STORE', None)
+  monkeypatch.setattr(host_config, 'SELECTION', None)
+  started = []
+  monkeypatch.setattr(
+    ride_session, 'start_session', lambda spec, **kwargs: started.append(spec) or 0
+  )
+
+  assert ride_session.resume_session(workspace.name, cred=[], grant=[], revoke=[]) == 0
+  assert started[0].sources == sources == Sources.selected()
+  assert credentials.STORE_DIR == str(store)
+
+
+def test_a_malformed_recorded_source_choice_is_refused(tmp_path):
+  workspace = _workspace(tmp_path)
+  ride_session.record_resume_spec(workspace, _spec())
+  data = json.loads(workspace.resume_file.read_text())
+  data['no_host_config'] = 'false'
+  workspace.resume_file.write_text(json.dumps(data))
+
+  with pytest.raises(ValueError, match='--no-host-config must be a boolean'):
+    ride_session.SessionSpec.load(data)
 
 
 @pytest.mark.parametrize('cap', [None, 0])

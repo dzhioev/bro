@@ -42,7 +42,7 @@ The managed-session image and its local base-image builder live under `ride/ride
 ## Configuration
 
 Credentials live in one exclusive store:
-`BRO_STORE` when set, otherwise `~/.bro`.
+`BRO_STORE` when set, otherwise the store a `ride` launch names with `--cred-store`, otherwise `~/.bro`.
 The repository carries only credential kinds and their behavior.
 A resolver reads the code registry assembled from `bro/base/registry.json` and installed `bro.credentials` entry points;
 each entry is `{description, install?, literal?}` and unknown fields fail with the valid storage locations named.
@@ -111,7 +111,8 @@ Every string is a template (`bro/reference/template.md`) rendered with `#name` b
 
 ### Host config (`~/.bro.json`)
 
-The optional file configures installations by home, independently of the attached repository:
+The optional file configures installations by home, independently of the attached repository;
+a `ride` launch reads another file in its place with `--host-config`, or none with `--no-host-config`:
 
 ```json
 {
@@ -160,7 +161,7 @@ Scalar keys take the last value;
 recipes take the last entry per harness, and credential picks the last per kind.
 Authority folds each layer's caps before its grants.
 A root takes one reading for its whole mission tree;
-a resume takes a fresh reading.
+a resume takes a fresh reading of the store and configuration its launch named.
 [Ride's configuration reference](../reference/ride.md#home-settings) describes resolution and validation.
 
 Every `creds` entry is `kind+instance`, with `kind+` selecting the empty instance.

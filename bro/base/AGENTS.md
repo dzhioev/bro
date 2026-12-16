@@ -38,6 +38,7 @@ run those with `--help` for flags.
   `write_stored_material` atomically replaces a local source at 0600 only while its exact starting bytes still match.
   `default_store()` binds an ambient store lazily from the store's defaults plus the host config's `user` and running command layers,
   and bypasses that config entirely when `BRO_STORE` directs the process;
+  `select_store(directory)` puts the store a launch names in place of `~/.bro`, refused while `BRO_STORE` directs the process;
   `as_default_store(store)` resolves through a given store for the block, in the calling thread or task alone.
   `$cred` references expand during resolution, with kind targets applying the same selection and instance targets reading storage directly;
   a literal kind skips expansion and transitive hydration.
@@ -57,6 +58,8 @@ run those with `--help` for flags.
   `ConfigLayer` is the shared schema for home settings, defaults, homes and bro entries, and `Section` is `defaults` or a home entry with the bro entries it holds.
   `parse` reads `defaults` with the shared entries of the bros it names, and the installation's own home, leaving other homes unread.
   `tool_selection(command)` merges `user` and the canonical `user.tools` command entry for ambient credentials.
+  `select(path)` makes the process read the file a launch names, which must exist, or none;
+  `file()` and `read_value()` give the file the process reads and its value.
   The schema is `bro/setup/AGENTS.md`, "Host config".
 - `git_url.py` — git remote URL grammar:
   `is_git_url`, `is_network_git_url`, `normalize_git_url` (the canonical spelling two spellings of one remote compare on), `sanitize_git_url` (the credential-free recorded spelling), and `git_url_path`,

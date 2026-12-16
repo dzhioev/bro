@@ -847,6 +847,36 @@ class TestDefaultStore:
 
     assert credentials.get('openai') == 'directed'
 
+  def test_a_selected_store_reads_under_the_host_config_picks(self, tmp_path: Path, monkeypatch):
+    self._ambient_store(tmp_path, monkeypatch)
+    selected = tmp_path / 'selected'
+    _write_material(selected, 'openai+default', 'default')
+    _write_material(selected, 'openai+picked', 'picked')
+    _write_store_config(selected, {'defaults': ['openai+default']})
+    Path(host_config.HOST_CONFIG_FILE).write_text(
+      json.dumps({'user': {'creds': ['openai+picked']}})
+    )
+    monkeypatch.setattr(credentials, 'canonical_cli_name', lambda: None)
+    credentials.select_store(str(selected))
+
+    assert credentials.get('openai') == 'picked'
+
+  def test_a_store_selection_is_refused_while_bro_store_directs_one(
+    self, tmp_path: Path, monkeypatch
+  ):
+    self._ambient_store(tmp_path, monkeypatch)
+    (tmp_path / 'selected').mkdir()
+    monkeypatch.setenv('BRO_STORE', str(tmp_path / 'store'))
+
+    with pytest.raises(ValueError, match='BRO_STORE already directs'):
+      credentials.select_store(str(tmp_path / 'selected'))
+
+  def test_a_selected_store_must_exist(self, tmp_path: Path, monkeypatch):
+    self._ambient_store(tmp_path, monkeypatch)
+
+    with pytest.raises(ValueError, match='does not exist'):
+      credentials.select_store(str(tmp_path / 'absent'))
+
   @pytest.mark.parametrize(
     ('config', 'command'),
     [
