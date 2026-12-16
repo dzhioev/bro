@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bash -e
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/prelude.sh"
+source "$(bro-shell-dir)/prelude.sh"
 set -o pipefail
 
 VERSION="$(

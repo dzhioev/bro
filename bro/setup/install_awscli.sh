@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bash -e
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/prelude.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/prelude.sh"
 
 if command -v aws &> /dev/null; then
   log INFO "AWS CLI is already installed: $(aws --version)"

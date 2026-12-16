@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bash -e
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/bro/setup/prelude.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/bro/setup/prelude.sh"
 cd "$HERE"
 
 unset VIRTUAL_ENV
