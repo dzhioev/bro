@@ -1,7 +1,6 @@
-# syntax=docker/dockerfile:1
 ARG UV_VERSION
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-dist
-FROM python:3.12-slim
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 COPY --from=uv-dist /uv /usr/local/bin/uv
 COPY --chmod=0755 install_launcher.sh /usr/local/bin/install-launcher
