@@ -54,7 +54,7 @@ Uncommitted host changes never transfer.
 A session runs with what its bro declares and ride's own flags set:
 neither mode verb forwards arguments to the harness program, on any harness, and a launch carrying a `--` tail fails before any workspace exists.
 
-Shared launch flags are `--repo`, `--boxed`, `--unboxed`, `--hold`, `--cred`, `--grant`, `--revoke`, `--limit`, `--into`, `--no-trails`, `--env`, `--session-log`, and `--llm`.
+Shared launch flags are `--repo`, `--boxed`, `--unboxed`, `--hold`, `--cred`, `--grant`, `--revoke`, `--limit`, `--into`, `--no-trails`, `--env`, `--session-log`, `--cred-store`, `--host-config`, `--no-host-config`, and `--llm`.
 `--cred KIND+INSTANCE` selects an instance and holds that kind.
 `--grant`, `--revoke`, and `--limit` shape authority, while bare kinds in grants/revokes add or drop session credentials.
 The [permission reference](permissions.md) defines the grammar, checks, and shipped worker options.
@@ -66,6 +66,15 @@ it is the lowest layer of that environment, beneath the launch's own variables a
 — `do-ride` and every framework process its harness starts read `BRO_LOG_LEVEL`
 — by recording the `--env` addition `BRO_LOG_LEVEL=LEVEL`, so every party member and a resume carry it the same way;
 the launcher's own `--log` never reaches the session.
+`--cred-store DIR` reads credentials from the [store](#session-permissions-and-credentials) at `DIR` in place of `~/.bro`, and is refused while `BRO_STORE` directs the process.
+`--host-config FILE` reads the [host configuration](#home-settings) from `FILE` in place of `~/.bro.json`,
+and `--no-host-config` reads none, leaving the home settings and the launch's own flags.
+A named store or file must exist.
+The choice holds for the root's whole mission tree:
+every child the root starts, a manual one included, runs on the root's one reading and hydrates from the store `--cred-store` names,
+and the session record of the root and of each child carries the choice, so a resume reads the same store and configuration.
+`BRO_STORE` stays with the process it directs.
+A manual `--summoned` launch refuses these flags.
 
 ### Continuing a conversation from its trail
 
@@ -156,7 +165,8 @@ the recorded spec carries neither, so every later `ride resume` of the workspace
 - `ride check-host [--install]` probes the host prerequisites a launch needs and prints each with the fix for its macOS or Ubuntu host, exiting nonzero while any fails;
   `--install` first runs the fixes that need no root.
   It refuses inside a managed session, which is not the host it would check.
-- `ride scope [--bro BRO] [--harness HARNESS] [--llm RECIPE]` prints the prospective descriptor, base authority, credential picks, and name-presence states.
+- `ride scope [--bro BRO] [--harness HARNESS] [--llm RECIPE] [--cred-store DIR] [--host-config FILE | --no-host-config]` prints the prospective descriptor, base authority, credential picks, and name-presence states,
+  under the store and host configuration a launch with the same flags reads.
   `PRESENT` means the selected name has material or a typed-source entry, `SKIPPED` is an unpicked optional empty instance that is absent, and `MISSING` would fail the launch.
   Omitting `--bro` uses the installation's `default-bro`.
   It prints `llm: <canonical text> (<source>)`, or the refusal with a nonzero exit status.
@@ -607,6 +617,7 @@ annotations for kinds this installation does not register are skipped after thei
 Both keys are optional, and any credential annotation outside `sources` fails with the migration to the current shape.
 A caller's picks layer over the store's `defaults`, then an unpicked kind reads its empty instance.
 `BRO_STORE` directs a process to that store alone and bypasses `~/.bro.json`.
+A launch's `--cred-store` names another store of this shape in place of `~/.bro`, under the same picks.
 
 For host commands, `user.creds` and then `user.tools.<command>.creds` layer over the host store's defaults.
 Store defaults and host-command picks for unregistered kinds are skipped with a verbose diagnostic after syntax validation, so one host configuration can serve installations with different plug-ins.
@@ -692,6 +703,7 @@ For `summon-depth`, the general layers set the root allowance and the bro layers
 `creds` takes the last pick per kind over the store defaults.
 Authority folds caps and then grants in stack order.
 An absent layer contributes nothing.
+The host layers come from the host configuration the launch reads, `~/.bro.json` unless its `--host-config` or `--no-host-config` says otherwise.
 The child bro's own stack governs its summon, not its summoner's stack.
 The [host schema](../setup/AGENTS.md#host-config-brojson) defines each layer's allowed keys.
 

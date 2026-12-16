@@ -193,6 +193,73 @@ class TestAttachment:
     assert start.call_args.args[0].runtime_bundle == str(runtime.resolve())
 
 
+class TestConfigurationFlags:
+  def test_named_store_and_configuration_are_recorded_as_absolute_paths(
+    self, tmp_path, monkeypatch
+  ):
+    (tmp_path / 'store').mkdir()
+    (tmp_path / 'config.json').write_text('{}')
+    monkeypatch.chdir(tmp_path)
+    with patch('ride.cli.start_session', return_value=0) as start:
+      assert (
+        ride_cli.main(
+          ['ride', 'solo', '--cred-store', 'store', '--host-config', 'config.json', 'dev', 'work']
+        )
+        == 0
+      )
+    spec = start.call_args.args[0]
+    assert (spec.cred_store, spec.host_config) == (
+      str(tmp_path / 'store'),
+      str(tmp_path / 'config.json'),
+    )
+    argv = spec.to_command_argv()
+    assert argv[argv.index('--cred-store') + 1] == str(tmp_path / 'store')
+    assert argv[argv.index('--host-config') + 1] == str(tmp_path / 'config.json')
+    assert credentials.STORE_DIR == str(tmp_path / 'store')
+    assert host_config.file() == str(tmp_path / 'config.json')
+
+  def test_no_host_config_is_recorded(self):
+    with patch('ride.cli.start_session', return_value=0) as start:
+      assert ride_cli.main(['ride', 'along', '--no-host-config', 'dev']) == 0
+    spec = start.call_args.args[0]
+    assert spec.no_host_config and spec.host_config is None
+    assert '--no-host-config' in spec.to_command_argv()
+    assert host_config.file() is None
+
+  def test_a_named_configuration_excludes_none(self, tmp_path, capsys):
+    (tmp_path / 'config.json').write_text('{}')
+    with pytest.raises(SystemExit):
+      ride_cli.main(
+        [
+          'ride',
+          'solo',
+          '--host-config',
+          str(tmp_path / 'config.json'),
+          '--no-host-config',
+          'dev',
+          'work',
+        ]
+      )
+    assert 'not allowed with argument' in capsys.readouterr().err
+
+  @pytest.mark.parametrize(
+    ('flag', 'name'), [('--cred-store', 'absent'), ('--host-config', 'absent.json')]
+  )
+  def test_a_named_source_must_exist(self, tmp_path, capsys, flag, name):
+    with pytest.raises(SystemExit):
+      ride_cli.main(['ride', 'solo', flag, str(tmp_path / name), 'dev', 'work'])
+    assert 'does not exist' in capsys.readouterr().err
+
+  def test_a_named_store_is_refused_while_bro_store_directs_one(
+    self, tmp_path, monkeypatch, capsys
+  ):
+    (tmp_path / 'store').mkdir()
+    monkeypatch.setenv('BRO_STORE', str(tmp_path / 'directed'))
+    with pytest.raises(SystemExit):
+      ride_cli.main(['ride', 'solo', '--cred-store', str(tmp_path / 'store'), 'dev', 'work'])
+    assert 'BRO_STORE already directs' in capsys.readouterr().err
+
+
 class TestConfiguredRecipe:
   @pytest.fixture(autouse=True)
   def _checkout(self, monkeypatch, tmp_path):
@@ -470,6 +537,53 @@ class TestCredentialHydrationRoutes:
     assert launch_scope.scoped.selection['github'] == 'resume'
     assert launch_scope.store['creds/github+resume.cred'] == b'github-resume'
     assert 'creds/github+project.cred' not in launch_scope.store
+
+  @staticmethod
+  def _fresh_process(monkeypatch, route) -> None:
+    """Undo the launch's selections, as the resume's own process starts without them."""
+    monkeypatch.setattr(credentials, 'STORE_DIR', str(route.material.parent))
+    monkeypatch.setattr(host_config, 'HOST_CONFIG_FILE', str(route.config))
+    monkeypatch.setattr(host_config, 'SELECTION', None)
+
+  def test_a_named_store_without_host_configuration_governs_the_launch_and_its_resume(
+    self, route, tmp_path, monkeypatch
+  ):
+    other = tmp_path / 'other'
+    (other / credentials.MATERIAL_DIR).mkdir(parents=True)
+    for name in ('github+other', 'aws+other'):
+      (other / credentials.MATERIAL_DIR / f'{name}{credentials.MATERIAL_SUFFIX}').write_text(name)
+    (other / credentials.STORE_FILE).write_text(
+      json.dumps({'defaults': ['github+other', 'aws+other']})
+    )
+    assert route.launch('--cred-store', str(other), '--no-host-config') == 0
+    route.captures.clear()
+    self._fresh_process(monkeypatch, route)
+
+    assert ride_cli.main(['ride', 'resume', 'hydration-route']) == 0
+
+    spec, launch_scope = route.captures[-1]
+    assert (spec.cred_store, spec.no_host_config) == (str(other), True)
+    assert launch_scope.scoped.required == {'github', 'aws'}
+    assert launch_scope.store['creds/github+other.cred'] == b'github+other'
+    assert launch_scope.store['creds/aws+other.cred'] == b'aws+other'
+
+  def test_a_named_host_configuration_replaces_the_host_file_for_the_launch_and_its_resume(
+    self, route, tmp_path, monkeypatch
+  ):
+    named = tmp_path / 'named.json'
+    named.write_text(
+      json.dumps({'homes': {'test-home': {'creds': ['github+flag', 'aws+project']}}})
+    )
+    assert route.launch('--host-config', str(named)) == 0
+    route.captures.clear()
+    self._fresh_process(monkeypatch, route)
+
+    assert ride_cli.main(['ride', 'resume', 'hydration-route']) == 0
+
+    spec, launch_scope = route.captures[-1]
+    assert spec.host_config == str(named)
+    assert launch_scope.scoped.required == {'github', 'aws'}
+    assert launch_scope.store['creds/github+flag.cred'] == b'github-flag'
 
   def test_root_launch_fails_for_a_picked_absent_instance(self, route, caplog):
     assert route.launch('--cred', 'harbor+absent') == 1
@@ -814,6 +928,12 @@ class TestLifecycle:
       'llm': None,
     }
 
+  def test_scope_reads_the_named_configuration(self, tmp_path):
+    (tmp_path / 'config.json').write_text('{}')
+    with patch('ride.scope_report.report_scope', return_value=0):
+      assert ride_cli.main(['ride', 'scope', '--host-config', str(tmp_path / 'config.json')]) == 0
+    assert host_config.file() == str(tmp_path / 'config.json')
+
   def test_scope_reports_malformed_home_settings(self, tmp_path, capsys, home_settings_file):
     home_settings_file.write_text('harness = 5\n')
     (tmp_path / 'pyproject.toml').write_text('[tool.bro]\nharness = 5\n')
@@ -922,6 +1042,11 @@ class TestSummonedLaunch:
     with patch('ride.cli.start_session', return_value=0) as start:
       ride_cli.main(['ride', 'along', '--summoned', 'TOK-1', '--session-log', 'debug', 'dev'])
     assert start.call_args.args[0].env == {'IS_SANDBOX': '1', 'BRO_LOG_LEVEL': 'DEBUG'}
+
+  def test_summoned_refuses_a_store_or_configuration_of_its_own(self, pending, capsys):
+    with pytest.raises(SystemExit):
+      ride_cli.main(['ride', 'along', '--summoned', 'TOK-1', '--no-host-config', 'dev'])
+    assert "runs on its root's credential store and host configuration" in (capsys.readouterr().err)
 
   def test_summoned_refuses_a_prompt(self, pending, capsys):
     with pytest.raises(SystemExit):

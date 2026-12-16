@@ -12,6 +12,8 @@ from ride.bro_worker import PendingBro, pending_bro
 from ride.clean import clean_workspaces
 from ride.errors import reports_runtime_errors
 from ride.flags import (
+  Sources,
+  add_configuration_flags,
   add_harness_flags,
   add_scope_flags,
   add_session_flags,
@@ -214,6 +216,7 @@ def build_parser() -> Parser:
   )
   add_harness_flags(scope)
   add_llm_flags(scope)
+  add_configuration_flags(scope)
 
   banner_parser = subparsers.add_parser('banner', help='print the session banner')
   banner_parser.add_argument('--plain', action='store_true', help='emit plain key:value lines')
@@ -336,6 +339,10 @@ def _start_mode(parser: Parser, args: dict, *, solo: bool) -> int:
     args['env'] = dict(summoned.env)
   elif solo and prompt is None:
     parser.error('ride solo requires a prompt unless --summoned supplies it')
+  try:
+    Sources(args['cred_store'], args['host_config'], args['no_host_config']).select()
+  except ValueError as error:
+    parser.error(str(error))
   if session_log is not None:
     # after the party's additions: a manual child's own launch owns its level
     args['env'][log.LEVEL_ENV] = session_log.upper()
@@ -389,6 +396,11 @@ def _validate_summoned(
     parser.error('--summoned takes its base from the summon request; drop --into')
   if args['env']:
     parser.error("a manual child's environment additions are the party's; drop --env")
+  if args['cred_store'] is not None or args['host_config'] is not None or args['no_host_config']:
+    parser.error(
+      "a manual child runs on its root's credential store and host configuration; "
+      'drop --cred-store, --host-config and --no-host-config'
+    )
   from bro.authority.syntax import parse_layer
   from bro.base.credentials import default_registry
 
@@ -525,6 +537,10 @@ def main(argv: list[str]) -> Optional[int]:
   if command == 'scope':
     from ride.scope_report import report_scope
 
+    try:
+      Sources(args['cred_store'], args['host_config'], args['no_host_config']).select()
+    except ValueError as error:
+      parser.error(str(error))
     return report_scope(
       bro=args['bro'],
       harness=args['harness'],

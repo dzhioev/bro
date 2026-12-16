@@ -166,10 +166,10 @@ The base is empty and no option is overridable.
 ## Readings, bases, and configuration
 
 A root takes one reading after runtime re-exec.
-It includes the installation's home and settings, applicable host configuration layers, store defaults, and installed bros, types, kinds, harnesses and providers.
+It includes the installation's home and settings, applicable layers of the host configuration its launch reads, the defaults of the store it reads, and installed bros, types, kinds, harnesses and providers.
 Every descendant and manual commit uses this reading.
 Editing configuration cannot change a live tree or break its next summon with a malformed edit.
-A resume takes a new reading.
+A resume takes a new reading of the same store and host configuration.
 Instance existence, credential material, and minting-source annotations stay live, outside the reading.
 
 A bro's base folds these layers in order:

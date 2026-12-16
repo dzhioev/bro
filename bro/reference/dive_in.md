@@ -63,12 +63,15 @@ It forwards `--boxed`,
 `--no-trails`,
 `--env`,
 `--session-log`,
+`--cred-store`,
+`--host-config`,
+`--no-host-config`,
 `--harness`,
 and `--llm` with complete recipe text, forwarded to `ride along`.
 
 `dive-in` resolves its harness using [ride's harness selection](ride.md#harness-selection), including the refusal when no layer supplies one.
 Its recipe uses [ride's resolution](ride.md#recipe-selection), including the child's home-layer stack and the refusal when no complete recipe results.
-Task prefetch reads brog through the selected harness's prospective scope and the same credential picks and grant/revoke values that the session receives.
+Task prefetch reads brog through the selected harness's prospective scope and the same credential store, picks and grant/revoke values that the session receives.
 A missing backend or invalid scope override fails before a workspace is launched.
 
 `-n / --dry-run` prints the final `ride along` command with shell quoting.

@@ -6,10 +6,11 @@ suite resolves real provider keys — `rebuild_environment` pins the credential
 search path away from every store. Gate tests opt out with
 `@pytest.mark.credential_gate` and control `credentials.available` themselves.
 
-`~/.bro.json` is pointed at an absent path (the autouse fixture below): it maps
-the developer's own checkouts to credential instances, and a launch-scoping test
-runs from inside one of them, so the real file would bind the resolver to
-whatever that checkout reads.
+`~/.bro.json` is pointed at an absent path (the autouse fixture below): it holds
+the developer's own launch policy and credential picks, so the real file would
+bind a launch-scoping test to whatever the developer's launches read. The same
+fixture restores the store and host configuration a test's launch selects
+(`credentials.select_store`, `host_config.select`), which are process-wide.
 
 Two variables `rebuild_environment` sweeps are also dropped or pinned *between*
 tests, against leakage a once-per-run rebuild cannot reach (the autouse fixtures
@@ -48,7 +49,12 @@ def _pin_credential_gate_open(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_host_config(monkeypatch, tmp_path):
+  from bro.base import credentials
+
   monkeypatch.setattr('bro.base.host_config.HOST_CONFIG_FILE', str(tmp_path / 'absent.json'))
+  monkeypatch.setattr('bro.base.host_config.SELECTION', None)
+  monkeypatch.setattr(credentials, 'STORE_DIR', credentials.STORE_DIR)
+  monkeypatch.setattr(credentials, 'SELECTED_STORE', None)
 
 
 @pytest.fixture(autouse=True)

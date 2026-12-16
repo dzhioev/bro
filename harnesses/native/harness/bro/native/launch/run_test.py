@@ -56,6 +56,7 @@ def test_runtime_flags_are_not_accepted(flag):
 def test_native_surfaces_refuse_an_absent_or_incomplete_recipe(
   surface, recipe, register_test_bros, monkeypatch, caplog
 ):
+  from bro.base import host_config
   from bro.bro import BaseBro
   from bro.native.launch.call import chat_main
 
@@ -74,7 +75,7 @@ def test_native_surfaces_refuse_an_absent_or_incomplete_recipe(
   assert main(arguments, program=['bro', surface]) == 1
   if recipe is None:
     assert 'recipe-less has no recipe for harness bro' in caplog.text
-    assert '~/.bro.json' in caplog.text
+    assert str(host_config.HOST_CONFIG_FILE) in caplog.text
   else:
     assert 'recipe' in caplog.text
 

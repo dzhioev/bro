@@ -49,10 +49,10 @@ def _reading(value: object) -> ConfigurationSnapshot:
   return value
 
 
-def no_recipe(target: str, harness: str = 'bro') -> str:
+def no_recipe(reading: ConfigurationSnapshot, target: str, harness: str = 'bro') -> str:
   return (
     f'{target} has no recipe for harness {harness}: pass --llm, or set '
-    f'llm.{harness} in a layer of ~/.bro.json or in the home settings'
+    f'llm.{harness} in {reading.settable}'
   )
 
 
@@ -74,7 +74,7 @@ def resolve_recipe(
         text, source = candidate.config.llm[harness], candidate.source
         break
     else:
-      raise ValueError(no_recipe(bro, harness))
+      raise ValueError(no_recipe(reading, bro, harness))
   try:
     installed.check_provider(providers.parse_recipe(text).provider)
     recipe = providers.bind_recipe(text)
@@ -307,7 +307,7 @@ def existence(
     required.add(driver.auth_kind)
   if driver.llm_key and ('provider' in values or require_recipe):
     if 'provider' not in values:
-      raise ValueError(no_recipe(target))
+      raise ValueError(no_recipe(reading, target))
     provider = cast(str, values['provider'])
     installed.check_provider(provider)
     required.update(installed.provider_needs[provider])

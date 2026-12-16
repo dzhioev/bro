@@ -198,3 +198,38 @@ def test_ambient_picks_do_not_require_a_launch_installation_marker(
   monkeypatch.setattr(installation, 'ENVIRONMENT', tmp_path / 'credential-only-environment')
   config_file({'user': {'creds': ['github+operator']}})
   assert host_config.tool_selection(None).instances == {'github': 'operator'}
+
+
+class TestSelection:
+  def test_a_named_file_replaces_the_default(self, config_file, tmp_path):
+    config_file({'user': {'creds': ['github+default']}})
+    named = tmp_path / 'named.json'
+    named.write_text(json.dumps({'user': {'creds': ['github+named']}}))
+    host_config.select(str(named))
+
+    assert host_config.file() == str(named)
+    assert host_config.tool_selection(None).instances == {'github': 'named'}
+
+  def test_none_reads_no_file(self, config_file):
+    config_file({'user': {'creds': ['github+default']}})
+    host_config.select(None)
+
+    assert host_config.file() is None
+    assert host_config.read_value() == {}
+    assert host_config.tool_selection(None).instances == {}
+
+  def test_a_named_file_must_exist(self, tmp_path):
+    with pytest.raises(ValueError, match='does not exist'):
+      host_config.select(str(tmp_path / 'absent.json'))
+
+  def test_a_named_file_removed_after_selection_fails_its_read(self, tmp_path):
+    named = tmp_path / 'named.json'
+    named.write_text('{}')
+    host_config.select(str(named))
+    named.unlink()
+
+    with pytest.raises(ValueError, match='does not exist'):
+      host_config.read_value()
+
+  def test_an_absent_default_reads_as_empty(self):
+    assert host_config.read_value() == {}

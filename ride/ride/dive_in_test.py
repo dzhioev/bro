@@ -117,6 +117,22 @@ class TestLaunchCommand:
     assert args['harness'] == 'bro'
 
 
+class TestConfiguration:
+  def test_the_named_configuration_governs_the_prefetch_and_rides_the_forwarded_flags(
+    self, fake_proj, capsys
+  ):
+    from bro.base import credentials, host_config
+
+    (fake_proj / 'store').mkdir()
+    rc = dive_in.main(
+      ['dive-in', '-n', '--no-host-config', '--cred-store', str(fake_proj / 'store')]
+    )
+    assert rc == 0
+    args = _parse_emitted(shlex.split(capsys.readouterr().out.strip()))
+    assert args['no_host_config'] and args['cred_store'] == str(fake_proj / 'store')
+    assert host_config.file() is None and credentials.STORE_DIR == str(fake_proj / 'store')
+
+
 class TestBaseRef:
   """an omitted --into resolves to origin's fresh HEAD; explicit values pass through."""
 

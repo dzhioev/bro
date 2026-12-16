@@ -1,4 +1,9 @@
-from bro.base import log
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from bro.base import credentials, host_config, log
 from bro.base.args import Parser
 from ride.workspace.metadata import Isolation
 
@@ -21,8 +26,80 @@ def add_harness_flags(parser: Parser) -> None:
   parser.add_argument(
     '--harness',
     default=None,
-    help='driving harness (otherwise home settings harness, then host ~/.bro.json harness)',
+    help='driving harness (otherwise home settings harness, then host configuration harness)',
   )
+
+
+def _absolute(value: str) -> str:
+  return str(Path(value).expanduser().resolve())
+
+
+def add_configuration_flags(parser: Parser) -> None:
+  """Register the credential store and host configuration a launch reads."""
+  parser.add_argument(
+    '--cred-store',
+    dest='cred_store',
+    type=_absolute,
+    default=None,
+    metavar='DIR',
+    help='read credentials from the store at DIR instead of ~/.bro; refused while BRO_STORE is set',
+  )
+  group = parser.add_mutually_exclusive_group()
+  group.add_argument(
+    '--host-config',
+    dest='host_config',
+    type=_absolute,
+    default=None,
+    metavar='FILE',
+    help='read the host configuration from FILE instead of ~/.bro.json',
+  )
+  group.add_argument(
+    '--no-host-config',
+    dest='no_host_config',
+    action='store_true',
+    help='read no host configuration: the home settings and the launch flags alone',
+  )
+
+
+@dataclass(frozen=True)
+class Sources:
+  """The credential store and host configuration a launch names; unset, `~/.bro` and `~/.bro.json`."""
+
+  cred_store: str | None = None
+  host_config: str | None = None
+  no_host_config: bool = False
+
+  def __post_init__(self) -> None:
+    for flag, path in (('--cred-store', self.cred_store), ('--host-config', self.host_config)):
+      if path is not None and (not isinstance(path, str) or not Path(path).is_absolute()):
+        raise ValueError(f'{flag} must name an absolute path')
+    if not isinstance(self.no_host_config, bool):
+      raise ValueError('--no-host-config must be a boolean')
+    if self.host_config is not None and self.no_host_config:
+      raise ValueError('--host-config and --no-host-config are mutually exclusive')
+
+  @classmethod
+  def selected(cls) -> Sources:
+    """The store and host configuration this process selected."""
+    selection = host_config.SELECTION
+    return cls(
+      credentials.SELECTED_STORE,
+      None if selection is None else selection.path,
+      selection is not None and selection.path is None,
+    )
+
+  def select_store(self) -> None:
+    """Make this process read the store the launch names."""
+    if self.cred_store is not None:
+      credentials.select_store(self.cred_store)
+
+  def select(self) -> None:
+    """Make this process read the store and host configuration the launch names."""
+    self.select_store()
+    if self.no_host_config:
+      host_config.select(None)
+    elif self.host_config is not None:
+      host_config.select(self.host_config)
 
 
 def add_scope_flags(parser: Parser) -> None:
@@ -86,6 +163,7 @@ def add_session_flags(parser: Parser, *, include_bro: bool = True) -> None:
   )
   add_llm_flags(parser)
   add_scope_flags(parser)
+  add_configuration_flags(parser)
   parser.add_argument(
     '--export',
     action='store_true',

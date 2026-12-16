@@ -7,6 +7,9 @@ Recipes are `llm` maps keyed by harness. No installation reads another home's
 section. `user.creds` and `user.tools.<canonical command>.creds` select
 credentials for ambient commands, independently of session policy. `operator`
 restricts starts.
+
+A process reads `~/.bro.json`, which may be absent, unless it selects another
+file, which must exist, or none.
 """
 
 from __future__ import annotations
@@ -215,12 +218,55 @@ def parse(
   )
 
 
-def _read() -> Configuration:
-  path = Path(HOST_CONFIG_FILE)
+@dataclass(frozen=True)
+class Selection:
+  """The host configuration a process selects: the file at `path`, which must exist, or none."""
+
+  path: str | None
+
+
+SELECTION: Selection | None = None
+
+
+def select(path: str | None) -> None:
+  """Read the file at `path` in place of HOST_CONFIG_FILE, or no file when `path` is None."""
+  global SELECTION
+  if path is not None and not Path(path).is_file():
+    raise ValueError(f'host configuration {path} does not exist')
+  SELECTION = Selection(path)
+
+
+def file() -> str | None:
+  """The file this process reads its host configuration from, or None when it reads none."""
+  return HOST_CONFIG_FILE if SELECTION is None else SELECTION.path
+
+
+def read_value() -> object:
+  """The JSON value of the host configuration this process reads; none, or an
+  absent HOST_CONFIG_FILE, reads as an empty object."""
+  name = file()
+  if name is None:
+    return {}
+  path = Path(name)
   try:
-    return parse(json.loads(path.read_text()) if path.is_file() else {}, source=str(path))
+    text = path.read_text()
+  except FileNotFoundError:
+    if SELECTION is not None:
+      raise ValueError(f'host configuration {path} does not exist') from None
+    return {}
+  except OSError as error:
+    raise ValueError(f'{path}: {error}') from error
+  try:
+    return json.loads(text)
   except json.JSONDecodeError as error:
-    raise CLIError(f'{path} is not valid json') from error
+    raise ValueError(f'{path} is not valid json') from error
+
+
+def _read() -> Configuration:
+  name = file()
+  try:
+    value = read_value()
+    return parse(value) if name is None else parse(value, source=name)
   except (TypeError, ValueError) as error:
     raise CLIError(str(error)) from error
 
@@ -238,7 +284,7 @@ def tool_selection(
     and invoked_as in config.user.tools
   ):
     raise ValueError(
-      f'{HOST_CONFIG_FILE}: user.tools names {invoked_as!r}, an alias of {command!r}; key it by the canonical name'
+      f'{file()}: user.tools names {invoked_as!r}, an alias of {command!r}; key it by the canonical name'
     )
   instances = dict(config.user.credentials)
   layers = dict.fromkeys(instances, USER_LAYER)
